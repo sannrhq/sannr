@@ -194,10 +194,12 @@ customer who stays on that client, and reports what the format could not carry:
 ```
 
 The first command prints the report and writes nothing. The others write one
-file each. Export sends no request. It reads the suite file or the saved
-request documents and, for a suite's credential reference only, the committed
-`stack.json` files: no evidence, no environment file, no process variable, and
-no base URL, static header or variable value of an environment. The same input
+file each. Export sends no request. Its input is committed structure: the suite
+file or the saved request documents, and the stack files (`stack.json` for a
+suite's credential reference; `stack.json` and the bound contract when saved
+requests are validated as they are read). Evidence, environment files and
+input files are never opened, and no credential value, input value, base URL,
+static header or environment variable value is written. The same input
 produces the same bytes; the file carries no generated id or timestamp.
 
 | Flag | Meaning |
