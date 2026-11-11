@@ -4204,7 +4204,7 @@ async function cmdImportConversions(argv) {
 // file would really be private, and writes in an order that leaves nothing
 // half-described: the ignore rule first, then stack.json, then the private
 // files, then the suite and, last, the names-only record.
-const ENVIRONMENT_VALUE_FLAGS = ["--environment-file", "--stack", "--production", "--not-production", "--replace-edited"];
+const ENVIRONMENT_VALUE_FLAGS = ["--environment-file", "--environment-name", "--stack", "--production", "--not-production", "--replace-edited", "--requests-environment"];
 const flagValues = (argv, name) => argv.flatMap((value, index) => {
   if (value !== name) return [];
   const next = argv[index + 1];
@@ -4213,22 +4213,27 @@ const flagValues = (argv, name) => argv.flatMap((value, index) => {
 });
 
 async function environmentImportInput(argv) {
-  const paths = flagValues(argv, "--environment-file");
-  if (!paths.length) {
-    const stray = [...ENVIRONMENT_VALUE_FLAGS.slice(2), "--copy-plain-values"].filter((flag) => argv.includes(flag));
+  const paths = flagValues(argv, "--environment-file"), named = flagValues(argv, "--environment-name");
+  // A name stands for an export with no variables; mixing it with real
+  // exports would leave it unclear which one an environment came from.
+  if (paths.length && named.length) die("IMPORT_ENVIRONMENT_FLAGS_CONFLICT", "--environment-file and --environment-name were both given.",
+    "Use --environment-file for each Postman environment export, or --environment-name <name> when there is no export to pass; not both.");
+  if (!paths.length && !named.length) {
+    const stray = ["--production", "--not-production", "--replace-edited", "--requests-environment", "--copy-plain-values"].filter((flag) => argv.includes(flag));
     if (stray.length) die("IMPORT_ENVIRONMENT_FILE_REQUIRED", `${stray.join(", ")} applies to Postman environment files, and none was given.`,
-      "Add --environment-file <postman-environment.json> once for each environment export.");
+      "Add --environment-file <postman-environment.json> once for each environment export, or --environment-name <name> when the collection spells out its host.");
     return null;
   }
-  const { readPostmanEnvironment, ENVIRONMENT_FILE_BYTES } = await import("../lib/import-environments.mjs");
-  const files = paths.map((path) => {
+  const { readPostmanEnvironment, namedEnvironment, ENVIRONMENT_FILE_BYTES } = await import("../lib/import-environments.mjs");
+  const files = named.length ? named.map((name) => namedEnvironment(name)) : paths.map((path) => {
     let stat;
     try { stat = statSync(path); } catch { die("IMPORT_ENVIRONMENT_FILE_NOT_FOUND", `No environment file at ${path}.`, "Export the environment from Postman and pass its path after --environment-file."); }
     if (!stat.isFile() || stat.size > ENVIRONMENT_FILE_BYTES) die("IMPORT_ENVIRONMENT_FILE_INVALID", `${basename(path)} is not a readable environment export.`, "Pass a Postman environment or globals export, as Postman writes it.");
     try { return readPostmanEnvironment(readFileSync(path, "utf8"), { file: basename(path) }); }
     catch (error) { die(error.code ?? "IMPORT_ENVIRONMENT_FILE_INVALID", error.message, error.next ?? "Export the environment from Postman again."); }
   });
-  return { files, stack: flagValues(argv, "--stack")[0] ?? null, copyPlainValues: argv.includes("--copy-plain-values"),
+  return { files, named: named.length > 0, requestsEnvironment: flagValues(argv, "--requests-environment")[0] ?? null,
+    stack: flagValues(argv, "--stack")[0] ?? null, copyPlainValues: argv.includes("--copy-plain-values"),
     stated: { production: new Set(flagValues(argv, "--production")), notProduction: new Set(flagValues(argv, "--not-production")) },
     replaceEdited: new Set(flagValues(argv, "--replace-edited")) };
 }
@@ -4271,7 +4276,10 @@ async function planEnvironmentImport(root, out, input) {
   try {
     plan = planEnvironments({ stack, suite: out.name, title, existing: row?.document ?? null, previous, files: input.files, collection: input.collection,
       auth: out.report.environment?.auth ?? (references.length === 1 ? references[0] : null),
-      literalBase: !out.report.environment?.base_url_variable && out.report.required_origins?.length === 1 ? out.report.environment.baseUrl : null,
+      // With no variable for the base URL, it is the host most requests name
+      // (the importer's own ranking). Requests to another host stay as the
+      // importer left them.
+      literalBase: !out.report.environment?.base_url_variable && out.report.required_origins?.length >= 1 ? out.report.environment.baseUrl : null,
       credentials: [...new Set(references.flatMap(referenceVariables))],
       credentialSources: new Map((out.report.credential_references ?? []).filter((entry) => entry.env).map((entry) => [entry.variable, entry.env])),
       stated: input.stated, replaceEdited: input.replaceEdited, copyPlainValues: input.copyPlainValues, localFiles,
@@ -4291,9 +4299,9 @@ async function planEnvironmentImport(root, out, input) {
 // The private files must be ignored before one is written. Git is asked, not
 // trusted to follow the rule: the same two checks saved-request input files
 // pass. Outside a Git work tree there is nothing to leak into.
-async function prepareEnvironmentWrites(root, plan) {
+async function prepareEnvironmentWrites(root, plan, valuesFiles = []) {
   const { LOCAL_IGNORE_RULE } = await import("../lib/import-environments.mjs");
-  if (!plan.templates.length) return;
+  if (!plan.templates.length && !valuesFiles.length) return;
   const ignoreFile = join(root, LAYOUT.gitignore);
   safeOutputPath(ignoreFile);
   const current = existsSync(ignoreFile) ? readFileSync(ignoreFile, "utf8") : "";
@@ -4303,8 +4311,9 @@ async function prepareEnvironmentWrites(root, plan) {
   try { inside = execFileSync("git", ["rev-parse", "--is-inside-work-tree"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() === "true"; }
   catch { inside = false; }
   if (!inside) return;
-  for (const template of plan.templates) {
-    const path = [LAYOUT.collection, plan.stack, template.path].join("/");
+  // The values files of saved requests sit under the same ignored folder and
+  // are asked about in the same way, before any of them is written.
+  for (const path of [...plan.templates.map((template) => [LAYOUT.collection, plan.stack, template.path].join("/")), ...valuesFiles]) {
     let tracked = "unknown", ignored = false;
     try { tracked = execFileSync("git", ["ls-files", "--", path], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }); } catch { tracked = "unknown"; }
     try { execFileSync("git", ["check-ignore", "--quiet", "--", path], { cwd: root, stdio: "ignore" }); ignored = true; } catch { ignored = false; }
@@ -4330,6 +4339,98 @@ async function writeEnvironmentFacts(plan) {
   writeOutputFile(plan.factsPath, stableStringify(plan.facts) + "\n", { mkdir: true });
 }
 
+// --- import: requests with no check become saved requests ------------------
+//
+// lib/import-saved-requests.mjs decides which requests and builds each
+// document; this part gives it what only the machine knows (the planned
+// stack, the files already there, how full the listing is, whether Git would
+// keep a values file private) and the product's own validators. Everything is
+// decided here, before the first write.
+const SAVED_REQUEST_LISTING = 500, REQUEST_VALUES_BYTES = 256 * 1024;
+const insideGitWorkTree = (root) => {
+  try { return execFileSync("git", ["rev-parse", "--is-inside-work-tree"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() === "true"; }
+  catch { return false; }
+};
+/** What the last import of this suite recorded about its saved requests. */
+function previousSavedRequests(provPath) {
+  try {
+    const recorded = JSON.parse(readFileSync(provPath, "utf8"))?.saved_requests;
+    if (recorded === null || typeof recorded !== "object" || Array.isArray(recorded)) return {};
+    return Object.fromEntries(Object.entries(recorded).filter(([, entry]) => entry && typeof entry.reference === "string" && typeof entry.id === "string" && typeof entry.sha256 === "string"));
+  } catch { return {}; }
+}
+async function planSavedRequestImport(root, out, environmentPlan, environmentInput, previous) {
+  // Only a Postman source says which of its requests are complete.
+  if (!out.requests) return null;
+  const { planSavedRequests, valuesFilePath } = await import("../lib/import-saved-requests.mjs");
+  const base = { suite: out.name, checked: out.suite.requests.length, order: out.requests.order, todo: out.todo, unchecked: out.requests.unchecked };
+  if (!environmentPlan) return planSavedRequests(base);
+  const { stackEnvironmentName } = await import("../lib/import-environments.mjs");
+  const environments = environmentPlan.usable ? environmentPlan.document.environments : {};
+  const asked = environmentInput.requestsEnvironment;
+  let name = asked === null ? environmentPlan.document.default_environment ?? null : Object.hasOwn(environments, asked) ? asked : stackEnvironmentName(asked);
+  if (asked !== null && (name === null || !Object.hasOwn(environments, name)))
+    die("IMPORT_REQUESTS_ENVIRONMENT_UNKNOWN", `The stack would hold no environment '${asked}' after this import, so no request can be bound to it.`,
+      Object.keys(environments).length ? `Environments it would hold: ${Object.keys(environments).join(", ")}. An environment this import does not create cannot be chosen.` : "This import creates no environment; its plan says why.");
+  if (name === null || !Object.hasOwn(environments, name))
+    return planSavedRequests({ ...base, noEnvironmentReason: "No environment of this import has a base URL, so none was written as a saved request." });
+  const { plannedStackScope } = await import("../lib/stacks.mjs");
+  const { validatePlannedSavedRequest, listSavedRequests, SAVED_REQUEST_DIR, SAVED_REQUEST_BYTES } = await import("../lib/saved-requests.mjs");
+  let scope;
+  try { scope = plannedStackScope(root, environmentPlan.stack, environmentPlan.document, name); }
+  catch (error) { die(error.code ?? "STACK_INVALID", error.message, error.next ?? "Repair the stack configuration, then import again."); }
+  // With a contract, a saved request is one of its operations: hand the
+  // builder each route with the path the engine itself would send for it.
+  let routes = null;
+  if (scope.config.contract) {
+    const { loadHttpContract, routeRequestPath } = await import("../lib/http-operation-context.mjs");
+    const contract = loadHttpContract(scope.config.contract, { pathPrefix: scope.config.contractPathPrefix ?? "" });
+    routes = (contract?.routes ?? []).map((route) => ({ method: route.method, path: route.path, sent: routeRequestPath(contract, scope.config.baseUrl, route) }));
+  }
+  const validate = (document) => {
+    try { validatePlannedSavedRequest(root, document, scope); return null; }
+    catch (error) { return typeof error?.code === "string" && /^[A-Z][A-Z0-9_]{2,80}$/.test(error.code) ? error.code : "SAVED_REQUEST_INVALID"; }
+  };
+  const existing = (reference) => { const found = fileDigest(join(root, SAVED_REQUEST_DIR, `${reference}.json`), SAVED_REQUEST_BYTES); return found ? { sha256: found.sha256 } : null; };
+  const valuesFile = (reference) => {
+    const found = fileDigest(join(root, valuesFilePath(environmentPlan.stack, reference)), REQUEST_VALUES_BYTES);
+    if (!found) return { state: "absent", values: {} };
+    try {
+      const values = JSON.parse(found.bytes.toString("utf8"));
+      return values !== null && typeof values === "object" && !Array.isArray(values) ? { state: "read", values } : { state: "unreadable" };
+    } catch { return { state: "unreadable" }; }
+  };
+  // The listing reads at most this many files; a file past it would not be
+  // listed, so none is written past it.
+  const listing = listSavedRequests(root, { limit: SAVED_REQUEST_LISTING });
+  const capacity = listing.scan_omitted ? 0 : Math.max(0, SAVED_REQUEST_LISTING - (listing.requests.length + listing.omitted + listing.issues.length + listing.issues_omitted));
+  return planSavedRequests({ ...base, target: { stack: environmentPlan.stack, environment: { name, baseUrl: scope.config.baseUrl, auth: scope.config.auth || null }, routes },
+    host: { variable: environmentPlan.base_url_variable ?? null, origins: out.report.required_origins ?? [], openers: out.requests.openers ?? [] },
+    validate, existing, valuesFile, previous, capacity, plainValues: environmentPlan.plainValues?.get(name) ?? new Map(),
+    identityAt: (id) => listing.requests.find((entry) => entry.id === id)?.ref ?? null,
+    privateFiles: insideGitWorkTree(root) ? "git" : "none" });
+}
+/** The documents through the product's own save path, then the private values files. */
+async function writeSavedRequests(root, plan) {
+  const { saveSavedRequest } = await import("../lib/saved-requests.mjs");
+  const { stableJson } = await import("../lib/import-saved-requests.mjs");
+  let documents = 0, values = 0;
+  for (const write of plan.writes) {
+    if (write.action === "create" || write.action === "update") {
+      try { saveSavedRequest(root, write.document, { overwrite: write.action === "update" }); documents++; }
+      catch (error) { die(typeof error?.code === "string" ? error.code : "SAVED_REQUEST_SAVE_FAILED", `The saved request ${write.reference} passed the plan and was refused when saved; the requests before it were written.`, "Import again; the plan will name the request and the reason."); }
+    }
+    if (write.values_action === "create" || write.values_action === "update") {
+      const path = join(root, write.inputs_file);
+      safeOutputPath(dirname(path), { directory: true });
+      mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+      writeOutputFileAtomic(path, stableJson(write.values), { mode: 0o600 });
+      values++;
+    }
+  }
+  return { documents, values };
+}
+
 // Per environment: which names are set on this machine, which are missing, and
 // which requests a missing one blocks. A read of files already on disk: no
 // source file is needed, nothing is sent or written, and no value is printed.
@@ -4350,11 +4451,22 @@ async function cmdImportReadiness(argv) {
   if (!name) {
     const suites = listSuites(root), withFacts = suites.filter((suite) => factsFor(suite));
     name = withFacts.length === 1 ? withFacts[0] : suites.length === 1 ? suites[0] : null;
+    // An import with no check has no suite file; its names-only record is how it is found.
+    if (!name && !suites.length) {
+      let recorded = [];
+      try { recorded = readdirSync(join(root, SUITE_DIR)).filter((file) => file.endsWith(ENVIRONMENT_FACTS_SUFFIX)).map((file) => file.slice(0, -ENVIRONMENT_FACTS_SUFFIX.length)).filter((candidate) => factsFor(candidate)); } catch { recorded = []; }
+      if (recorded.length === 1) name = recorded[0];
+    }
     if (!name) die("IMPORT_READINESS_SUITE_REQUIRED", suites.length ? `Several suites are saved (${suites.join(", ")}); say which one.` : "No suite is saved in this repository yet.", usage);
   }
   let loaded;
   try { loaded = loadSuite(root, name); }
-  catch (error) { die(error.code ?? "SUITE_NOT_FOUND", error.message, usage); }
+  catch (error) {
+    // A collection with no check leaves no suite file, only its manifest,
+    // sidecar and saved requests; readiness still has those to report on.
+    if (error.code !== "SUITE_NOT_FOUND" || !existsSync(join(root, SUITE_DIR, `${name}.provenance.json`))) die(error.code ?? "SUITE_NOT_FOUND", error.message, usage);
+    loaded = { suite: { name, requests: [] } };
+  }
   const facts = factsFor(name), catalog = stackCatalog(root);
   if (catalog.problems.length) die(catalog.problems[0].code, catalog.problems[0].message, catalog.problems[0].next ?? "Repair the stack configuration first.");
   const stack = flagValues(argv, "--stack")[0] ?? loaded.suite.stack ?? facts?.stack ?? catalog.defaults.default_stack ?? (catalog.stacks.length === 1 ? catalog.stacks[0].name : null);
@@ -4385,6 +4497,37 @@ async function cmdImportReadiness(argv) {
   let todo = 0;
   try { todo = JSON.parse(readFileSync(join(root, SUITE_DIR, `${name}.todo.json`), "utf8")).length ?? 0; } catch { todo = 0; }
   const report = readinessReport({ suite: loaded.suite, stack: row.name, document: row.document, facts, state, todo, only });
+  // The saved requests this import wrote: which have every input they declare
+  // in their values file. Names only; a values file is read for its keys and
+  // the JSON type of each value.
+  const recorded = previousSavedRequests(join(root, SUITE_DIR, `${name}.provenance.json`));
+  if (Object.keys(recorded).length) {
+    const { savedRequestReadiness, renderSavedRequestReadiness, valuesFilePath } = await import("../lib/import-saved-requests.mjs");
+    const { showSavedRequest, SAVED_REQUEST_DIR } = await import("../lib/saved-requests.mjs");
+    const processNames = new Set(Object.keys(process.env).filter((key) => process.env[key] !== ""));
+    const entries = [], kept = [];
+    for (const entry of Object.values(recorded).sort((a, b) => (a.reference < b.reference ? -1 : a.reference > b.reference ? 1 : 0))) {
+      if (!fileDigest(join(root, SAVED_REQUEST_DIR, `${entry.reference}.json`), 128 * 1024)) continue;        // removed by a person
+      if (entry.planned === false) { kept.push(entry.reference); continue; }
+      let document = null, code = null;
+      try { const shown = showSavedRequest(root, entry.reference); document = shown.document; if (shown.readiness.state === "unavailable") code = shown.readiness.code; }
+      catch (error) { code = typeof error?.code === "string" ? error.code : "SAVED_REQUEST_UNREADABLE"; }
+      if (document && only && document.environment !== only) continue;
+      const inputsFile = valuesFilePath(document?.stack ?? row.name, entry.reference), found = fileDigest(join(root, inputsFile), REQUEST_VALUES_BYTES);
+      let values = { state: "absent", values: {} };
+      if (found) {
+        try { const parsed = JSON.parse(found.bytes.toString("utf8")); values = parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? { state: "read", values: parsed } : { state: "unreadable" }; }
+        catch { values = { state: "unreadable" }; }
+      }
+      entries.push({ reference: entry.reference, inputs_file: inputsFile, code, document, values, credentials: new Set(state.get(document?.environment)?.credentials.keys() ?? []), environment: processNames });
+    }
+    report.saved_requests = savedRequestReadiness({ stack: row.name, entries, kept });
+    if (argv.includes("--json")) { console.log(stableStringify(report)); return; }
+    console.log(renderReadiness(report, { cli: CLI_NAME }));
+    const savedText = renderSavedRequestReadiness(report.saved_requests, { cli: CLI_NAME });
+    if (savedText) console.log(savedText);
+    return;
+  }
   console.log(argv.includes("--json") ? stableStringify(report) : renderReadiness(report, { cli: CLI_NAME }));
 }
 
@@ -4477,8 +4620,8 @@ async function cmdImportInput(argv) {
       "Supported formats: Postman v2.1 JSON, Postman v3 YAML, Insomnia v4/v5 JSON or YAML, and Bruno .bru.");
   }
   if (environmentInput && !environmentInput.collection)
-    die("IMPORT_ENVIRONMENT_FILE_UNSUPPORTED_SOURCE", "--environment-file reads Postman environment exports and applies to a Postman collection.",
-      "Import this source without --environment-file; its report names the variables it uses.");
+    die("IMPORT_ENVIRONMENT_FILE_UNSUPPORTED_SOURCE", environmentInput.named ? "--environment-name applies to a Postman collection." : "--environment-file reads Postman environment exports and applies to a Postman collection.",
+      `Import this source without ${environmentInput.named ? "--environment-name" : "--environment-file"}; its report names the variables it uses.`);
 
   // Re-import: an existing provenance manifest means we can name source drift
   // BEFORE overwriting anything.
@@ -4516,16 +4659,35 @@ async function cmdImportInput(argv) {
   if (scanSecrets(out.todo))
     die("IMPORT_SECRET_REFUSED", "The importer produced a secret-shaped value; nothing was written or printed.", "Repair the importer before writing or printing this result.");
   const intakeCheck = normalizeSuite(out.name, out.suite);
-  if (intakeCheck.problems?.[0]?.code === 'SUITE_EMPTY') {
+  const root = repoRoot();
+  const provPath = join(root, SUITE_DIR, `${out.name}.provenance.json`);
+  const { renderSavedRequestPlan } = await import("../lib/import-saved-requests.mjs");
+  // No request has a check. Such a collection still imports when an
+  // environment is named and at least one of its requests can be written as a
+  // saved request: there is then something to send. In every other case this
+  // stays the refusal it was.
+  const noCheck = intakeCheck.problems?.[0]?.code === 'SUITE_EMPTY';
+  let environmentPlan = null, savedPlan = null, planned = false;
+  if (noCheck && environmentInput && out.requests && Object.values(out.requests.unchecked).some((fact) => fact.complete)) {
+    for (const suffix of ['.json', '.todo.json', '.provenance.json']) safeOutputPath(join(root, SUITE_DIR, `${out.name}${suffix}`));
+    environmentPlan = await planEnvironmentImport(root, out, environmentInput);
+    savedPlan = await planSavedRequestImport(root, out, environmentPlan, environmentInput, previousSavedRequests(provPath));
+    planned = true;
+  }
+  const suiteless = noCheck && Boolean(savedPlan?.report.counts.saved);
+  if (noCheck && !suiteless) {
     // Parsing an export is not a runnable test suite. Keep its named losses
     // inspectable without writing or retracting operation knowledge.
     // Environments are written with a suite, never beside a failed import, so
     // "context unchanged" stays true. Say so, or the files look ignored.
+    savedPlan ??= await planSavedRequestImport(root, out, null, environmentInput, {});
+    if (savedPlan) out.report.saved_requests = savedPlan.report;
     if (argv.includes('--json')) console.log(stableStringify({ state: 'needs-work', code: 'SUITE_EMPTY', context_unchanged: true,
       ...(environmentInput ? { environment_files_applied: false } : {}), report: out.report, suite: out.suite, todo: out.todo }));
     else {
       console.log(renderImportReport(out.report, { cli: CLI_NAME }));
-      if (environmentInput) console.log('\nThe environment files were not applied: no request is runnable yet, so no stack environment or private file was written.');
+      if (savedPlan) console.log(renderSavedRequestPlan(savedPlan.report, { cli: CLI_NAME, dryRun: true, suite: out.name }));
+      if (environmentInput) console.log(`\nThe ${environmentInput.named ? "named environment was" : "environment files were"} not applied: no request is runnable yet, so no stack environment or private file was written.`);
       if (!argv.includes('--dry-run')) {
         const lossPath = join(repoRoot(), SUITE_DIR, `${out.name}.import-losses.json`);
         writeOutputFile(lossPath, stableStringify({ state: 'needs-work', code: 'SUITE_EMPTY', context_unchanged: true,
@@ -4537,19 +4699,21 @@ async function cmdImportInput(argv) {
     process.exitCode = 1;
     return;
   }
-  if (intakeCheck.problems?.length)
+  if (!suiteless && intakeCheck.problems?.length)
     die(intakeCheck.problems[0].code, intakeCheck.problems[0].message, intakeCheck.problems[0].next);
-  const root = repoRoot();
-  const provPath = join(root, SUITE_DIR, `${out.name}.provenance.json`);
   let previousProvenance = null;
   for (const suffix of ['.json', '.todo.json', '.provenance.json']) safeOutputPath(join(root, SUITE_DIR, `${out.name}${suffix}`));
   // Everything an import with environment files would change is decided here,
   // before the first write, and shown with the report.
-  const environmentPlan = environmentInput ? await planEnvironmentImport(root, out, environmentInput) : null;
+  if (!planned) {
+    environmentPlan = environmentInput ? await planEnvironmentImport(root, out, environmentInput) : null;
+    savedPlan = await planSavedRequestImport(root, out, environmentPlan, environmentInput, previousSavedRequests(provPath));
+  }
   if (environmentPlan) {
     out.report.environments = environmentPlan.entries;
     if (environmentPlan.usable) out.suite.stack = environmentPlan.stack;
   }
+  if (savedPlan) out.report.saved_requests = savedPlan.report;
   if (existsSync(provPath)) {
     const prev = previousProvenance = JSON.parse(readFileSync(provPath, "utf8"));
     const drift = sourceDrift(prev, out.provenance);
@@ -4562,7 +4726,7 @@ async function cmdImportInput(argv) {
     } else if (drift && !argv.includes("--json")) console.log("source unchanged since last import.\n");
   }
 
-  const normalizedForGate = normalizeSuite(out.name, out.suite);
+  const normalizedForGate = suiteless ? {} : normalizeSuite(out.name, out.suite);
   const suiteSecrets = normalizedForGate.suite ? (await import("../lib/suites.mjs")).suiteSecretProblems(normalizedForGate.suite) : [];
   if (suiteSecrets.length)
     die("IMPORT_SECRET_REFUSED", "The importer produced a secret-shaped value; nothing was written or printed.", "Repair the importer before writing or printing this result.");
@@ -4571,29 +4735,44 @@ async function cmdImportInput(argv) {
   console.log(report);
   const environmentText = environmentPlan ? (await import("../lib/import-environments.mjs")).renderEnvironmentPlan(environmentPlan, { cli: CLI_NAME, dryRun: argv.includes("--dry-run") }) : "";
   if (environmentText) console.log(environmentText);
+  const savedText = savedPlan ? renderSavedRequestPlan(savedPlan.report, { cli: CLI_NAME, dryRun: argv.includes("--dry-run"), suite: out.name }) : "";
+  if (savedText) console.log(savedText);
+  if (suiteless) console.log(`\nNo request of this collection has a check, so no suite file ${argv.includes("--dry-run") ? "would be" : "is"} written; its requests are sent as saved requests.`);
   const reportFlag = flagValue(argv, "--report");
-  if (reportFlag) writeOutputFile(resolveUserOutputPath(repoRoot(), reportFlag, { allowOutside: argv.includes("--allow-outside-project") }), report + (environmentText ? `\n${environmentText}` : "") + "\n");
+  if (reportFlag) writeOutputFile(resolveUserOutputPath(repoRoot(), reportFlag, { allowOutside: argv.includes("--allow-outside-project") }), report + (environmentText ? `\n${environmentText}` : "") + (savedText ? `\n${savedText}` : "") + "\n");
   if (argv.includes("--dry-run")) { console.log("\n(dry run: nothing written)"); return; }
 
   // Writes: the suite (through the same validator/guards as `suite save`, so
   // the secret guard and mandatory-expect rule hold on this path too), the
   // todo sidecar, and the provenance manifest with the timestamp stamped here
   // (the library stays pure).
-  const norm = normalizeSuite(out.name, out.suite);
+  const norm = suiteless ? {} : normalizeSuite(out.name, out.suite);
   const secretHits = norm.suite ? (await import("../lib/suites.mjs")).suiteSecretProblems(norm.suite) : [];
   if (norm.problems?.length || secretHits.length)
     die("IMPORT_PRODUCED_INVALID_SUITE",
       `Converted suite failed validation: ${(norm.problems?.[0] ?? secretHits[0]).message}`,
       "This is an importer bug — please report it with the collection (secrets are omitted before this point).");
-  if (environmentPlan) { await prepareEnvironmentWrites(root, environmentPlan); writeEnvironmentFiles(root, environmentPlan); }
-  const preparedClaims = prepareImportedTestClaims(out, { bindings: importedClaimBindings(resolveConfig(root)) });
-  saveSuite(root, norm.suite);            // creates SUITE_DIR; todo/prov follow it
+  // Order: the ignore rule and the two Git questions for every private file,
+  // then stack.json and the environments' private files, the suite, the
+  // names-only record, the sidecar, the saved requests and their values
+  // files, and last the manifest that says what was written.
+  const valuesFiles = (savedPlan?.writes ?? []).filter((write) => write.values_action === "create" || write.values_action === "update").map((write) => write.inputs_file);
+  if (environmentPlan) { await prepareEnvironmentWrites(root, environmentPlan, valuesFiles); writeEnvironmentFiles(root, environmentPlan); }
+  // A collection with no check leaves no suite and no test knowledge.
+  const preparedClaims = suiteless ? null : prepareImportedTestClaims(out, { bindings: importedClaimBindings(resolveConfig(root)) });
+  if (!suiteless) saveSuite(root, norm.suite);            // creates SUITE_DIR; todo/prov follow it
   if (environmentPlan) await writeEnvironmentFacts(environmentPlan);
   if (out.todo.length)
-    writeOutputFile(join(root, SUITE_DIR, `${out.name}.todo.json`), stableStringify(out.todo) + "\n");
+    writeOutputFile(join(root, SUITE_DIR, `${out.name}.todo.json`), stableStringify(out.todo) + "\n", { mkdir: true });
+  const savedWritten = savedPlan?.writes.length ? await writeSavedRequests(root, savedPlan) : null;
   const unchangedSource = previousProvenance && sourceDrift(previousProvenance, out.provenance)?.same_source;
   writeOutputFile(provPath, stableStringify({ ...out.provenance,
-    imported_at: unchangedSource ? previousProvenance.imported_at : new Date().toISOString().slice(0, 10) }) + "\n");
+    ...(savedPlan && Object.keys(savedPlan.manifest).length ? { saved_requests: savedPlan.manifest } : {}),
+    // The stack this import's environments went to, for a collection that
+    // leaves no suite file to say it.
+    ...(out.requests && environmentPlan?.usable ? { stack: environmentPlan.stack } : {}),
+    imported_at: unchangedSource ? previousProvenance.imported_at : new Date().toISOString().slice(0, 10) }) + "\n", { mkdir: true });
+  if (savedWritten) console.log(`wrote ${savedWritten.documents} saved request(s) under ${LAYOUT.requests}/${out.name}/ and ${savedWritten.values} values file(s) under ${[LAYOUT.collection, environmentPlan.stack, "local", "requests"].join("/")}/ (ignored by Git)`);
   const claimReceipt = saveImportedTestClaims(root, preparedClaims);
   if (preparedClaims) {
     console.log(`imported test knowledge: ${claimReceipt.state}; ${claimReceipt.claims} source claims (import does not verify them)`);
@@ -4606,6 +4785,11 @@ async function cmdImportInput(argv) {
     }
   }
   retainViewModel(root, "import", out.report, { source: out.name, basis: `Imported ${out.report.source_kind}; translated and inferred assertions, not executed` });
+  if (suiteless) {
+    console.log(`\nwrote ${join(root, SUITE_DIR, `${out.name}.todo.json`)} (${out.todo.length} request(s)); no suite file, because no request has a check`);
+    console.log(`next: ${CLI_NAME} import readiness --suite ${out.name}   — which saved requests have every value they need.`);
+    return;
+  }
   console.log(`\nwrote ${suitePath(root, out.name)}${out.todo.length ? ` (+${out.todo.length} steps in ${out.name}.todo.json)` : ""}`);
   console.log(`next: ${CLI_NAME} suite run ${out.name}   — execute it with evidence; that is the half no other importer does.`);
 }
@@ -6171,9 +6355,6 @@ function printCommandHelp(name) {
   if (name === 'note') detail += `\n\nRetirement:\n  ${CLI_NAME} note "METHOD /path" "REASON TEXT" --retires sha256:<full-note-digest> --reason false|removed|replaced-by-version|no-longer-applies|other [--actor person|agent] [--by NAME] [--evidence run-ID] [--stack NAME] --json\nAppends a retirement note naming the original identity and a replacement link with a separate reason-class record. Original text and provenance remain in history. Trusted guidance requires an attached run, including ordinary supersession. Actor defaults to agent; by uses the local note author marker. Both are attribution, not authentication. Operation notes also accept --by and --actor when first authored. Never select notes by array position. Docs: docs/note-history.md.`;
   if (name === "import") detail += `\n\nAfter an import:\n  ${CLI_NAME} import conversions <collection.json|collection.yaml> [--suite <name>] [--values <postman-env.json>] [--json]\nLists every script the import quarantined, with its request, its reason and a pointer into the source file.\nReads only: nothing is written, no request is sent and no script text is printed. Postman collections only.`;
   if (name === "import") detail += `\n\nPostman environments:\n  --environment-file <postman-environment.json>  one per environment or globals export (repeat the flag); each becomes a stack environment\n  --stack <name>                 the stack that receives them (default: the default or only stack, or a new one named from the collection)\n  --production <environment>     confirm an environment is production; --not-production <environment> says it is not\n  --replace-edited <environment> let the import overwrite the base URL, auth, envFile and production of an environment changed by hand\n  --copy-plain-values            copy values Postman types default, that neither read nor look like a credential, into the private file\nThe base URL and the credential reference go to stack.json. A variable Postman types default goes by name onto that environment's localVariables in stack.json and into ${LAYOUT.collection}/<stack>/local/<environment>.env, which Git ignores.\nA request reads a line of that file only when localVariables lists its name; the import never lists a variable typed secret.\nThe plan is printed before anything is written; --dry-run and --json write nothing.\n\n  ${CLI_NAME} import readiness [--suite <name>] [--stack <name>] [--env <name>] [--json]\nPer environment: which names are set on this machine, which are missing or not listed, and which requests that blocks. Reads only; prints no value.`;
-  if (name === "context") detail += `\n\nA query JSON may contain search (case-insensitive text) and operation to filter selected stack facts. Retrieval stays local and returns an omission count plus show command.`;
-  if (name === "stack") detail += `\n\nRe-file an operation without deleting its note history:\n  ${CLI_NAME} stack move --to <stack> "<METHOD /path>" [--from <stack>] [--json]`;
-  if (name === 'feedback') detail += `\n\nOptional send:\n  --send                  prepare a scanned, anonymized payload and private receipt, then apply feedback.send\n  --confirm-send          attest the human said yes to this report in the current session\n  --agent-note <text>      optional plain-text feedback, at most 4,000 characters\n  --answers <json-file>    cry_wolf, new_to_you and first_ten_minutes answers\n  --score <1-10>          optional integer score\n  --host-agent <name>      claude-code, codex or other\n  --json                  return the safe client result for a send, or the local report without --send\n\nAsk is the default; explicit allow discloses before sending. The never setting refuses every send. Repository API environment selection applies to collection only, never the feedback destination. See docs/feedback.md.`;
   if (name === 'survey') detail += `\n\nUsage:\n  ${CLI_NAME} survey generate [--exclude-env] [--include-fixtures] [--out <json>]\n  ${CLI_NAME} survey status [--file <json>]\n  ${CLI_NAME} survey query --operation "<METHOD /path>" [--stack <name>] [--max-bytes 8192]\n  ${CLI_NAME} survey render --format json|dot|html [--file <json>] [--out <file>]\n\n--state-dir selects private change-detection state. Writes outside the project require --allow-outside-project. Query/render never scan or regenerate; status checks explicitly without rewriting the snapshot. No requests, application starts or credential resolution. Missing snapshots name generate; invalid snapshots produce a diagnostic. See docs/survey.md for provenance, scope and limitations.`;
   if (["start", "connect"].includes(name)) detail += `\n\n${layoutHelp}`;
   console.log(`${CLI_NAME} ${name} — ${h.blurb}\n\n  EXAMPLE: ${h.example}${detail}\n\n${EXIT_CODES}`);
