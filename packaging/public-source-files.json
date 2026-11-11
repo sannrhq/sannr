@@ -112,6 +112,7 @@
     "lib/layout-README.md",
     "lib/layout.mjs",
     "lib/librarian.mjs",
+    "lib/local-variables.mjs",
     "lib/machine-state.mjs",
     "lib/map-execution.mjs",
     "lib/map-preview.mjs",

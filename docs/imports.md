@@ -310,7 +310,7 @@ Where the suite differs from Postman, it fails by name instead of sending a
 wrong request. A capture binds only from a 2xx response in which the field is
 present; otherwise each later step that needs it is refused with
 `UNRESOLVED_PLACEHOLDER` before anything is sent, unless the stack's own
-variables define that name. A capture also binds when one of the storing
+variables or the environment's local file define that name. A capture also binds when one of the storing
 step's assertions fails, where a `pm.test` function would have stopped before
 its `set`; that step is already red.
 

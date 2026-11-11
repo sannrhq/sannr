@@ -10,6 +10,13 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
 
 ## [Unreleased]
 
+- A `{name}` placeholder in a stack request may now take its value from the
+  environment's local `envFile`, after captures and the committed `variables`.
+  A line is not offered when a credential reference of the stack uses its
+  name, when the name reads like a credential or when the value has a
+  credential's shape; that step is refused with `UNRESOLVED_PLACEHOLDER` as
+  before. A step that was refused only because no value was known now runs
+  when the local file supplies one. See "The local file" in `docs/stacks.md`.
 - `import` names a credential reference after the variable a Postman auth
   block holds: `{{ORDERS_TOKEN}}` imports as `bearer:ORDERS_TOKEN` instead of
   `bearer:POSTMAN_BEARER_TOKEN`, and an API key value the same way. Other

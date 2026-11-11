@@ -116,3 +116,32 @@ test("MIG-2-06: an auth block that names a variable imports under that name, and
   assert.deepEqual(json(root, ".sannr/stacks/suites/named.json").requests.map((step) => step.auth), ["bearer:ORDERS_TOKEN", "bearer:POSTMAN_BEARER_TOKEN", "header:X-Orders-Key:ORDERS_KEY"]);
   assert.ok(!text(root, ".sannr/stacks/suites/named.json").includes(literal));
 });
+
+test("a placeholder takes its value from the environment's private file, and a credential never travels that way", async (t) => {
+  // The credential here is plain-looking and plainly named on purpose, so only
+  // the rule about names a credential reference uses can keep it out of a URL.
+  const root = project(t), seen = [], login = plain("login"), tenant = plain("tenant"), shapedValue = shaped();
+  const api = createServer((req, res) => { seen.push(req.url); res.setHeader("content-type", "application/json"); res.end("{}"); });
+  await new Promise((done) => api.listen(0, "127.0.0.1", done));
+  t.after(() => api.close());
+  mkdirSync(join(root, STACK, "local"), { recursive: true });
+  write(root, `${STACK}/stack.json`, { v: 1, name: "orders", default_environment: "dev", environments: { dev: {
+    baseUrl: `http://127.0.0.1:${api.address().port}`, auth: "bearer:ORDERS_LOGIN", envFile: "local/dev.env", variables: { region: "committed-region" } } } });
+  write(root, `${STACK}/local/dev.env`, [`ORDERS_LOGIN=${login}`, `tenantId=${tenant}`, "region=local-region", "sessionToken=not-shaped-but-named", `looksPlain=${shapedValue}`, ""].join("\n"));
+  const step = (id, path) => ({ id, method: "GET", path, expect: [{ status: 200 }] });
+  const suite = write(root, "suite.json", { stack: "orders", requests: [
+    step("tenant", "/tenants/{tenantId}"), step("committed", "/regions/{region}"),
+    // The credential a reference uses, a credential by name, a credential by shape.
+    step("reference", "/leak/{ORDERS_LOGIN}"), step("named", "/leak/{sessionToken}"), step("shaped", "/leak/{looksPlain}"),
+  ] });
+  assert.equal(cli(root, ["suite", "save", "private", suite]).status, 0);
+  const ran = await cliAsync(root, ["suite", "run", "private", "--env", "dev", "--json"]);
+  const steps = Object.fromEntries(JSON.parse(ran.stdout).suites[0].steps.map((entry) => [entry.id, entry]));
+  assert.equal(steps.tenant.ok, true);
+  assert.equal(steps.committed.ok, true);
+  for (const id of ["reference", "named", "shaped"]) assert.equal(steps[id].error?.code, "UNRESOLVED_PLACEHOLDER", `${id} is refused`);
+  // What was sent: the private tenant, the committed region (stack.json wins
+  // over the local line), and nothing for the three refused steps.
+  assert.deepEqual(seen, [`/tenants/${tenant}`, "/regions/committed-region"]);
+  assert.ok(!ran.stdout.includes(login) && !ran.stdout.includes(shapedValue));
+});

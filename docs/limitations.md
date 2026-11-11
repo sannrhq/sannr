@@ -98,6 +98,11 @@ see [SUPPORT.md](../SUPPORT.md).
   only when the field is exactly that variable; the name is rewritten to an
   upper-case environment-variable name. Basic authentication and OAuth 2 auth
   blocks are not converted.
+- A `{name}` placeholder reads an environment's local file only for names
+  that neither are nor read like a credential and whose value is not
+  credential-shaped; see [stacks](stacks.md#the-local-file). A name with a
+  space or other character outside letters, digits, `_`, `.` and `-` cannot
+  be supplied from that file.
 - Bruno pre-request and post-response scripts, settings and unsupported
   assertion forms are reported, not converted.
 

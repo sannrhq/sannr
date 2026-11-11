@@ -78,6 +78,31 @@ selection; one stack's credentials do not become another's. Production write
 protection still applies. Unknown configuration keys refuse by name; `cli`
 and `mcp` are reserved and ignored with a doctor note.
 
+## The local file
+
+An environment's `envFile` names a file of `NAME=value` lines that stays on
+the machine. A relative path resolves from the stack folder; `~/` is the home
+directory. Two things read it, at the moment a request is made:
+
+- **Credential references.** `bearer:ORDERS_TOKEN` takes `ORDERS_TOKEN` from
+  the process environment or from this file. A credential's line is named in
+  upper-case letters, digits and `_`.
+- **`{name}` placeholders** in a request path, parameters, headers, body or
+  assertions. A placeholder resolves from a capture first, then from the
+  environment's committed `variables`, then from this file. A step whose
+  placeholder none of them defines is refused with `UNRESOLVED_PLACEHOLDER`
+  before anything is sent.
+
+A credential never reaches a request through a placeholder. A line of the
+file is not offered to placeholders when a credential reference of the stack
+uses its name, when the name reads like a credential (it contains token,
+secret, password, jwt, bearer, credential, session, cookie, signature, api
+key, auth, otp or nonce), or when its value has the shape of a credential.
+Such a step is refused the same way. A value a placeholder does take is an
+ordinary request input from then on: it appears in the request, in private
+evidence and in the result, as a committed variable's value does. Keep
+credentials in references.
+
 Explicit `--stack`, a tool's `stack`, or a suite step's `stack` wins selection.
 `upstream` is a compatibility alias for one release, named in the response.
 Otherwise an absolute URL must match exactly one configured stack by origin
