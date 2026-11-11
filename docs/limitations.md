@@ -145,9 +145,15 @@ see [SUPPORT.md](../SUPPORT.md).
 - Export writes Postman Collection v2.1 only, from one suite or one stack's
   saved requests at a time, and HTTP requests only. Non-HTTP steps, multipart and file bodies and `finally`
   cleanup steps are left out; assertions the importer could not read back,
-  polling and pagination are reported, not written. The product tests check
-  the written structure, not how the file behaves inside the Postman app. See
-  [export to Postman](imports.md#export-to-postman).
+  polling and pagination are reported, not written. An import of the exported
+  file with the same environment files leaves the stack's environments as they
+  were; Basic auth, a form body, a non-JSON string body, a capture no later
+  request uses, and a typed emptiness or length check on an array or object do
+  not come back as they were. Credential variables are exported under their
+  reference names (`{{ORDERS_KEY}}`), which may not be the names a Postman
+  environment defines. The product tests check the written structure and what
+  an imported suite sends to a loopback server, not how the file behaves
+  inside the Postman app. See [export to Postman](imports.md#export-to-postman).
 
 ## Discovery and maps
 

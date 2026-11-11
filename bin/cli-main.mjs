@@ -4619,6 +4619,26 @@ async function cmdImportInput(argv) {
 
 const EXPORT_USAGE = `${CLI_NAME} export postman (--suite <name> | --saved <stack>) --out <file> [--overwrite] [--allow-outside-project] [--dry-run] [--json]`;
 
+// The names-only record an import with environment files leaves beside a
+// suite. Export takes one thing from it: the NAME of the base URL variable.
+// It is read like any managed file, never through a link and never past a
+// bound, and a file that is not what an import writes is "unreadable", which
+// the export report then says. No other field of it is looked at.
+const ENVIRONMENT_FACTS_BYTES = 16 * 1024 * 1024;
+function recordedBaseVariable(path, suiteName) {
+  try {
+    inspectOutputPath(path);
+    const stat = lstatSync(path);
+    if (!stat.isFile() || stat.size > ENVIRONMENT_FACTS_BYTES) return { state: "unreadable" };
+    const facts = JSON.parse(readFileSync(path, "utf8"));
+    if (facts === null || typeof facts !== "object" || Array.isArray(facts) || typeof facts.source_kind !== "string") return { state: "unreadable" };
+    // Another importer's facts file of the same name records no such variable.
+    if (facts.source_kind !== "postman-environment") return { state: "none" };
+    if (facts.v !== 1 || facts.suite !== suiteName) return { state: "unreadable" };
+    return facts.base_url_variable === null || facts.base_url_variable === undefined ? { state: "none" } : { state: "recorded", name: facts.base_url_variable };
+  } catch (error) { return { state: error?.code === "ENOENT" ? "none" : "unreadable" }; }
+}
+
 async function cmdExport(argv) {
   if (argv[1] !== "postman")
     die("EXPORT_FORMAT_UNSUPPORTED", "Name the export format; postman (Collection v2.1) is the one supported.", EXPORT_USAGE);
@@ -4674,10 +4694,16 @@ async function cmdExport(argv) {
   let out;
   // stackCatalog reads committed stack.json documents and nothing else: the
   // credential REFERENCE comes from there, never a value, an environment file
-  // or a process variable.
+  // or a process variable. The base URL variable's NAME comes from the record
+  // an import left beside the suite, when there is one.
   try {
-    out = saved ? exportSavedRequestsToPostman(saved.documents, { stack: values["--saved"], unreadable: saved.unreadable })
-      : exportSuiteToPostman({ ...suite, name: values["--suite"] }, { authFor: stackAuthResolver(stackCatalog(root)) });
+    if (saved) out = exportSavedRequestsToPostman(saved.documents, { stack: values["--saved"], unreadable: saved.unreadable });
+    else {
+      const { SUITE_DIR } = await import("../lib/suites.mjs");
+      const { ENVIRONMENT_FACTS_SUFFIX } = await import("../lib/import-environments.mjs");
+      out = exportSuiteToPostman({ ...suite, name: values["--suite"] }, { authFor: stackAuthResolver(stackCatalog(root)),
+        baseVariable: recordedBaseVariable(join(root, SUITE_DIR, `${values["--suite"]}${ENVIRONMENT_FACTS_SUFFIX}`), values["--suite"]) });
+    }
   }
   catch (error) {
     if (error.code !== "EXPORT_SECRET_REFUSED") throw error;
@@ -6066,7 +6092,7 @@ function printCommandHelp(name) {
     : name === "learn"
       ? "\n\nOutput details:\n  --limit=N             cap safe reads (equals form only)\n  withheld_fields counts fields whose observed values were withheld at the promotion boundary; field names and cardinality remain available."
       : name === "export"
-        ? `\n\nUsage:\n  ${EXPORT_USAGE}\n\nOptions:\n  --suite <name>           the saved suite to export\n  --saved <stack>          every saved request of one stack, instead of a suite\n  --out <file>             the one file to write; its directory must exist\n  --overwrite              replace an existing file (refused without it)\n  --allow-outside-project  allow a destination outside the project\n  --dry-run                build and report, write nothing\n  --json                   print the report as JSON\n\nNo request is sent. Evidence, environment files and input files are never opened, and no credential value or environment value is written. Base URLs and placeholders become collection variables with no value; a credential reference (the step's own, else its stack environment's from committed stack.json) becomes a variable name inside an auth block: the stack environment's on the collection, and on a request only where it differs. Assertions are written only in forms the importer reads back; everything else is named in the report with a reason. A destination inside ${LAYOUT.directory}/, through a symbolic link or outside the project is refused by name. Saved requests export each typed input as a variable; no input value is read.\nDocs: docs/imports.md`
+        ? `\n\nUsage:\n  ${EXPORT_USAGE}\n\nOptions:\n  --suite <name>           the saved suite to export\n  --saved <stack>          every saved request of one stack, instead of a suite\n  --out <file>             the one file to write; its directory must exist\n  --overwrite              replace an existing file (refused without it)\n  --allow-outside-project  allow a destination outside the project\n  --dry-run                build and report, write nothing\n  --json                   print the report as JSON\n\nNo request is sent. Evidence, an environment's private file and input files are never opened, and no credential value or environment value is written. Base URLs and placeholders become collection variables with no value; a suite's base URL variable keeps the name an import with environment files recorded, else baseUrl. A credential reference (the step's own, else its stack environment's from committed stack.json) becomes a variable name inside an auth block: the stack environment's on the collection, and on a request only where it differs. Assertions are written only in forms the importer reads back; everything else is named in the report with a reason. A destination inside ${LAYOUT.directory}/, through a symbolic link or outside the project is refused by name. Saved requests export each typed input as a variable; no input value is read.\nDocs: docs/imports.md`
       : name === "postman"
         ? `\n\nCapture: ${CLI_NAME} postman capture [--out ../postman-corpus] [--budget N] — requires POSTMAN_API_KEY from .env; only GET calls are emitted.`
       : "";

@@ -195,9 +195,12 @@ customer who stays on that client, and reports what the format could not carry:
 
 The first command prints the report and writes nothing. The others write one
 file each. Export sends no request. Its input is committed structure: the suite
-file or the saved request documents, and the stack files (`stack.json` for a
+file or the saved request documents; the stack files (`stack.json` for a
 suite's credential reference; `stack.json` and the bound contract when saved
-requests are validated as they are read). Evidence, environment files and
+requests are validated as they are read); and, for a suite, the names-only
+record an import with environment files left beside it
+(`<suite>.environment-facts.json`), from which export takes one thing, the
+name of the base URL variable. Evidence, an environment's private file and
 input files are never opened, and no credential value, input value, base URL,
 static header or environment variable value is written. The same input
 produces the same bytes; the file carries no generated id or timestamp.
@@ -226,7 +229,7 @@ no file and exits 1 with `EXPORT_EMPTY`.
 |---|---|
 | suite name, `description` | `info.name`, `info.description`; `info.schema` is the v2.1.0 schema URL |
 | step id `folder/request-name` | folders and a request named `request-name`, in the suite's order |
-| relative `path` | `{{baseUrl}}` followed by the path; a step that names a different stack than its suite uses `{{baseUrl_<stack>}}` |
+| relative `path` | the base URL variable followed by the path: `{{baseUrl}}`, or the name an import recorded (below); a step that names a different stack than its suite uses `{{baseUrl_<stack>}}` |
 | absolute `path` | kept as written, origin included |
 | `{name}` placeholder in a path, query value, header value or body | `{{name}}`, declared as a collection variable with an empty value |
 | `params`, `headers` | `url.query` and `header` entries |
@@ -235,6 +238,29 @@ no file and exits 1 with `EXPORT_EMPTY`.
 | step `auth` reference, or the stack environment's | an auth block that names a variable, on the collection or on the request (below) |
 | `expect` clauses the importer reads back | one `pm.test` per clause (below) |
 | `capture` | `pm.collectionVariables.set("name", pm.response.json().path);` after the tests, when the name is an identifier and the path is plain field names |
+
+**The base URL variable keeps the name your Postman environments use.** An
+import with `--environment-file` records which variable supplies the base URL
+(`base_url_variable` in `<suite>.environment-facts.json`). `export postman
+--suite` writes that name. A team whose environments define `apiRoot` gets
+`{{apiRoot}}`, so the exported file works with those environments as they are
+and a second import with the same environment files finds its host. The
+variable is `{{baseUrl}}` when no name is recorded, and also when the recorded
+one is refused:
+
+- the record cannot be read as an import wrote it;
+- the name is not a variable name (letters, digits, `_`, `.` and `-`,
+  beginning with a letter or `_`) or has a credential's shape;
+- the name reads like a credential (`apiToken`, `authHost`);
+- a placeholder, another stack's base URL variable or a credential variable
+  of the same export already has that name.
+
+Neither fallback is silent. `report.base_url_variable` gives the `name`, the
+`basis` (`recorded` or `default`) and, for `default`, the `reason`; the printed
+report says the same in one line; and a refused name is also listed under
+`report.collection_losses`. A recorded value that is not a variable name is
+never repeated. Export reads no other field of the record. Saved requests
+always use `{{baseUrl}}`.
 
 **Credentials are names, never values.** `bearer:VAR` becomes a bearer token of
 `{{VAR}}`; `header:Name:VAR` and `query:name:VAR` become an API key whose value
@@ -334,9 +360,10 @@ Written as `partial`, with each loss named:
   a chained step that exports whole is `written`.
 
 `report.collection_losses` names suite-level losses such as `on_failure: stop`,
-a stack environment's reference that has no auth block form when no request
-reports it, and assertions that an import had inferred from saved examples,
-which a collection can only hold as ordinary tests. `report.withheld_by_design` states
+a recorded base URL variable name that was refused, a stack environment's
+reference that has no auth block form when no request reports it, and
+assertions that an import had inferred from saved examples, which a
+collection can only hold as ordinary tests. `report.withheld_by_design` states
 in every report what a collection never receives: API context notes and
 observations, request evidence and recorded responses, and credential and
 environment values.
@@ -377,7 +404,7 @@ the same method, path, query parameters, headers, body, auth reference,
 assertions and captures, within the limits below. Provenance differs and is
 not carried: an assertion the first import inferred from a saved example comes
 back as a translated test, a base URL the first collection gave a value comes
-back as the `{{baseUrl}}` variable, and requests the first import left in the todo
+back as the base URL variable, and requests the first import left in the todo
 file are not in the suite, so they are not exported.
 
 With environment files the stack comes back as well. Import with
@@ -387,7 +414,7 @@ environment files: each environment has the `baseUrl`, `auth`, `envFile`,
 holds in a fresh project, and when the exported file is imported over the
 original project, where the plan reports each environment as unchanged and no
 filled-in line of a private file is touched. It holds when requests use more
-than one credential, as long as the base URL variable is called `baseUrl`.
+than one credential and when the base URL variable is not called `baseUrl`.
 The product tests run the suite before and after against a loopback server and
 compare what was sent. Without a stack environment to name, an inherited auth
 declaration comes back on each request when the requests use different
@@ -416,6 +443,9 @@ the exporter writes:
 - The importer rebuilds step ids as lowercase slugs, so `Orders/Get Order`
   comes back as `orders/get-order`, and it does not know stacks: a step under
   `{{baseUrl_<stack>}}` comes back as an ordinary relative path.
+- A base URL variable whose recorded name was refused is exported as
+  `{{baseUrl}}`. Unless the environment files define `baseUrl` too, a second
+  import into a fresh project then creates no environment, and says so.
 
 ## Capture directly from Postman
 

@@ -12,13 +12,16 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
 
 - `export postman` writes a Postman Collection v2.1 file from a saved suite
   (`--suite <name>`) or from one stack's saved requests (`--saved <stack>`),
-  to `--out <file>`. Requests sit on a `{{baseUrl}}` variable; placeholders and
-  typed inputs become collection variables with no value; a credential
-  reference (a step's own, else its stack environment's from committed
-  `stack.json`) becomes a variable name inside an auth block. The stack
-  environment's reference is the collection's block and a request carries a
-  block only where it differs, so importing the exported file with the same
-  environment files leaves each environment's credential reference as it was,
+  to `--out <file>`. Requests sit on a base URL variable: `{{baseUrl}}`, or for
+  a suite the name an import with environment files recorded, so a team whose
+  Postman environments define `apiRoot` gets `{{apiRoot}}`; a recorded name
+  that is refused falls back to `{{baseUrl}}` and the report says why.
+  Placeholders and typed inputs become collection variables with no value; a
+  credential reference (a step's own, else its stack environment's from
+  committed `stack.json`) becomes a variable name inside an auth block. The
+  stack environment's reference is the collection's block and a request
+  carries a block only where it differs, so importing the exported file with
+  the same environment files leaves the stack's environments as they were,
   with one credential or several. Assertions become `pm.test` scripts in the
   forms the importer reads back. The report names every item left out or
   written with a loss, with the reason. The command sends nothing, reads no

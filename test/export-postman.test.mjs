@@ -219,6 +219,8 @@ test('MIG-3-03: a configured credential, environment values, recorded evidence a
     token: 'credential-value-b81e44c2f09a', host: 'private-host-7f3a.example.test', tenant: 'tenant-value-41c7',
     orderId: 'order-value-93b1', region: 'region-value-5d2e', evidence: 'evidence-response-6aa0',
     header: 'header-literal-0c9d77aa41', query: 'query-literal-55e1b2', password: 'body-literal-e4417', shaped: 'inline-literal-77c3d1',
+    // Planted in the import's names-only record, where only names belong.
+    recordedName: ['sk', 'live', 'c41d8e07a2b94f5d8c36e1a7'].join('_'), recordedVariable: 'facts-variable-2b7e90', recordedNote: 'facts-note-83d1c5',
   };
   const stackFolder = join(root, LAYOUT.collection, 'orders');
   mkdirSync(stackFolder, { recursive: true });
@@ -236,6 +238,13 @@ test('MIG-3-03: a configured credential, environment values, recorded evidence a
     { id: 'orders/get-order', method: 'GET', path: '/orders/{orderId}', params: { region: '{region}' }, expect: [{ status: 200 }, { json: 'id', exists: true }] }] }));
   assert.equal(run(root, 'suite', 'save', 'configured', file).status, 0);
   rmSync(file);
+  // The record an import leaves beside a suite is one of export's inputs. This
+  // one holds a credential-shaped string where the base URL variable's name
+  // belongs, and other strings in fields export has no business reading.
+  assert.ok(secretIn(secret.recordedName), 'the planted name has a credential\'s shape');
+  writeFileSync(join(root, LAYOUT.suites, 'configured.environment-facts.json'), JSON.stringify({ v: 1, source_kind: 'postman-environment', suite: 'configured', stack: 'orders',
+    base_url_variable: secret.recordedName, note: secret.recordedNote, globals: [],
+    environments: [{ name: 'local', source_name: secret.recordedNote, variables: [{ name: secret.recordedVariable, type: 'default', enabled: true }] }] }));
   // A suite file is hand-editable, so the guard `suite save` applies cannot be
   // assumed. This one is written straight to disk with literals in it.
   writeFileSync(join(root, LAYOUT.suites, 'hand-edited.json'), JSON.stringify({ v: 2, name: 'hand-edited', stack: 'orders', on_failure: 'continue', requests: [
@@ -262,6 +271,9 @@ test('MIG-3-03: a configured credential, environment values, recorded evidence a
   assert.equal(requestsIn(configured.collection.item)[0].request.url.raw, '{{baseUrl}}/orders/{{orderId}}?region={{region}}');
   assert.deepEqual(configured.report.credential_variables, ['ORDERS_EXPORT_TOKEN']);
   assert.ok(configured.collection.variable.every(variable => variable.value === ''));
+  // The planted name was refused and the refusal is in the report, unrepeated.
+  assert.equal(configured.report.base_url_variable.name, 'baseUrl');
+  assert.ok(configured.report.collection_losses.some(loss => loss.what === 'recorded base URL variable name'));
 
   // Hand-edited literals: credential-named fields are dropped or replaced by
   // name, and a step with a credential-shaped value is left out whole.
@@ -611,4 +623,48 @@ test('MIG-3-10: with a second credential and a request that takes none, the envi
   assert.deepEqual(written.auth, bearer);
   assert.deepEqual(requestsIn(written.item).map(item => item.request.auth), [apiKey, { type: 'noauth' }]);
   assert.deepEqual(JSON.parse(elsewhere.stdout).report.items.map(item => [item.id, item.status, item.losses.map(loss => loss.what)]), [['keys', 'written', []], ['elsewhere', 'partial', ['authentication']]]);
+});
+
+test('MIG-3-11: the base URL variable keeps the name the import recorded, and falls back to baseUrl, with the reason, when none is recorded or the recorded one is refused', t => {
+  const team = teamExports(t, { base: 'apiRoot' }), one = gitProject(t), two = gitProject(t);
+  assert.equal(cli(one, 'import', team.collection, ...team.flags).status, 0);
+  const exportOrders = () => {
+    const result = cli(one, 'export', 'postman', '--suite', 'orders', '--out', 'orders.exported.json', '--overwrite', '--json');
+    assert.equal(result.status, 0, result.stderr);
+    return { report: JSON.parse(result.stdout).report, collection: JSON.parse(readFileSync(join(one, 'orders.exported.json'), 'utf8')) };
+  };
+  const hosts = collection => [...new Set(requestsIn(collection.item).map(item => item.request.url.raw.split('/')[0]))];
+
+  const recorded = exportOrders();
+  assert.deepEqual(hosts(recorded.collection), ['{{apiRoot}}']);
+  assert.ok(recorded.collection.variable.some(variable => variable.key === 'apiRoot' && variable.value === ''));
+  assert.ok(!recorded.collection.variable.some(variable => variable.key === 'baseUrl'));
+  assert.deepEqual(recorded.report.base_url_variable, { name: 'apiRoot', basis: 'recorded' });
+  // A second import into a fresh project finds its host and creates the same environments.
+  assert.equal(cli(two, 'import', join(one, 'orders.exported.json'), ...team.flags, '--suite', 'orders').status, 0);
+  assert.deepEqual(environmentsOf(two), environmentsOf(one));
+  assert.deepEqual(stepsOf(two), stepsOf(one));
+
+  // A recorded name that is refused: the file uses baseUrl and the report says why.
+  const factsPath = join(one, LAYOUT.suites, 'orders.environment-facts.json'), facts = readFileSync(factsPath, 'utf8');
+  assert.equal(JSON.parse(facts).base_url_variable, 'apiRoot');
+  const withName = name => JSON.stringify({ ...JSON.parse(facts), base_url_variable: name });
+  for (const [why, text] of [['it reads like a credential', withName('apiToken')], ['a placeholder of the suite has the name', withName('tenantId')],
+    ['a credential variable of the suite has the name', withName('ORDERS_TOKEN')], ['it is not a variable name', withName('api root')], ['the record is not JSON', '{']]) {
+    writeFileSync(factsPath, text);
+    const refused = exportOrders();
+    assert.deepEqual(hosts(refused.collection), ['{{baseUrl}}'], why);
+    assert.equal(refused.report.base_url_variable.basis, 'default', why);
+    const said = refused.report.collection_losses.filter(loss => loss.what === 'recorded base URL variable name');
+    assert.equal(said.length, 1, why);
+    assert.ok(said[0].reason.length > 0, why);
+  }
+
+  // No recorded name: baseUrl, with the reason, and nothing reported as refused.
+  rmSync(factsPath);
+  const unrecorded = exportOrders();
+  assert.deepEqual(hosts(unrecorded.collection), ['{{baseUrl}}']);
+  assert.equal(unrecorded.report.base_url_variable.basis, 'default');
+  assert.ok(unrecorded.report.base_url_variable.reason.length > 0);
+  assert.deepEqual(unrecorded.report.collection_losses.filter(loss => loss.what === 'recorded base URL variable name'), []);
 });
