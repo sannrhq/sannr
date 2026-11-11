@@ -72,6 +72,7 @@ manual work, never approximated.
 | raw JSON body | `body` object | preserved |
 | urlencoded / formdata | `body` where expressible | transformed |
 | recognized `pm.test` patterns | `expect` clauses | translated |
+| a test statement that stores one response field in a variable a later request uses | `capture` on that step, `{name}` in the later steps (see [chained requests](#chained-requests)) | translated |
 | other test and prerequest scripts | counted, listed by name and reason | quarantined |
 | saved example responses | `{status: N}` when no test translated; inferred from the example, not an executed result | derived |
 | collection or request `auth` | environment auth *reference* | transformed |
@@ -168,7 +169,9 @@ as named, unverified prerequisites on runnable steps. A successful response does
 not prove that a prerequisite was satisfied. Inherited authentication and
 ancillary credential headers also remain visible as prerequisites: running a
 step enforces its own emitted credential reference, without reproducing every
-inherited condition. The importer does not reproduce a
+inherited condition. A stored response field that meets every rule under
+[chained requests](#chained-requests) also becomes a capture on its step; no
+other relationship is made executable. The importer does not reproduce a
 foreign runner, execute scripts, or synthesize credential-carrying chains.
 Newman/Postman CLI run-report ingestion is outside this implementation.
 
@@ -261,6 +264,63 @@ or a condition included, ends translation for later statements in that function
 that read the response through a variable, because it may have reassigned it;
 those are quarantined too. Loops over response arrays, conditions, raw body
 text checks and schema validators have no suite equivalent.
+
+## Chained requests
+
+A Postman test script often stores a response field for a later request:
+`pm.collectionVariables.set("thingId", pm.response.json().id)`, then
+`{{thingId}}` in the next URL. Import turns that into the suite's own
+hand-off. The storing step gets `"capture": {"thingId": "id"}` and each later
+step that uses the variable gets `{thingId}`. The write is no longer
+quarantined, and a later request that was blocked only by that undeclared
+variable can become runnable if it has an assertion.
+
+This happens only when the suite, run in collection order, gives every later
+request the value Postman would have. All of the following must hold; if one
+does not, both requests import exactly as they did before.
+
+- The stored value is one response field: `pm.response.json()` followed by
+  property names and numeric indexes, or a variable declared from one. A
+  computed value, a header and the whole body are not.
+- Every script in the collection that sets that variable is such a statement
+  in a request's own test script, outside any condition or loop. A second
+  writer anywhere (a pre-request script, a folder or collection script, an
+  `unset`) leaves the variable alone.
+- All of its writers use one Postman scope, and nothing narrower already
+  defines the name: a `collectionVariables` write is not used when a supplied
+  `--values` environment defines the name, and a `globals` write is not used
+  when that environment or the collection defines it.
+- No script in the collection picks the next request (`setNextRequest`,
+  `skipRequest`), clears a variable scope, sets a variable under a computed
+  name, builds code from text (`eval`, `Function`), or passes `pm`, `postman`
+  or a variable scope around as a value.
+- Every request that stores the variable is itself runnable.
+- At least one later request uses the variable in its URL, a query value, a
+  header or its JSON body. Requests before the first storing request are
+  untouched.
+- The name is a plain identifier of at most 64 characters, is not `baseUrl`
+  and is not the first token of any URL.
+- Neither the name nor any part of the field path looks like a credential
+  (`token`, `secret`, `password`, `jwt`, `bearer`, `credential`, `session`,
+  `cookie`, `signature`, `api_key`, `auth`, `otp`, `nonce`). Import does not
+  carry credentials from one step to the next; a login token stays a
+  credential reference you configure.
+
+Where the suite differs from Postman, it fails by name instead of sending a
+wrong request. A capture binds only from a 2xx response in which the field is
+present; otherwise each later step that needs it is refused with
+`UNRESOLVED_PLACEHOLDER` before anything is sent, unless the stack's own
+variables define that name. A capture also binds when one of the storing
+step's assertions fails, where a `pm.test` function would have stopped before
+its `set`; that step is already red.
+
+The report lists each chain under `chains` (the variable, its Postman scope,
+the storing steps with their response fields, and the steps that use it) and
+counts them as `counts.chained_variables`; both are absent when nothing
+chains. The prerequisite entries on both steps stay `unverified`, because
+import ran nothing, and carry `executable: true` in the suite. Imported test
+claims on a step that takes a captured value are not verified by a run, like
+any step with a runtime variable.
 
 ## Bruno assertion coverage
 

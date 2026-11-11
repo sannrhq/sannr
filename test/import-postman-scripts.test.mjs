@@ -11,16 +11,31 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
-import { spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
+import { createServer } from "node:http";
+import { randomUUID } from "node:crypto";
+import { promisify } from "node:util";
 import { runAssertions } from "../lib/assertions.mjs";
 
 const CLI = resolve("bin/cli.mjs");
 const SCHEMA = "https://schema.getpostman.com/json/collection/v2.1.0/collection.json";
 
+// A project of its own, so a written suite can never land in this checkout.
 function project(t) {
   const root = mkdtempSync(join(tmpdir(), "import-postman-scripts-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
+  execFileSync("git", ["init", "-q"], { cwd: root });
   return root;
+}
+// A run talks to a server in this process, so the command must not block it.
+const execFileAsync = promisify(execFile);
+async function cliAsync(root, args, extraEnv = {}) {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("API_")));
+  try {
+    const { stdout, stderr } = await execFileAsync(process.execPath, [CLI, ...args], { cwd: root, encoding: "utf8", timeout: 30000,
+      env: { ...env, NO_COLOR: "1", API_USAGE_LOG: "/dev/null", API_CONTEXT_OFF: "1", API_EVIDENCE: join(root, "evidence"), ...extraEnv } });
+    return { status: 0, stdout, stderr };
+  } catch (error) { return { status: error.code ?? 1, stdout: error.stdout ?? "", stderr: error.stderr ?? "" }; }
 }
 function cli(root, args, extraEnv = {}) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("API_")));
@@ -94,4 +109,69 @@ test("a typed emptiness or length check imports as one exact clause, and its nea
     ["pair", [1], 1], ["pair", "ab", 1],
     ["tags", [], 1], ["tags", "t", 2],
   ]) assert.equal(failures({ ...good, [field]: value }), failed, `${field} = ${JSON.stringify(value)}`);
+});
+
+test("a stored response field reaches the later request that uses it, and only when nothing else could change it", async (t) => {
+  const root = project(t);
+  // The fixture API issues an identifier nobody can guess and records what it is asked for.
+  const issued = `thing-${randomUUID()}`, seen = [];
+  const api = createServer((req, res) => {
+    seen.push(`${req.method} ${req.url}`);
+    const send = (status, body) => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify(body)); };
+    req.resume();
+    req.on("end", () => {
+      if (req.method === "POST" && req.url === "/things") return send(201, { id: issued, name: "a" });
+      if (req.method === "GET" && req.url === `/things/${issued}`) return send(200, { id: issued });
+      return send(404, { error: "no such thing" });
+    });
+  });
+  await new Promise((done) => api.listen(0, "127.0.0.1", done));
+  t.after(() => new Promise((done) => api.close(done)));
+
+  const chain = (edit = () => {}) => {
+    const collection = { info: { name: "Chain", schema: SCHEMA }, item: [
+      { name: "Create thing", request: { method: "POST", url: "{{baseUrl}}/things", body: { mode: "raw", raw: '{"name":"a"}' } },
+        event: [testEvent(
+          'pm.test("created", function () {',
+          "  pm.response.to.have.status(201);",
+          "  const created = pm.response.json();",
+          '  pm.collectionVariables.set("thingId", created.id);',
+          "});")] },
+      { name: "Read thing", request: { method: "GET", url: "{{baseUrl}}/things/{{thingId}}" },
+        event: [testEvent('pm.test("found", function () { pm.response.to.have.status(200); });')] },
+    ] };
+    edit(collection);
+    return collection;
+  };
+  const preview = (collection, name) => {
+    const result = cli(root, ["import", writeCollection(root, collection, `${name}.json`), "--suite", name, "--json"]);
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+
+  const chained = preview(chain(), "chain");
+  assert.deepEqual(chained.suite.requests.map((step) => [step.id, step.path, step.capture ?? null]),
+    [["create-thing", "/things", { thingId: "id" }], ["read-thing", "/things/{thingId}", null]]);
+  assert.equal(chained.report.counts.scripts_needing_manual_conversion, 0);
+
+  // The imported suite, run as written: the second request carries the first one's answer.
+  const written = cli(root, ["import", join(root, "chain.json"), "--suite", "chain"]);
+  assert.equal(written.status, 0, written.stderr);
+  const ran = await cliAsync(root, ["suite", "run", "chain", "--json"], { API_BASE_URL: `http://127.0.0.1:${api.address().port}` });
+  assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+  assert.deepEqual(seen, ["POST /things", `GET /things/${issued}`]);
+
+  // Anything but a direct response field, a second writer, or a script that
+  // picks the next request: no capture, the write stays quarantined, and the
+  // later request stays in the todo file with its variable unresolved.
+  for (const [name, edit] of [
+    ["computed", (c) => { c.item[0].event[0].script.exec[3] = '  pm.collectionVariables.set("thingId", created.id + "-copy");'; }],
+    ["second-writer", (c) => { c.item[1].event.push({ listen: "prerequest", script: { exec: ['pm.collectionVariables.set("thingId", "fixed");'] } }); }],
+    ["reordered", (c) => { c.item[0].event[0].script.exec.push('postman.setNextRequest("Read thing");'); }],
+  ]) {
+    const out = preview(chain(edit), name);
+    assert.ok(steps(out).every((step) => !step.capture), name);
+    assert.deepEqual(out.todo.map((step) => [step.id, step.path]), [["read-thing", "/things/{{thingId}}"]], name);
+    assert.ok(out.report.counts.scripts_quarantined.some((entry) => entry.script.includes("thingId")), name);
+  }
 });

@@ -10,6 +10,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
 
 ## [Unreleased]
 
+- `import` chains Postman requests where it is exact. A test statement that
+  stores one response field in a variable (`pm.collectionVariables.set("id",
+  pm.response.json().id)`) becomes `capture` on that step, and later requests
+  that use `{{id}}` take `{id}`. It applies only when no other script in the
+  collection could change the variable, every storing request is runnable and
+  nothing credential-shaped is involved; otherwise both requests import as
+  before. The report gains `chains` and `counts.chained_variables` when a
+  chain is made, and `translateTests` returns the recognized writes as
+  `captures`. See "Chained requests" in `docs/imports.md`.
 - `import` translates more of a Postman test script, only where the suite
   clause is exactly the statement: a type followed by `not.empty`,
   `lengthOf.at.least(1)` or `lengthOf(n)` becomes one clause that carries the

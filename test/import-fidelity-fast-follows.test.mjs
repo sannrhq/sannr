@@ -145,18 +145,25 @@ test('N8 supplied environment values never enter saved paths, headers, body, que
   assert.equal(out.knowledgeCandidates[0].conditions.request_case_digest, undefined);
 });
 
-test('capture/use prerequisites are attributed but never claimed executable or verified', () => {
-  const out = importPostman(collection([
-    item('create', 'http://127.0.0.1:9411/things', 'pm.response.to.have.status(201); pm.collectionVariables.set("thingId", pm.response.json().id);', 'POST'),
+test('capture/use prerequisites are attributed and never claimed verified; only a direct response field is executable', () => {
+  const chain = (stored) => importPostman(collection([
+    item('create', 'http://127.0.0.1:9411/things', `pm.response.to.have.status(201); pm.collectionVariables.set("thingId", ${stored});`, 'POST'),
     item('read', 'http://127.0.0.1:9411/things/{{thingId}}'),
   ]));
+  const out = chain('pm.response.json().id');
   const producer = out.knowledgeCandidates[0].prerequisites.find((entry) => entry.kind === 'capture');
   const consumer = out.knowledgeCandidates[1].prerequisites.find((entry) => entry.kind === 'variable-use');
   assert.equal(producer.response_path, 'id');
   assert.equal(consumer.from_item_id, 'create');
   assert.equal(consumer.from_path, 'id');
   assert.equal(consumer.verification, 'unverified');
-  assert.equal(consumer.executable, false);
+  // The suite hands this value over when it runs (the step carries a capture);
+  // import still observed nothing, so the link stays unverified.
+  assert.equal(consumer.executable, true);
+  assert.deepEqual(out.suite.requests[0].capture, { thingId: 'id' });
+  const computed = chain('pm.response.json().id + 1');
+  assert.equal(computed.knowledgeCandidates[1].prerequisites.find((entry) => entry.kind === 'variable-use').executable, false);
+  assert.ok([...computed.suite.requests, ...computed.todo].every((step) => !step.capture));
 });
 
 test('Bruno vars:post-response is visible even beside a translated status', () => {

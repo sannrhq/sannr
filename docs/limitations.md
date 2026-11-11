@@ -86,6 +86,11 @@ see [SUPPORT.md](../SUPPORT.md).
   inside a loop or a condition, inclusive comparisons (`at.least`, `at.most`,
   `within`), emptiness with no known type, response time, raw body text and
   schema validators have no exact suite clause and are reported, not converted.
+- A Postman variable set from a response chains to later requests only under
+  the rules in [chained requests](imports.md#chained-requests): one direct
+  response field, no other writer, a runnable storing request. Computed
+  values, variables set in pre-request scripts and anything credential-shaped,
+  a login token included, are never chained.
 - Bruno pre-request and post-response scripts, settings and unsupported
   assertion forms are reported, not converted.
 
