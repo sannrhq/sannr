@@ -232,18 +232,39 @@ no file and exits 1 with `EXPORT_EMPTY`.
 | `params`, `headers` | `url.query` and `header` entries |
 | JSON `body` | a raw body with the JSON language option; no `Content-Type` header is added |
 | `body_type: "form"` | urlencoded pairs |
-| step `auth` reference, or the stack environment's | an auth block that names a variable (below) |
+| step `auth` reference, or the stack environment's | an auth block that names a variable, on the collection or on the request (below) |
 | `expect` clauses the importer reads back | one `pm.test` per clause (below) |
 | `capture` | `pm.collectionVariables.set("name", pm.response.json().path);` after the tests, when the name is an identifier and the path is plain field names |
 
 **Credentials are names, never values.** `bearer:VAR` becomes a bearer token of
 `{{VAR}}`; `header:Name:VAR` and `query:name:VAR` become an API key whose value
 is `{{VAR}}`; `basic:USER_VAR:PASS_VAR` becomes basic auth with `{{USER_VAR}}`
-and `{{PASS_VAR}}`; `none` becomes no-auth. When every written request carries
-the same reference the collection gets one auth block; otherwise each request
-carries its own. Credential variables are deliberately not declared in the
-collection: the report lists them under `credential_variables`, to be set in a
-Postman environment or vault.
+and `{{PASS_VAR}}`; `none` becomes no-auth. Credential variables are
+deliberately not declared in the collection: the report lists them under
+`credential_variables`, to be set in a Postman environment or vault.
+
+**Where the auth blocks sit.** An import reads an environment's credential
+reference from the collection's own auth block, so that is where export puts
+it. The first rule that applies decides:
+
+1. The suite's stack environment holds a reference in the committed
+   `stack.json`, and the suite names its stack or at least one written request
+   runs under that reference: the collection's auth block names it. A request
+   that runs under the same reference carries no block. Every other request
+   carries its own: the block of its own reference, or no-auth when it runs
+   with none (`none`, or a stack environment that holds no reference).
+2. Every written request carries one and the same reference: that is the
+   collection's block and no request carries one.
+3. Otherwise the collection has no auth block and each request states its own.
+
+Under the first rule a request whose reference could not be read at all (an
+absolute URL with no named stack, or a stack that is not configured) is written
+with no-auth, so that Postman does not send it the collection's credential, and
+the report names it. `report.collection_auth` gives the `reference`, the
+`basis` (`stack-environment`, `every-request` or `none`) and
+`requests_with_own_block`. References are compared as written: two spellings of
+one header name are two references. Saved requests use the second and third
+rules.
 
 A step's own `auth` reference is used when it has one. Otherwise export uses
 the reference of the stack environment the step would run against, as the
@@ -305,14 +326,17 @@ Written as `partial`, with each loss named:
   the same name;
 - an `oauth:` reference, because the token endpoint is environment
   configuration;
+- a request with no readable credential reference under a collection auth
+  block, written with no-auth;
 - a setup note an earlier import recorded for a script it did not translate,
   and a capture note for a stored value the step does not capture in a form
   export could write. A capture note whose capture was written is not a loss:
   a chained step that exports whole is `written`.
 
-`report.collection_losses` names suite-level losses such as `on_failure: stop`
-and assertions that an import had inferred from saved examples, which a
-collection can only hold as ordinary tests. `report.withheld_by_design` states
+`report.collection_losses` names suite-level losses such as `on_failure: stop`,
+a stack environment's reference that has no auth block form when no request
+reports it, and assertions that an import had inferred from saved examples,
+which a collection can only hold as ordinary tests. `report.withheld_by_design` states
 in every report what a collection never receives: API context notes and
 observations, request evidence and recorded responses, and credential and
 environment values.
@@ -352,11 +376,22 @@ imported again gives a suite with the same steps in the same order, each with
 the same method, path, query parameters, headers, body, auth reference,
 assertions and captures, within the limits below. Provenance differs and is
 not carried: an assertion the first import inferred from a saved example comes
-back as a translated test, an inherited auth declaration comes back on the
-request when references differ between requests, a base URL the first
-collection gave a value comes back as the `{{baseUrl}}` variable, and requests
-the first import left in the todo file are not in the suite, so they are not
-exported.
+back as a translated test, a base URL the first collection gave a value comes
+back as the `{{baseUrl}}` variable, and requests the first import left in the todo
+file are not in the suite, so they are not exported.
+
+With environment files the stack comes back as well. Import with
+`--environment-file`, export, and import the exported file with the same
+environment files: each environment has the `baseUrl`, `auth`, `envFile`,
+`production` marking and `localVariables` it had after the first import. That
+holds in a fresh project, and when the exported file is imported over the
+original project, where the plan reports each environment as unchanged and no
+filled-in line of a private file is touched. It holds when requests use more
+than one credential, as long as the base URL variable is called `baseUrl`.
+The product tests run the suite before and after against a loopback server and
+compare what was sent. Without a stack environment to name, an inherited auth
+declaration comes back on each request when the requests use different
+references.
 
 The same does not hold for every suite, because the importer reads less than
 the exporter writes:

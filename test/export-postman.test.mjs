@@ -572,3 +572,43 @@ test('MIG-3-09 and MIG-3-13: one credential with environment files comes back wi
   assert.deepEqual(report.items.map(item => [item.id, item.status, item.losses]), [['health', 'written', []], ['create-order', 'written', []], ['get-order', 'written', []], ['admin/list-keys', 'written', []]]);
   assert.equal(report.counts.captures_written, 1);
 });
+
+test('MIG-3-10: with a second credential and a request that takes none, the environments keep their reference, in a fresh project and over the original', async t => {
+  const { one, first, second, over, report, collection } = await roundTripWithEnvironments(t, { ownCredential: true });
+  const bearer = { type: 'bearer', bearer: [{ key: 'token', value: '{{ORDERS_TOKEN}}', type: 'string' }] };
+
+  assert.deepEqual(first.steps.map(step => [step.id, step.auth]), [['health', 'none'], ['create-order', 'bearer:ORDERS_TOKEN'], ['get-order', 'bearer:ORDERS_TOKEN'], ['admin/list-keys', 'header:X-Orders-Key:ORDERS_KEY']]);
+  assert.deepEqual(Object.values(first.environments).map(environment => environment.auth), ['bearer:ORDERS_TOKEN', 'bearer:ORDERS_TOKEN']);
+
+  // The environment's reference is the collection's block; a block sits on a
+  // request only where that request differs.
+  assert.deepEqual(collection.auth, bearer);
+  assert.deepEqual(requestsIn(collection.item).map(item => [item.name, item.request.auth ?? null]), [
+    ['health', { type: 'noauth' }], ['create-order', null], ['get-order', null],
+    ['list-keys', { type: 'apikey', apikey: [{ key: 'key', value: 'X-Orders-Key', type: 'string' }, { key: 'value', value: '{{ORDERS_KEY}}', type: 'string' }, { key: 'in', value: 'header', type: 'string' }] }]]);
+  assert.deepEqual(report.collection_auth, { reference: 'bearer:ORDERS_TOKEN', basis: 'stack-environment', requests_with_own_block: 2 });
+
+  assert.deepEqual(second.environments, first.environments);
+  assert.deepEqual(second.steps, first.steps);
+  assert.ok(first.dev.length > 0, 'the first suite sent the requests its environment holds a reference for');
+  assert.deepEqual(second.dev, first.dev);
+  assert.deepEqual(second.staging, first.staging);
+  assert.ok(over.stackUnchanged && over.localUnchanged, 'imported over the first project, the environments still hold their reference');
+  assert.deepEqual(over.steps, first.steps);
+
+  // The collection's block is the environment's reference even when no request
+  // of the suite runs under it. A request whose own reference cannot be read
+  // must not be sent with that credential: it is written with no
+  // authentication, and the report names it.
+  const apiKey = requestsIn(collection.item)[3].request.auth;
+  writeFileSync(join(one, 'elsewhere.suite-input.json'), JSON.stringify({ v: 2, stack: 'orders', requests: [
+    { id: 'keys', method: 'GET', path: '/admin/keys', auth: 'header:X-Orders-Key:ORDERS_KEY', expect: [{ status: 200 }] },
+    { id: 'elsewhere', method: 'GET', path: 'https://status.example.test/ping', expect: [{ status: 200 }] }] }));
+  assert.equal(cli(one, 'suite', 'save', 'elsewhere', 'elsewhere.suite-input.json').status, 0);
+  const elsewhere = cli(one, 'export', 'postman', '--suite', 'elsewhere', '--out', 'elsewhere.json', '--json');
+  assert.equal(elsewhere.status, 0, elsewhere.stderr);
+  const written = JSON.parse(readFileSync(join(one, 'elsewhere.json'), 'utf8'));
+  assert.deepEqual(written.auth, bearer);
+  assert.deepEqual(requestsIn(written.item).map(item => item.request.auth), [apiKey, { type: 'noauth' }]);
+  assert.deepEqual(JSON.parse(elsewhere.stdout).report.items.map(item => [item.id, item.status, item.losses.map(loss => loss.what)]), [['keys', 'written', []], ['elsewhere', 'partial', ['authentication']]]);
+});
