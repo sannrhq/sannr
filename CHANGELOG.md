@@ -10,6 +10,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
 
 ## [Unreleased]
 
+- The import report names each request that the collection gives no
+  credential at all and that will be sent with the environment's credential,
+  as a saved request or as a suite step, where Postman sends it with none
+  (`credential_not_in_collection`). What is sent is unchanged.
 - A Postman path variable (`/orders/:orderId` with a value under the URL's
   `variable` list) is now imported as Postman sends it. Before, the importer
   did not read it: a step kept `:orderId` in its path, a run sent that text,

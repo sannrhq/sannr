@@ -1081,6 +1081,15 @@ written, and the report says that a saved request stores nothing.
   JSON body itself, so exactly that header is not an input. Any other
   `Content-Type` is.
 
+A request the collection gives no credential at all, neither an auth block
+of its own nor an inherited one, runs under the environment's reference when
+the environment holds one, as a saved request and as a suite step. Postman
+sends such a request with no credential. The import report names each one
+(`credential_not_in_collection` in `report.saved_requests`: `saved_requests`
+and `steps`, ids, and `environments`, the ones that hold a reference) and
+says it will be sent with that credential. A request marked "No Auth" is not
+among them: it is refused beside a reference, as above.
+
 ### The values file
 
 `.sannr/stacks/<stack>/local/requests/<reference>.inputs.json` holds one JSON

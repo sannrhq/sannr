@@ -4408,6 +4408,8 @@ async function planSavedRequestImport(root, out, environmentPlan, environmentInp
     host: { variable: environmentPlan.base_url_variable ?? null, origins: out.report.required_origins ?? [], openers: out.requests.openers ?? [] },
     validate, existing, valuesFile, previous, capacity, plainValues: environmentPlan.plainValues?.get(name) ?? new Map(),
     identityAt: (id) => listing.requests.find((entry) => entry.id === id)?.ref ?? null,
+    unauthenticated: out.requests.unauthenticated ?? [],
+    referenceHolders: Object.entries(environments).filter(([, entry]) => entry?.auth).map(([environment]) => environment),
     privateFiles: insideGitWorkTree(root) ? "git" : "none" });
 }
 /** The documents through the product's own save path, then the private values files. */

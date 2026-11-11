@@ -101,7 +101,8 @@ see [SUPPORT.md](../SUPPORT.md).
   one the import chose. An environment holds one credential reference: a
   request with another reference, or marked "No Auth" beside one, is not
   written. A request with no auth block anywhere is sent under the
-  environment's reference, as a suite step is.
+  environment's reference, as a suite step is, where Postman sends it with
+  no credential; the import report names each such request.
 - The saved-request listing reads at most 500 files. An import writes saved
   requests in the collection's order until the listing is full and names the
   rest (`IMPORT_REQUEST_LISTING_LIMIT`). Each new one is saved through the

@@ -423,6 +423,33 @@ test("MIG-5-00: a Postman path variable is sent as its value, as the variable it
   for (const file of committable(root)) assert.ok(!text(root, file).includes(":orderId"), `${file} holds no path variable`);
 });
 
+test("MIG-Q36: a request the collection gives no credential is named when it will carry the environment's, and what is sent does not change", async (t) => {
+  const root = project(t), folder = downloads(t), server = await api(t);
+  // No auth block on the collection. One request has a block of its own, so
+  // the environment holds that reference; the other two have none at all.
+  const source = write(folder, "orders.postman_collection.json", { info: { name: "Orders", schema: SCHEMA }, item: [
+    checked(item("Private", "GET", "{{baseUrl}}/private", { auth: bearer("{{ORDERS_TOKEN}}") })),
+    checked(item("Open check", "GET", "{{baseUrl}}/open-check")),
+    item("Open", "GET", "{{baseUrl}}/open"),
+    item("Stated open", "GET", "{{baseUrl}}/stated-open", { auth: { type: "noauth" } }),
+  ] });
+  const flags = ["import", source, "--environment-file", devEnvironment(folder, server.origin)];
+  const imported = cli(root, flags);
+  assert.equal(imported.status, 0, imported.stderr);
+  const carried = savedReport(root, flags).credential_not_in_collection;
+  assert.deepEqual(carried, { saved_requests: ["open"], steps: ["open-check"], environments: ["dev"] });
+  assert.match(imported.stdout, /will be sent with that credential, where Postman sends them with none/);
+  assert.ok(imported.stdout.includes("saved request(s): open") && imported.stdout.includes("suite step(s): open-check"));
+  // Saying it changes nothing about what goes out.
+  const token = plain("token");
+  fillCredential(root, "orders", "dev", "ORDERS_TOKEN", token);
+  assert.equal((await savedRun(root, "orders", "orders/open")).status, 0);
+  assert.equal(server.seen.at(-1).headers.authorization, `Bearer ${token}`);
+  // A collection that gives every request a credential, or says "No Auth", is not named.
+  const stated = project(t);
+  assert.equal(savedReport(stated, ["import", write(folder, "all.postman_collection.json", ordersCollection()), "--environment-file", devEnvironment(folder, server.origin)]).credential_not_in_collection, undefined);
+});
+
 test("MIG-4-08: importing again changes nothing, keeps a saved request a person edited, and in a values file keeps an edited value, adds a new name and drops one no longer declared", (t) => {
   const root = project(t), folder = downloads(t);
   const collection = ordersCollection();
