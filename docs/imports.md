@@ -1020,7 +1020,7 @@ these:
 | `IMPORT_REQUEST_PATH_VARIABLE` | its path uses a Postman path variable (`:name`), which the importer does not convert |
 | `IMPORT_REQUEST_LISTING_LIMIT` | the saved-request listing reads at most 500 files; requests are written in the collection's order until it is full |
 | `IMPORT_REQUEST_KEPT` | a saved request no import wrote is already at its reference |
-| a `SAVED_…` code | the saved-request format refused it: `SAVED_REQUEST_LIMIT` (more than 100 inputs or 128 KiB), `SAVED_HEADER_REFUSED` (`Host`, `Connection`, `Content-Length`, `Transfer-Encoding`, `Proxy-…`), `SAVED_REQUEST_FIELD` (a field name it cannot bind), `SAVED_OPERATION_NOT_DECLARED` (the stack's contract does not declare the method and path), and the others that format has |
+| a `SAVED_…` code | the saved-request format refused it: `SAVED_REQUEST_LIMIT` (more than 100 inputs or 128 KiB), `SAVED_HEADER_REFUSED` (`Host`, `Connection`, `Content-Length`, `Transfer-Encoding`, `Proxy-…`), `SAVED_REQUEST_FIELD` (a field name it cannot bind), `SAVED_OPERATION_NOT_DECLARED` (the stack's contract does not declare the method and path), `SAVED_BINDING_TYPE` (the contract types a parameter as something other than text; an imported path, query or header value is a string), and the others that format has |
 
 Every document is checked by the saved-request format's own validation and
 against the stack as the import would leave it, before anything is written,
@@ -1118,11 +1118,17 @@ The same source and flags leave every file as it is, and the plan says
 
 - it is updated only when the file on disk is still what the last import
   wrote, by the digest in the manifest;
-- one a person changed, or renamed, is left as it is and named, with
-  `sannr saved show <reference>` to read it and `sannr saved delete
-  <reference>` to let the next import write it again;
+- one a person changed, or renamed (`SAVED_REQUEST_IDENTITY_EXISTS` in the
+  report), is left as it is and named, with `sannr saved show <reference>` to
+  read it and `sannr saved delete <reference>` to let the next import write
+  it again;
 - a saved request no import wrote at that reference is somebody's, and the
   request stays in the todo file (`IMPORT_REQUEST_KEPT`);
+- one that an import of the same suite wrote for another stack, because this
+  import names another `--stack`, is not overwritten: an edit keeps a saved
+  request's identity, and the identity includes the stack
+  (`SAVED_REQUEST_IDENTITY_MISMATCH`). Delete it, or import under another
+  `--suite` name;
 - one whose request is gone from the collection, has gained a test and become
   a step, or is now refused, is kept and named with `sannr saved delete
   <reference>` on every later import. Import deletes no saved request.

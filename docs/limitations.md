@@ -89,6 +89,11 @@ see [SUPPORT.md](../SUPPORT.md).
   under a second credential are not written; each stays in the todo file with
   a code. Sending a saved request runs no assertion. See
   [requests without a test](imports.md#requests-without-a-test).
+- The importer does not read Postman path variables (`/orders/:orderId` with
+  a value under the URL's `variable` list). A request with a test that uses
+  one becomes a step whose path keeps `:orderId` as written, and a run sends
+  that text. A request with no test that uses one is not written as a saved
+  request (`IMPORT_REQUEST_PATH_VARIABLE`).
 - A saved request names one environment, so an imported one is bound to the
   one the import chose. An environment holds one credential reference: a
   request with another reference, or marked "No Auth" beside one, is not
