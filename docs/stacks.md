@@ -89,25 +89,64 @@ directory. Two things read it, at the moment a request is made:
   the process environment or from this file. A credential's line is named in
   upper-case letters, digits and `_`.
 - **`{name}` placeholders** in a request path, parameters, headers, body or
-  assertions. A placeholder resolves from a capture first, then from the
-  environment's committed `variables`, then from this file. A step whose
-  placeholder none of them defines is refused with `UNRESOLVED_PLACEHOLDER`
-  before anything is sent.
+  assertions, for the names the environment lists under `localVariables` and
+  for no other line. A placeholder resolves from a capture first, then from
+  the environment's committed `variables`, then from a listed line of this
+  file. A step whose placeholder none of them defines is refused with
+  `UNRESOLVED_PLACEHOLDER` before anything is sent.
 
-A credential never reaches a request through a placeholder. A line of the
-file is not offered to placeholders when a credential reference of the stack
-uses its name, when the name reads like a credential (it contains token,
-secret, password, jwt, bearer, credential, session, cookie, signature, api
-key, auth, otp or nonce), or when its value has the shape of a credential.
-Such a step is refused the same way. A value a placeholder does take is an
-ordinary request input from then on: it appears in the request, in private
-evidence and in the result, as a committed variable's value does. Keep
-credentials in references.
+```json
+"staging": {
+  "baseUrl": "https://staging.billing.example.test/v2",
+  "auth": "bearer:BILLING_STAGING_KEY",
+  "envFile": "local/staging.env",
+  "localVariables": ["region", "tenantId"]
+}
+```
+
+`localVariables` holds names and never a value. It is what opens a line of
+the file to a placeholder, and nothing else does: without the key, with an
+empty list, or for a name that is not on the list, the line is not offered
+and the step is refused exactly as if the line were absent. This holds for
+every `envFile`, including one you kept before the stack existed, such as
+`~/.config/example/billing.env`. Until a name is listed, credential
+references read that file as before and no placeholder reads any of it.
+
+The list takes at most 1,000 names. A name is letters, digits, `_`, `.` and
+`-`, begins with a letter or `_`, and appears once. Any other value refuses
+the stack with `STACK_CONFIG_INVALID` and names the environment. A release
+that does not know the key refuses the stack with `STACK_KEY_UNKNOWN` and
+names `localVariables`, so everyone who uses the stack needs a release that
+has it.
+
+Listing a name does not turn a credential into a variable. A listed line is
+still not offered when a credential reference of the stack or of the step
+uses its name, when the name reads like a credential (for example
+`authorization`, or a name that contains token, secret, password, jwt,
+bearer, credential, session, cookie, signature, api key, otp, nonce, or auth
+as in `oauth`), or when its value has the shape of a credential. Such a step
+is refused the same way.
+
+Those three checks are a list of words and shapes, and they do not know every
+credential: a password kept under a name such as `PIN` or `DB_PASS` passes
+them. The list is the control. A line you list is sent to that environment's
+host by any step that names it, so list only names whose values may appear in
+a URL, and keep credentials in references.
+
+A value a placeholder takes is a request input from then on. It is sent to
+the host. The request as sent is kept in private evidence under
+`.sannr/evidence/<name>/`, and its path in the usage log on your machine.
+Command and tool output show the step as written, with the placeholder, and
+show the value only where the API's response repeats it. No committed file
+receives the value. When the request matches a contract route, the stack's
+knowledge file records the evidence file's path and SHA-256, as it does for
+every request.
 
 `sannr import <collection> --environment-file <postman-environment.json>`
-creates environments, their local files and the ignore rule from a team's
-Postman environment exports, and `sannr import readiness` reports which names
-are still missing per environment. See
+creates environments, their local files, their `localVariables` and the
+ignore rule from a team's Postman environment exports, and
+`sannr import readiness` reports per environment which names are missing,
+which lines are not listed, and which requests that blocks. See
 [Postman environments](imports.md#postman-environments).
 
 Explicit `--stack`, a tool's `stack`, or a suite step's `stack` wins selection.

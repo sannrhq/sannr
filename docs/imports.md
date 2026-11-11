@@ -316,7 +316,8 @@ Where the suite differs from Postman, it fails by name instead of sending a
 wrong request. A capture binds only from a 2xx response in which the field is
 present; otherwise each later step that needs it is refused with
 `UNRESOLVED_PLACEHOLDER` before anything is sent, unless the stack's own
-variables or the environment's local file define that name. A capture also
+variables define that name, or the environment's local file does and its
+`localVariables` lists it. A capture also
 binds when one of the storing step's assertions fails, where a `pm.test`
 function would have stopped before its `set`; that step is already red.
 
@@ -380,7 +381,8 @@ environments are not read by this flag.
 | the environment's name | a stack environment, lower-cased with anything but letters, digits, `.` and `_` turned into `-` (`Staging EU` becomes `staging-eu`) | yes |
 | the base URL | `baseUrl` of that environment in `.sannr/stacks/<stack>/stack.json` | yes |
 | the credential the collection's auth block names | `auth`, a reference such as `bearer:ORDERS_TOKEN`; never the value | yes |
-| every other variable | one `NAME=` line in `.sannr/stacks/<stack>/local/<environment>.env`, which `envFile` points at | no |
+| a variable Postman types `default` | its name on that environment's `localVariables` in `stack.json`, and one `NAME=` line in `.sannr/stacks/<stack>/local/<environment>.env`, which `envFile` points at | the name, yes; the line, no |
+| any other variable (typed secret, no type, disabled) | a comment in that private file with the reason; it is not listed, so no request reads it | no |
 | what each file defined | `.sannr/stacks/suites/<suite>.environment-facts.json`: names, Postman types and enabled flags, no values | yes |
 
 The suite gains `"stack": "<stack>"`, so `sannr suite run <suite> --env
@@ -412,41 +414,70 @@ for that environment and never copied.
 
 ### The private file
 
-`.sannr/stacks/<stack>/local/<environment>.env` lists every other variable
-the environment defines, by name, with nothing after the `=`. It is the
-environment's `envFile`, the local source the stack already reads, so filling
-it in is all a run needs:
+`.sannr/stacks/<stack>/local/<environment>.env` is the environment's
+`envFile`, the local source the stack already reads. It gets one line for
+each credential the references name and one for each variable on the
+environment's `localVariables`, with nothing after the `=`, so filling it in
+is all a run needs:
 
 ```
 # Credentials, read by the credential references in stack.json and in imported steps.
 ORDERS_TOKEN=
 
-# Variables, read by {name} placeholders in this stack's requests.
+# Variables, read by {name} placeholders in this stack's requests. Each is named under "localVariables"
+# for this environment in stack.json; a line that is not named there is not read.
 tenantId=
+
+# Defined in Postman and not usable from this file:
+#   signingPhrase: typed secret in Postman
 ```
 
-Names that cannot be lines are listed as comments with the reason: a variable
-disabled in Postman, a name that cannot be written as `NAME=value`, and a
-name that reads like a credential (which a request cannot take as a plain
-variable; see [stacks](stacks.md#the-local-file)). Names from a globals file
-and collection variables that have no value are offered to every environment.
+Every other name the Postman file defines is a comment with its reason, never
+a line. Names from a globals file are treated the same way for every
+environment that does not define the name itself.
 
 The file is created with owner-only permissions and ignored by the rule
 `/stacks/*/local/` in `.sannr/.gitignore`, which the import adds and which is
 committed, so a teammate's clone ignores their file too. Inside a Git work
 tree the import asks Git before writing and refuses with
 `IMPORT_LOCAL_FILE_NOT_PRIVATE` if the path is tracked or not ignored. In a
-file that already exists, no line with a value is ever changed: a later
-import only appends names the file does not have, so values you filled in
-stay.
+file that already exists, no line is changed or removed: a later import
+appends the names the file does not have, and a comment for a line whose
+name it took off the list, so values you filled in stay.
 
-`--copy-plain-values` copies values into that private file, and only there. A
-value is copied only when Postman types the variable `default` (an export
-with no type is not treated as plain), the name does not read like a
-credential, no credential reference uses it, the value has no credential
-shape, and it is one line of at most 2,048 characters with no unresolved
-`{{…}}`. In an existing file it fills a line that is still empty and leaves
-a line you filled in alone. Values typed secret are never copied anywhere.
+`--copy-plain-values` copies values into that private file, and only into the
+lines of listed names. A value is copied only when Postman types the
+variable `default` (an export with no type is not treated as plain), the name
+does not read like a credential, no credential reference uses it, the value
+has no credential shape, and it is one line of at most 2,048 characters with
+no unresolved `{{…}}`. In an existing file it fills a line that is still
+empty and leaves a line you filled in alone. Values typed secret are never
+copied anywhere.
+
+### Which variables a request may read
+
+A `{name}` placeholder reads a line of the private file only when the
+environment's `localVariables` in `stack.json` lists that name; see
+[stacks](stacks.md#the-local-file). The import writes that list, and it lists
+a variable only when the Postman file says it is plain: enabled, typed exactly
+`default`, with a name that can be written as `NAME=value`. It does not list:
+
+- a variable typed secret, whatever its name;
+- a variable with no type or with another type, such as `text` in an old
+  export, and a collection variable that has no value, which has no type;
+- a disabled variable;
+- the base URL variable, and a name an auth block or a credential reference
+  uses;
+- a name that reads like a credential, and a `default`-typed variable whose
+  value in the Postman file has the shape of a credential.
+
+Each of those is reported by name with its reason, in the plan and in the
+private file's comments, with the edit that lists one: add the name to
+`localVariables` under that environment in
+`.sannr/stacks/<stack>/stack.json`. That edit is yours to make. A name that
+reads like a credential, or one a credential reference uses, is not read
+even when listed. An environment that would list more than 1,000 names is
+refused with `IMPORT_ENVIRONMENT_VARIABLE_LIMIT` before anything is written.
 
 ### Production
 
@@ -476,21 +507,42 @@ unchanged.
 A later import compares each environment with `stack.json`. If the import
 wrote it and its `baseUrl`, `auth`, `envFile` and `production` are unchanged
 since, the environment is updated. If you changed any of those by hand, or
-the import never wrote that environment, it is left as it is: the plan lists
-the fields the import would have changed and names
+the import never wrote that environment, those four fields are left as they
+are: the plan lists the fields the import would have changed and names
 `--replace-edited <environment>`, which takes the import's values for those
 four fields and keeps every other key. Two files in one import that would
 become the same stack environment are refused with
 `IMPORT_ENVIRONMENT_NAME_CONFLICT`. A stack whose configuration cannot be
 read is not written to.
 
+`localVariables` is managed name by name, apart from those four fields.
+Editing the list does not make an environment count as changed by hand, and
+`--replace-edited` does not touch it. On every import:
+
+- a variable that is now listable is added;
+- a name the import added earlier is removed when the Postman file no longer
+  offers it as a plain variable;
+- a name the Postman file types secret comes off the list, whoever listed
+  it, including on an environment whose four fields are left as they are;
+- a name you added stays, unless the file types it secret;
+- a name you took off stays off, and comes back only when you add it again.
+
+Each addition, removal, kept name and name left off is in the plan, which
+`--dry-run` shows and a real import prints before it writes. The import adds
+nothing to the list of an environment whose `envFile` is not the private file
+above, and says so; a name the file types secret still comes off. If you
+list a variable that Postman types secret, the next import takes it off
+again; retype it in Postman or add it back.
+
 The report keeps every field and gains `environments`: one entry per file with
 `environment`, `source_name`, `action` (`create`, `update`, `unchanged`,
 `kept`, `skipped`, or `names-only` for a globals file), `changes` (field
 names), `base_url` (`variable`, `state`, `source`), `production` (`marked`,
-`reading`, `basis`, `stated`, `confirmed`) and `local_file` (`action`,
-`path`, `added`, `copied`). `environment.base_url_variable` names the
-variable. None of them carries a value.
+`reading`, `basis`, `stated`, `confirmed`), `local_variables` (`listed`, a
+count; `added`, `kept` and `declined`, names; `removed` and `not_listed`,
+names with a `reason`; `next`, the edit that lists a name) and `local_file`
+(`action`, `path`, `added`, `copied`). `environment.base_url_variable` names
+the variable. None of them carries a value.
 
 ### Readiness
 
@@ -501,19 +553,32 @@ variable. None of them carries a value.
 
 For each environment of the stack this reads the saved suite, `stack.json`
 and the private file, and says which names are set on this machine, which are
-missing, and which requests a missing one blocks. It needs no source file,
-sends nothing, writes nothing and prints no value, so it can be read again
-after every edit of the private file. `--suite` may be omitted when one saved
-suite has an environment record.
+missing, which lines are there and not readable, and which requests that
+blocks. It needs no source file, sends nothing, writes nothing and prints no
+value, so it can be read again after every edit of the private file or of
+`localVariables`. `--suite` may be omitted when one saved suite has an
+environment record.
+
+A variable is `set` when a request can take it now. It is `withheld` when the
+private file has a value for it that is not offered: the environment's
+`localVariables` does not list the name, a credential reference uses it, the
+name reads like a credential, or the value has a credential's shape. It is
+`missing` when there is no value; a missing name that is not listed says so,
+because filling in the line would not be enough. A request that needs a
+withheld or missing name counts as blocked. Other filled-in lines of the file
+that nothing here uses and the environment does not list are named as not
+read by requests.
 
 Per environment the JSON form has `variables` (each with `name`, `kind`
 `credential` or `variable`, `state` `set`, `missing` or `withheld`, `source`
 `local-file`, `process-environment` or `stack-variables`, a `reason` when
-withheld, and `blocks`, the step ids), `set`, `missing`, and `requests`
-(`total`, `ready`, `blocked` with each step's missing names). A step whose own
-credential reference differs from the environment's `auth` is listed with
-`needs_reference`. `set` means a value is present. It does not mean the API
-accepts it: nothing is sent.
+there is one, `listed: false` and `next`, the edit that lists it, when the
+name is not on `localVariables`, and `blocks`, the step ids), `set`,
+`missing`, `local_file` (`path`, `state` and `unlisted_lines`, the names of
+those other lines) and `requests` (`total`, `ready`, `blocked` with each
+step's missing names). A step whose own credential reference differs from the
+environment's `auth` is listed with `needs_reference`. `set` means a value is
+present. It does not mean the API accepts it: nothing is sent.
 
 ## Converting what an import left
 

@@ -96,10 +96,18 @@ see [SUPPORT.md](../SUPPORT.md).
   collections only.
 - `import --environment-file` reads Postman environment and globals exports
   only; Insomnia and Bruno environments are not read by it. It copies one
-  value into a committed file, the base URL. Every other variable is a name
-  in a private file that a person fills in, or that `--copy-plain-values`
-  fills for values Postman types `default` and that neither read nor look
-  like a credential. Postman Vault references are named, not resolved.
+  value into a committed file, the base URL. A variable Postman types
+  `default` is a name on the environment's `localVariables` and a line in a
+  private file that a person fills in, or that `--copy-plain-values` fills
+  when the value neither reads nor looks like a credential. Every other
+  variable is only named in a comment. Postman Vault references are named,
+  not resolved.
+- `import --environment-file` reads only the type `default` as plain. An
+  export that gives its variables no type, or an older one that types them
+  `text`, lists nothing, so no request can read those variables from the
+  private file until a person lists them by hand. A variable Postman types
+  secret is taken off `localVariables` at every import, including one a
+  person listed on purpose.
 - `import --environment-file` writes environments only when the import
   produces a runnable suite. A collection whose requests all lack a usable
   assertion ends as `SUITE_EMPTY` and gets no environment.
@@ -115,13 +123,23 @@ see [SUPPORT.md](../SUPPORT.md).
   upper-case environment-variable name. Basic authentication and OAuth 2 auth
   blocks are not converted.
 - `import readiness` reads files on this machine. `set` means a name has a
-  value, not that the API accepts it, and it does not cover steps in the todo
-  file.
+  value a request can take, not that the API accepts it, and it does not
+  cover steps in the todo file.
 - A `{name}` placeholder reads an environment's local file only for names
-  that neither are nor read like a credential and whose value is not
-  credential-shaped; see [stacks](stacks.md#the-local-file). A name with a
-  space or other character outside letters, digits, `_`, `.` and `-` cannot
-  be supplied from that file.
+  the environment lists under `localVariables` in `stack.json`; see
+  [stacks](stacks.md#the-local-file). A listed name is still not read when a
+  credential reference uses it, when it reads like a credential or when its
+  value is credential-shaped. Those checks are words and shapes and do not
+  recognize every credential, so what is listed is what protects a line. A
+  name with a space or other character outside letters, digits, `_`, `.` and
+  `-` cannot be listed or supplied from that file.
+- A value a placeholder takes from the local file is sent to the
+  environment's host and kept, as part of the request, in private evidence
+  and in the usage log on the machine. When the request matches a contract
+  route, the committed knowledge file records a SHA-256 of that evidence
+  file, as it does for every request.
+- A stack that uses `localVariables` is refused with `STACK_KEY_UNKNOWN` by
+  a release that does not know the key.
 - Bruno pre-request and post-response scripts, settings and unsupported
   assertion forms are reported, not converted.
 
