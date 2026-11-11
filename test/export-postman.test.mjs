@@ -80,7 +80,7 @@ function assertCollectionStructure(collection) {
 test('MIG-3-01: a suite with path and query inputs, a JSON body, a form body and assertions exports as Collection v2.1', t => {
   const { root } = project(t);
   saveSuite(root, 'orders', [
-    { id: 'orders/get-order', method: 'GET', path: '/orders/{orderId}', params: { expand: '{expand}', limit: 5 }, headers: { Accept: 'application/json' },
+    { id: 'orders/get-order', method: 'GET', path: '/orders/{orderId}', params: { expand: '{expand}', limit: 5 }, headers: { Accept: 'application/json' }, body: null,
       expect: [{ status: 200 }, { json: 'data.id', exists: true }, { json: 'data.state', equals: 'open' }, { header: 'Content-Type', exists: true }] },
     { id: 'orders/create-order', method: 'POST', path: '/orders', body: { title: '{title}', quantity: 2, options: { gift: true } }, auth: 'bearer:ORDERS_TOKEN',
       expect: [{ status: 201 }, { json: 'data.quantity', type: 'number' }] },
@@ -112,7 +112,9 @@ test('MIG-3-01: a suite with path and query inputs, a JSON body, a form body and
   assert.deepEqual(collection.variable.map(variable => variable.key).sort(), ['baseUrl', 'deviceId', 'expand', 'orderId', 'title']);
   assert.ok(collection.variable.every(variable => variable.value === ''), 'variables are declared with no value');
 
-  // A JSON body is raw JSON; a form body is urlencoded pairs.
+  // A JSON body is raw JSON; a form body is urlencoded pairs. A null body is
+  // no body, as it is for the suite runner.
+  assert.equal(get.request.body, undefined);
   assert.equal(create.request.body.mode, 'raw');
   assert.deepEqual(create.request.body.options, { raw: { language: 'json' } });
   assert.deepEqual(JSON.parse(create.request.body.raw), { title: '{{title}}', quantity: 2, options: { gift: true } });
