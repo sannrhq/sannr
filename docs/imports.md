@@ -75,7 +75,7 @@ manual work, never approximated.
 | a test statement that stores one response field in a variable a later request uses | `capture` on that step, `{name}` in the later steps (see [chained requests](#chained-requests)) | translated |
 | other test and prerequest scripts | counted, listed by name and reason | quarantined |
 | saved example responses | `{status: N}` when no test translated; inferred from the example, not an executed result | derived |
-| collection or request `auth` | environment auth *reference* | transformed |
+| collection or request `auth` | environment auth *reference*, named after the variable the auth block holds (see [credential reference names](#credential-reference-names)) | transformed |
 | supplied Postman environment values | names only, never substituted into saved output | omitted by design |
 
 Postman monitors, mocks and docs are out of scope; the report names them when
@@ -321,6 +321,29 @@ chains. The prerequisite entries on both steps stay `unverified`, because
 import ran nothing, and carry `executable: true` in the suite. Imported test
 claims on a step that takes a captured value are not verified by a run, like
 any step with a runtime variable.
+
+## Credential reference names
+
+An auth block usually holds a variable, not a credential. When a bearer token
+or an API key value is exactly one variable, the imported reference is named
+after it: `{{ORDERS_TOKEN}}` imports as `bearer:ORDERS_TOKEN`, and an API key
+header `X-Orders-Key` whose value is `{{ORDERS_KEY}}` as
+`header:X-Orders-Key:ORDERS_KEY`.
+
+A reference in a committed file is an upper-case environment-variable name.
+Any other spelling is rewritten to that form and the report says so:
+`{{accessToken}}` becomes `ACCESS_TOKEN`, `{{orders-token}}` becomes
+`ORDERS_TOKEN`. If two different variables in one collection would get the
+same name, both keep the generic reference, because one environment variable
+cannot hold two credentials. A Postman Vault reference (`{{vault:name}}`) is
+named the same way and is never resolved; supply its value yourself.
+
+A literal credential, an empty value, or text mixed with a variable has no
+name to keep. The value is omitted and the reference is
+`POSTMAN_BEARER_TOKEN` or `POSTMAN_API_KEY`, as before. Basic authentication
+still goes to the todo file. The report lists each named variable under
+`credential_references` (`variable`, `env`, and `renamed` or `vault` when they
+apply); the field is absent when no auth block names a variable.
 
 ## Converting what an import left
 

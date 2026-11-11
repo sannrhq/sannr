@@ -10,6 +10,16 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
 
 ## [Unreleased]
 
+- `import` names a credential reference after the variable a Postman auth
+  block holds: `{{ORDERS_TOKEN}}` imports as `bearer:ORDERS_TOKEN` instead of
+  `bearer:POSTMAN_BEARER_TOKEN`, and an API key value the same way. Other
+  spellings are rewritten to an upper-case environment-variable name
+  (`{{accessToken}}` becomes `ACCESS_TOKEN`) and reported under
+  `credential_references`. A literal credential is still omitted and keeps the
+  generic reference. An import of a collection whose auth block names a
+  variable therefore writes a different reference than before; set that
+  variable instead of the generic one. See "Credential reference names" in
+  `docs/imports.md`.
 - New read command `import conversions <collection> [--suite <name>] [--json]`
   lists every script an import quarantined: the request, the event, the
   reason, a kind, and a JSON Pointer with a line range into the source file,

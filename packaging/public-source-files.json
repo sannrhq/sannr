@@ -463,6 +463,7 @@
     "test/import-fidelity-fast-follows.test.mjs",
     "test/import-legacy.test.mjs",
     "test/import-policy.test.mjs",
+    "test/import-postman-environments.test.mjs",
     "test/import-postman-scripts.test.mjs",
     "test/import-redos.test.mjs",
     "test/import.test.mjs",

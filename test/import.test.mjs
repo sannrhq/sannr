@@ -101,7 +101,8 @@ test("Postman import produces a runnable v2 suite and an honest, secret-free dis
   const text = renderImportReport(report);
   assert.match(text, /imported/);
   assert.match(text, /secret\(s\) omitted by design/);
-  assert.match(text, /bearer:POSTMAN_BEARER_TOKEN/);
+  // The collection's auth block names {{authToken}}; the reference keeps that name.
+  assert.match(text, /bearer:AUTH_TOKEN/);
   assert.ok(!text.includes(SECRET));
 });
 

@@ -94,6 +94,10 @@ see [SUPPORT.md](../SUPPORT.md).
 - `import conversions` lists what an import quarantined and where each script
   sits in the source; it converts nothing itself, and it reads Postman
   collections only.
+- A credential reference is named after the variable an auth block holds
+  only when the field is exactly that variable; the name is rewritten to an
+  upper-case environment-variable name. Basic authentication and OAuth 2 auth
+  blocks are not converted.
 - Bruno pre-request and post-response scripts, settings and unsupported
   assertion forms are reported, not converted.
 

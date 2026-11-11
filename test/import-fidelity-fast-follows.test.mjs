@@ -348,7 +348,10 @@ test('auth imports preserve API-key placement/name and quarantine unmapped Basic
   assert.equal(basic.knowledgeCandidates[0].conditions.auth, 'unknown');
   for (const [location, key] of [['header', 'X-Fixture-Token'], ['query', 'api_key']]) {
     const out = make({ type: 'apikey', apikey: [{ key: 'key', value: key }, { key: 'in', value: location }, { key: 'value', value: '{{secret}}' }] });
-    assert.equal(out.suite.requests[0].auth, `${location}:${key}:POSTMAN_API_KEY`);
+    // The value field names {{secret}}, so the reference is named after it.
+    assert.equal(out.suite.requests[0].auth, `${location}:${key}:SECRET`);
+    const literal = make({ type: 'apikey', apikey: [{ key: 'key', value: key }, { key: 'in', value: location }, { key: 'value', value: 'fixture-literal' }] });
+    assert.equal(literal.suite.requests[0].auth, `${location}:${key}:POSTMAN_API_KEY`);
     assert.deepEqual(suiteSecretProblems(out.suite), []);
     assert.match(out.knowledgeCandidates[0].conditions.auth_reference_digest, /^[a-f0-9]{64}$/);
   }

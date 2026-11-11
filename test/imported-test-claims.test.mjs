@@ -269,13 +269,14 @@ test('adding a configured header cannot verify a source that declared none', asy
 test('auth must match its exact reference, with no credential bytes in shared claims', async t => {
   const f = await fixture(t);
   saveSource(f, { auth: { type: 'bearer', bearer: [{ key: 'token', value: '{{token}}' }] } });
-  const tokens = { OTHER_FIXTURE_TOKEN: 'synthetic-other-credential', POSTMAN_BEARER_TOKEN: 'synthetic-source-credential' };
+  // The source names {{token}}, so the imported reference is bearer:TOKEN.
+  const tokens = { OTHER_FIXTURE_TOKEN: 'synthetic-other-credential', TOKEN: 'synthetic-source-credential' };
   for (const auth of ['bearer:OTHER_FIXTURE_TOKEN', 'header:X-Fixture-Auth:OTHER_FIXTURE_TOKEN']) {
     f.configure({ auth });
     const [result] = await runClient(f, [request()], tokens);
     unverified(f, result);
   }
-  f.configure({ auth: 'bearer:POSTMAN_BEARER_TOKEN' });
+  f.configure({ auth: 'bearer:TOKEN' });
   const [same] = await runClient(f, [request()], tokens);
   assert.equal(same.test_claim_capture.verified, 1);
   assert.equal(activeClaims(f.root)[0].state, 'verified');
