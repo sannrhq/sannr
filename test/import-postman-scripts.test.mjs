@@ -8,14 +8,16 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
-import { runAssertions } from "../lib/assertions.mjs";
+import { OPERATORS, runAssertions } from "../lib/assertions.mjs";
+import { SUITE_DIR } from "../lib/suites.mjs";
+import { secretIn } from "../lib/verdicts.mjs";
 
 const CLI = resolve("bin/cli.mjs");
 const SCHEMA = "https://schema.getpostman.com/json/collection/v2.1.0/collection.json";
@@ -174,4 +176,107 @@ test("a stored response field reaches the later request that uses it, and only w
     assert.deepEqual(out.todo.map((step) => [step.id, step.path]), [["read-thing", "/things/{{thingId}}"]], name);
     assert.ok(out.report.counts.scripts_quarantined.some((entry) => entry.script.includes("thingId")), name);
   }
+});
+
+test("an import still runs no script, promotes no request without an assertion, and writes the same bytes twice", (t) => {
+  const root = project(t);
+  const marker = join(root, "script-ran");
+  const touch = `require("fs").writeFileSync(${JSON.stringify(marker)}, "x");`;
+  const source = writeCollection(root, { info: { name: "Honest", schema: SCHEMA }, event: [{ listen: "prerequest", script: { exec: [touch] } }], item: [
+    // Stores a field and asserts nothing: a capture alone must not make it runnable.
+    { name: "Create thing", request: { method: "POST", url: "https://fixture.invalid/things", body: { mode: "raw", raw: '{"name":"a"}' } },
+      event: [{ listen: "prerequest", script: { exec: [touch] } }, testEvent(touch, 'pm.collectionVariables.set("thingId", pm.response.json().id);')] },
+    { name: "Read thing", request: { method: "GET", url: "https://fixture.invalid/things/{{thingId}}" },
+      event: [testEvent('pm.test("found", function () { pm.response.to.have.status(200); });')] },
+    { name: "List things", request: { method: "GET", url: "https://fixture.invalid/things" },
+      event: [testEvent(touch, 'pm.test("listed", function () { pm.expect(pm.response.json().items).to.be.an("array").that.is.not.empty; });')] },
+  ] });
+  const first = cli(root, ["import", source, "--suite", "honest", "--json"]);
+  assert.equal(first.status, 0, first.stderr);
+  const preview = JSON.parse(first.stdout);
+  assert.deepEqual(preview.suite.requests.map((step) => step.id), ["list-things"]);
+  assert.ok(preview.suite.requests.every((step) => step.expect.length > 0));
+  assert.deepEqual(preview.todo.map((step) => [step.id, Boolean(step.expect?.length), step.capture ?? null]),
+    [["create-thing", false, null], ["read-thing", true, null]]);
+  assert.equal(cli(root, ["import", source, "--suite", "honest", "--json"]).stdout, first.stdout);
+
+  const files = () => Object.fromEntries(readdirSync(join(root, SUITE_DIR)).sort().map((name) => [name, readFileSync(join(root, SUITE_DIR, name), "utf8")]));
+  assert.equal(cli(root, ["import", source, "--suite", "honest"]).status, 0);
+  const written = files();
+  assert.equal(cli(root, ["import", source, "--suite", "honest"]).status, 0);
+  assert.deepEqual(files(), written);
+  assert.equal(cli(root, ["import", "conversions", source, "--suite", "honest"]).status, 0);
+  assert.equal(existsSync(marker), false, "a collection script was executed");
+});
+
+test("after an import, one command lists every quarantined script with its place in the source and prints nothing from a script", (t) => {
+  const root = project(t);
+  // Secret-shaped by the product's own detector, and synthetic.
+  const planted = "sk-live-FIXTURE-NOT-REAL";
+  assert.ok(secretIn(planted));
+  const collection = { info: { name: "Leftovers", schema: SCHEMA },
+    event: [{ listen: "prerequest", script: { exec: [`pm.variables.set("stamp", "${planted}" + Date.now());`] } }],
+    item: [{ name: "Reports", item: [
+      { name: "List reports", request: { method: "GET", url: "https://fixture.invalid/reports" },
+        event: [
+          { listen: "prerequest", script: { exec: [`const key = "${planted}";`, 'pm.variables.set("signature", key);'] } },
+          testEvent(
+            'pm.test("reports", function () {',
+            "  const body = pm.response.json();",
+            "  pm.response.to.have.status(200);",
+            `  pm.expect(body.count).to.be.at.least(1, "${planted}");`,
+            "  body.items.forEach(function (item) {",
+            `    pm.expect(item.owner).to.not.eql("${planted}");`,
+            "  });",
+            "});",
+            `pm.collectionVariables.set("label", "${planted}" + pm.response.json().id);`),
+        ] },
+      { name: "Health", request: { method: "GET", url: "https://fixture.invalid/health" },
+        event: [testEvent('pm.test("up", function () { pm.response.to.have.status(200); });')] },
+    ] }] };
+  const source = writeCollection(root, collection);
+  const list = (...flags) => {
+    const result = cli(root, ["import", "conversions", source, "--suite", "leftovers", ...flags]);
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(!result.stdout.includes(planted) && !result.stderr.includes(planted), "a literal from a script reached the listing");
+    return result.stdout;
+  };
+
+  const before = JSON.parse(list("--json"));
+  assert.equal(before.source.saved_import, "none");
+  assert.equal(cli(root, ["import", source, "--suite", "leftovers"]).status, 0);
+  const packet = JSON.parse(list("--json"));
+  assert.equal(packet.source.saved_import, "matches");
+
+  // Every quarantined script, once: the collection script, the request's
+  // pre-request script, the inclusive comparison, the loop and the computed write.
+  assert.deepEqual(packet.conversions.map((entry) => [entry.item, entry.step, entry.event, entry.kind]), [
+    [null, null, "prerequest", "setup"],
+    ["reports/list-reports", "suite", "prerequest", "setup"],
+    ["reports/list-reports", "suite", "test", "assertion"],
+    ["reports/list-reports", "suite", "test", "control"],
+    ["reports/list-reports", "suite", "test", "variable"],
+  ]);
+  assert.ok(packet.conversions.every((entry) => entry.reason && entry.source.sha256));
+  // A pointer and a line range are enough to open the statement in the source.
+  const at = (entry) => {
+    let node = collection;
+    for (const part of entry.source.pointer.split("/").slice(1)) node = node[part];
+    return node.slice(entry.source.lines[0] - 1, entry.source.lines[1]).join("\n");
+  };
+  assert.match(at(packet.conversions[0]), /^pm\.variables\.set\("stamp"/);
+  assert.match(at(packet.conversions[2]), /^\s*pm\.expect\(body\.count\)\.to\.be\.at\.least/);
+  assert.match(at(packet.conversions[3]), /^\s*body\.items\.forEach[\s\S]*\}\);$/);
+  assert.match(at(packet.conversions[4]), /^pm\.collectionVariables\.set\("label"/);
+  // The constructs it offers are the ones the runner has.
+  assert.deepEqual(Object.keys(packet.constructs.operators).sort(), Object.keys(OPERATORS).sort());
+  assert.ok(packet.constructs.step.capture && packet.not_expressible.length > 0);
+
+  // The same listing for a person, and a changed source is called out.
+  const human = list();
+  for (const entry of packet.conversions) assert.ok(human.includes(entry.source.pointer) && human.includes(entry.reason));
+  collection.item[0].item.pop();
+  writeCollection(root, collection);
+  assert.equal(JSON.parse(list("--json")).source.saved_import, "differs");
+  assert.deepEqual(readdirSync(root).filter((name) => !name.startsWith(".")).sort(), ["collection.json"]);
 });

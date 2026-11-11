@@ -10,6 +10,13 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
 
 ## [Unreleased]
 
+- New read command `import conversions <collection> [--suite <name>] [--json]`
+  lists every script an import quarantined: the request, the event, the
+  reason, a kind, and a JSON Pointer with a line range into the source file,
+  plus the constructs a suite has and what no suite step can say. It writes
+  nothing, runs no script and never prints script text. Postman v2.1 and v3
+  only. The installed request skill tells a coding agent how to work through
+  the list. See "Converting what an import left" in `docs/imports.md`.
 - `import` chains Postman requests where it is exact. A test statement that
   stores one response field in a variable (`pm.collectionVariables.set("id",
   pm.response.json().id)`) becomes `capture` on that step, and later requests

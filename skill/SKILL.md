@@ -105,6 +105,35 @@ at the end, after the last request. End your final reply with its `line`
 exactly as returned, and add its `open` when the person may want to look.
 Never paraphrase the line or add it to every call.
 
+## After importing a collection
+
+An import writes a suite and quarantines every script it could not state
+exactly. To finish a Postman import, list what is left:
+
+```sh
+sannr import conversions "<collection.json>" --suite "<name>" --json
+```
+
+This reads the collection again; it writes nothing and sends nothing. Each
+entry names the request (`item`), whether it landed in the suite or the todo
+file (`step`), the script event, the `reason`, a `kind`, and
+`source.pointer` with `source.lines`: a JSON Pointer to the script in the
+collection file and the lines inside it. The listing holds no script text.
+Read the statement from the source file at that position, never run it, and
+never copy a credential from it into a suite.
+
+For each entry, either write the step by hand or say plainly that it does not
+belong in a suite. `constructs` is everything a step can say and
+`not_expressible` is what it cannot. Add an `expect` clause only when it says
+exactly what the statement says. A loop, a condition, an inclusive comparison,
+a computed value or a timing check belongs in the repository's own tests:
+report it as that instead of approximating it. A value one response supplies
+to a later request is `capture` on the first step and `{name}` in the later
+ones. A request in the todo file moves into the suite only once it has an
+`expect`; save the edited suite through the suite save command so the same
+checks run. Suite files are under `{{SUITES_PATH}}`. Converting a step proves
+nothing about the API until the suite is run with authorization.
+
 ## Before and after the call
 
 Use `api_context` only when it is listed in the current session's tools.

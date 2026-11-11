@@ -322,6 +322,51 @@ import ran nothing, and carry `executable: true` in the suite. Imported test
 claims on a step that takes a captured value are not verified by a run, like
 any step with a runtime variable.
 
+## Converting what an import left
+
+An import leaves every script it could not state exactly in quarantine. One
+command lists them for a suite, so a coding agent or a person can finish the
+conversion by hand:
+
+```sh
+./node_modules/.bin/sannr import conversions ./collection.json --suite smoke
+./node_modules/.bin/sannr import conversions ./collection.json --suite smoke --json
+```
+
+It reads the collection again. It writes nothing, sends nothing and runs no
+script. The provenance manifest stores a digest and no path, so the source
+file is named on the command line; `source.saved_import` says whether it
+`matches` the import saved for that suite, `differs` from it, or whether there
+is `none` yet. Pass the same `--suite` and `--values` as the import.
+
+Each entry has:
+
+| field | meaning |
+|---|---|
+| `item` | the step id; `null` for a folder or collection script, which carries `scope` and, for a folder, `folder` |
+| `step` | `suite` or `todo`: where that request landed |
+| `event` | `test`, `prerequest` or another Postman event |
+| `test` | the `pm.test` the statement sits in, or the call it makes when it is outside any test; `null` for a script that is not a test script. Redacted like every label |
+| `kind` | `assertion`, `control`, `variable`, `setup`, `flow` or `other` |
+| `reason` | why it was left, in the words of the import report |
+| `source.pointer` | a JSON Pointer to the script in the source document, for example `/item/0/item/2/event/1/script/exec` |
+| `source.lines` | the first and last line of the statement inside that script, counted from 1 |
+| `source.sha256` | a digest of the statement, or of the whole script for an event that is not read statement by statement |
+
+The listing also carries `guidance` for each kind present, `constructs` (the
+selectors, operators and step fields a suite has) and `not_expressible`: what
+no step can say. That list is per-element loops, conditions, inclusive
+comparisons, computed expected values, response time and size, raw text of a
+non-JSON body, schema validation, values computed before a request, run-order
+control and requests sent from a script. Those belong in the repository's own
+tests.
+
+No script text is printed, so a literal inside a script cannot reach the
+output; open the source at the pointer. The command reads Postman v2.1 JSON
+and v3 YAML. Any other format is refused with
+`IMPORT_CONVERSIONS_UNSUPPORTED_SOURCE`; its import report still names each
+quarantined script.
+
 ## Bruno assertion coverage
 
 A Chai chain in a `tests` block asserts something about one target. A suite

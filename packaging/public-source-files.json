@@ -100,6 +100,7 @@
     "lib/graph-snapshot-write.mjs",
     "lib/http-operation-context.mjs",
     "lib/import-case.mjs",
+    "lib/import-conversions.mjs",
     "lib/import-directory.mjs",
     "lib/import-input.mjs",
     "lib/import-script.mjs",

@@ -91,6 +91,9 @@ see [SUPPORT.md](../SUPPORT.md).
   response field, no other writer, a runnable storing request. Computed
   values, variables set in pre-request scripts and anything credential-shaped,
   a login token included, are never chained.
+- `import conversions` lists what an import quarantined and where each script
+  sits in the source; it converts nothing itself, and it reads Postman
+  collections only.
 - Bruno pre-request and post-response scripts, settings and unsupported
   assertion forms are reported, not converted.
 

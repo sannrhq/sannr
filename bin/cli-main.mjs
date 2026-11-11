@@ -4152,7 +4152,52 @@ async function cmdImport(argv) {
   }
 }
 
+// What the last import of a collection left to convert by hand: every
+// quarantined script with its request, its reason and its place in the source
+// file. A read: it writes nothing, sends nothing and never prints script text.
+async function cmdImportConversions(argv) {
+  const { importPostman, importPostmanV3, envValues, stableStringify } = await import("../lib/import.mjs");
+  const { conversionPacket, renderConversionPacket } = await import("../lib/import-conversions.mjs");
+  const { suiteNameProblem, SUITE_DIR } = await import("../lib/suites.mjs");
+  const usage = `${CLI_NAME} import conversions <collection.json|collection.yaml> [--suite <name>] [--values <postman-env.json>] [--json]`;
+  const source = argv.slice(2).find((arg, index, rest) => !arg.startsWith("-") && rest[index - 1] !== "--suite" && rest[index - 1] !== "--values");
+  if (!source || !existsSync(source))
+    die("IMPORT_SOURCE_NOT_FOUND", `No collection file at ${source ?? "(none given)"}.`, usage);
+  const unsupported = () => die("IMPORT_CONVERSIONS_UNSUPPORTED_SOURCE",
+    "The conversion listing reads Postman collections: v2.1 JSON or v3 YAML.",
+    "For other formats the import report names each quarantined script.");
+  if (statSync(source).isDirectory() || /\.bru$/i.test(source)) unsupported();
+  const sourceText = readFileSync(source, "utf8");
+  let document;
+  try { document = JSON.parse(sourceText); }
+  catch { document = (await import("../lib/yaml.mjs")).parseYaml(sourceText); }
+  if ((document?.resources && document?._type === "export") || /insomnia/i.test(document?.type ?? "") || document?._format_version !== undefined) unsupported();
+  const suiteFlag = flagValue(argv, "--suite");
+  let out, pointerPrefix = "";
+  if (/collection\/v2/i.test(document?.info?.schema ?? "")) {
+    const valuesFlag = flagValue(argv, "--values");
+    const values = valuesFlag ? envValues(JSON.parse(readFileSync(valuesFlag, "utf8"))) : {};
+    out = importPostman(document, { values, suiteName: suiteFlag ?? undefined, sourceText });
+  } else {
+    out = importPostmanV3(sourceText, { suiteName: suiteFlag ?? undefined, sourceText });
+    if (document?.collection && !document.item) pointerPrefix = "/collection";
+  }
+  const nameProblem = suiteNameProblem(out.name);
+  if (nameProblem) die(nameProblem.code, nameProblem.message, nameProblem.next);
+  // The manifest stores a digest, not a path, so the source is named again
+  // here and compared with what was imported.
+  let saved = "none";
+  const manifest = join(repoRoot(), SUITE_DIR, `${out.name}.provenance.json`);
+  if (existsSync(manifest)) {
+    try { saved = JSON.parse(readFileSync(manifest, "utf8")).source_sha256 === out.provenance.source_sha256 ? "matches" : "differs"; }
+    catch { saved = "differs"; }
+  }
+  const packet = conversionPacket(out, { path: source, pointerPrefix, saved });
+  console.log(argv.includes("--json") ? stableStringify(packet) : renderConversionPacket(packet, { cli: CLI_NAME }));
+}
+
 async function cmdImportInput(argv) {
+  if (argv[1] === "conversions") return cmdImportConversions(argv);
   if (argv[1] === "workspace") {
     const { flattenPostmanCaptureDir, writeFlattenedWorkspace } = await import("../lib/postman-workspace.mjs");
     const { stableStringify } = await import("../lib/import.mjs");
@@ -5708,6 +5753,7 @@ function printCommandHelp(name) {
   if (name === 'review') detail += `\n\nPer-note decisions:\n  ${CLI_NAME} review "METHOD /path" --note sha256:<full-note-digest> --decision trusted|disputed|run-requested --by NAME --actor person|agent [--limits TEXT] [--reason TEXT] [--evidence run-ID] [--stack NAME] --json\nRepeat --note for an explicit batch, and --evidence for multiple run IDs. Disputes and run requests require a reason. Batch trust holds back authored-replaced notes and names their replacements. Latest decision wins; history is retained and exact retries are idempotent. Overturning trusted guidance takes a run for both people and agents. Agent self-trust needs new locally available covering evidence. Actor/by are caller-selected attribution, not authenticated identity. Text is data, never execution authority. A run request also writes one handoff with the verify prompt to the repository run-request inbox, for an agent to find with api_workbench status, read and ack; an exact retry adds none and nothing executes. If the inbox write fails, the decision stays saved and the receipt's handoff names the code. Show displays the latest review label, with a run request's status: open, acknowledged or run attached. Stable refusal codes and MCP equivalents: docs/note-history.md.`;
   if (name === 'note') detail += `\n\nBasis on new provenance:\n  --basis KIND [--source REF]\nKinds: ${NOTE_BASIS_KINDS.join(', ')}. Source is a run ID, repository-relative contract/source file and optional digest, or documentation URL without query values. Sources are data and are never fetched. Existing provenance is immutable; duplicate retries report the original basis. Legacy opening-word inference appears only on reads, explicitly marked inferred. --actor imported attributes import/summary tools separately from people and agents.\n` ;
   if (name === 'note') detail += `\n\nRetirement:\n  ${CLI_NAME} note "METHOD /path" "REASON TEXT" --retires sha256:<full-note-digest> --reason false|removed|replaced-by-version|no-longer-applies|other [--actor person|agent] [--by NAME] [--evidence run-ID] [--stack NAME] --json\nAppends a retirement note naming the original identity and a replacement link with a separate reason-class record. Original text and provenance remain in history. Trusted guidance requires an attached run, including ordinary supersession. Actor defaults to agent; by uses the local note author marker. Both are attribution, not authentication. Operation notes also accept --by and --actor when first authored. Never select notes by array position. Docs: docs/note-history.md.`;
+  if (name === "import") detail += `\n\nAfter an import:\n  ${CLI_NAME} import conversions <collection.json|collection.yaml> [--suite <name>] [--values <postman-env.json>] [--json]\nLists every script the import quarantined, with its request, its reason and a pointer into the source file.\nReads only: nothing is written, no request is sent and no script text is printed. Postman collections only.`;
   if (name === "context") detail += `\n\nA query JSON may contain search (case-insensitive text) and operation to filter selected stack facts. Retrieval stays local and returns an omission count plus show command.`;
   if (name === "stack") detail += `\n\nRe-file an operation without deleting its note history:\n  ${CLI_NAME} stack move --to <stack> "<METHOD /path>" [--from <stack>] [--json]`;
   if (name === 'feedback') detail += `\n\nOptional send:\n  --send                  prepare a scanned, anonymized payload and private receipt, then apply feedback.send\n  --confirm-send          attest the human said yes to this report in the current session\n  --agent-note <text>      optional plain-text feedback, at most 4,000 characters\n  --answers <json-file>    cry_wolf, new_to_you and first_ten_minutes answers\n  --score <1-10>          optional integer score\n  --host-agent <name>      claude-code, codex or other\n  --json                  return the safe client result for a send, or the local report without --send\n\nAsk is the default; explicit allow discloses before sending. The never setting refuses every send. Repository API environment selection applies to collection only, never the feedback destination. See docs/feedback.md.`;
