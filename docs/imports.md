@@ -1336,7 +1336,10 @@ it. Tests without the marker, and inferred assertions, behave as before.
 When the stack has a bound contract and the request matches one of its
 routes, the engine records the observation for that operation as it does for
 any run, when the request is sent. Capture says so and records nothing a
-second time. When the stack has no contract, nothing is written to the
+second time. Read it back with `sannr show "<METHOD /path>" --stack <stack>
+--human`, with the path as the contract writes it (`GET /items/{itemId}`):
+it shows the retained response, its status and the run file it came from.
+When the stack has no contract, nothing is written to the
 shared knowledge file (`CONTRACT_NOT_BOUND`, the engine's own rule: a raw
 path can hold private identifiers); the observation is in the private run
 file and in the manifest record.
