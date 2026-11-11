@@ -10,6 +10,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
 
 ## [Unreleased]
 
+- `export postman --suite <name> --out <file>` writes a saved suite as a
+  Postman Collection v2.1 file: requests on a `{{baseUrl}}` variable,
+  placeholders as collection variables with no value, credential references as
+  variable names inside an auth block, and assertions as `pm.test` scripts in
+  the forms the importer reads back. Its report names every step left out or
+  written with a loss, with the reason. It sends nothing, reads no evidence or
+  environment value, refuses to replace a file without `--overwrite`, and
+  refuses destinations through a link, outside the project or inside `.sannr/`.
 - `import --environment-file <postman-environment.json>` (repeatable) turns a
   team's Postman environment exports into the stack's environments. The base
   URL and the credential reference go to `stack.json`. A variable Postman

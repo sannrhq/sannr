@@ -181,6 +181,125 @@ other relationship is made executable. The importer does not reproduce a
 foreign runner, execute scripts, or synthesize credential-carrying chains.
 Newman/Postman CLI run-report ingestion is outside this implementation.
 
+## Export a suite to Postman
+
+Import is not one way. `export postman` writes one saved suite as a Postman
+Collection v2.1 file, for a colleague or customer who stays on that client, and
+reports what the format could not carry:
+
+```sh
+./node_modules/.bin/sannr export postman --suite smoke --dry-run
+./node_modules/.bin/sannr export postman --suite smoke --out smoke.postman_collection.json
+```
+
+The first command prints the report and writes nothing. The second writes the
+one file. Export sends no request and reads only the suite file: no evidence,
+no environment file, no process variable and no configured base URL. The same
+suite produces the same bytes; the file carries no generated id or timestamp.
+
+| Flag | Meaning |
+|---|---|
+| `--suite <name>` | the saved suite to export |
+| `--out <file>` | the one file to write; its directory must already exist |
+| `--overwrite` | replace an existing file, which is otherwise refused with `EXPORT_FILE_EXISTS` |
+| `--allow-outside-project` | allow a destination outside the project, otherwise refused with `OUTPUT_OUTSIDE_PROJECT` |
+| `--dry-run` | build the collection and print the report without writing |
+| `--json` | print `{wrote, dry_run, report}` as JSON; unlike `import --json`, the file is still written unless `--dry-run` is given |
+
+A destination reached through a symbolic link, or a hard-linked file, is refused
+with `OUTPUT_UNSAFE_PATH`, with or without `--overwrite`. A destination inside
+`.sannr/` is refused with `EXPORT_DESTINATION_RESERVED`, so an export cannot
+land among the suites or replace a managed file. The command exits 0 when the
+collection was written or previewed, and its last line states how many items
+were written and how many were left out. When no item can be written it writes
+no file and exits 1 with `EXPORT_EMPTY`.
+
+### What a collection receives
+
+| Suite | Collection v2.1 |
+|---|---|
+| suite name, `description` | `info.name`, `info.description`; `info.schema` is the v2.1.0 schema URL |
+| step id `folder/request-name` | folders and a request named `request-name`, in the suite's order |
+| relative `path` | `{{baseUrl}}` followed by the path; a step that names a different stack than its suite uses `{{baseUrl_<stack>}}` |
+| absolute `path` | kept as written, origin included |
+| `{name}` placeholder in a path, query value, header value or body | `{{name}}`, declared as a collection variable with an empty value |
+| `params`, `headers` | `url.query` and `header` entries |
+| JSON `body` | a raw body with the JSON language option; no `Content-Type` header is added |
+| `body_type: "form"` | urlencoded pairs |
+| step `auth` reference | an auth block that names a variable (below) |
+| `expect` clauses the importer reads back | one `pm.test` per clause (below) |
+| `capture` | `pm.collectionVariables.set("name", pm.response.json().path);` after the tests, when the name is an identifier and the path is plain field names |
+
+**Credentials are names, never values.** `bearer:VAR` becomes a bearer token of
+`{{VAR}}`; `header:Name:VAR` and `query:name:VAR` become an API key whose value
+is `{{VAR}}`; `basic:USER_VAR:PASS_VAR` becomes basic auth with `{{USER_VAR}}`
+and `{{PASS_VAR}}`; `none` becomes no-auth. When every written request carries
+the same reference the collection gets one auth block; otherwise each request
+carries its own. Credential variables are deliberately not declared in the
+collection: the report lists them under `credential_variables`, to be set in a
+Postman environment or vault. A suite step without an `auth` reference exports
+without an auth block.
+
+**Assertions are written only in forms the importer reads back.** Each
+generated script is read by the importer's own translator before it is written;
+if that reading is not the clause, the clause is reported instead of written.
+
+| Clause | Script |
+|---|---|
+| `{"status": 200}` | `pm.response.to.have.status(200)` |
+| `{"status": true, "gt": 199}`, `"lt"` | `pm.expect(pm.response.code).to.be.above(199)`, `.below(…)` |
+| `{"header": "X", "exists": true}` | `pm.response.to.have.header("X")` |
+| `{"header": "X", "equals": …}` | `pm.expect(pm.response.headers.get("X")).to.eql(…)` |
+| `{"header": "X", "matches": "^.*text.*$"}` | `pm.expect(pm.response.headers.get("X")).to.include("text")` |
+| `{"json": "a.b", "exists": true}` | `pm.expect(pm.response.json().a).to.have.property("b")` |
+| `{"json": "a.b", "exists": false}` | `pm.expect(pm.response.json().a.b).to.not.exist` |
+| `{"json": "a.0.b", "type": "string"}` | `pm.expect(pm.response.json().a[0].b).to.be.a("string")` |
+| `{"json": "a.b", "equals": …}`, `"not_equals"` | `.to.eql(…)`, `.to.not.eql(…)` with a string, decimal number, boolean or null |
+
+A clause with several operators becomes several statements in one test. Two
+readings differ from the suite's on a `null` value and are written anyway,
+because they are the forms the importer maps: `exists: false` is written as
+`to.not.exist`, which in Postman also passes for a `null` value where the suite
+requires the key to be absent; and a test the importer reads as `exists: true`
+from `to.exist` fails on `null` in Postman, which is why export writes
+`have.property` instead.
+
+### What the report names instead
+
+`report.items` lists every step as `written`, `partial` or `left-out`, each
+loss with a `what` and a `reason`. A reason never repeats a value.
+
+Left out, because the request itself cannot be said faithfully:
+
+- a step whose `protocol` is not HTTP, or that carries a protocol input;
+- a multipart body, `files`, or a body read from a local file;
+- a `finally` cleanup step, which runs after a failure too;
+- a step carrying a credential-shaped value, by the same guard `suite save`
+  applies, or user information in its URL.
+
+Written as `partial`, with each loss named:
+
+- an assertion with no readable form: `length`, `in`, `matches` or `gt`/`lt` on
+  JSON, `not_equals` on a status or header, an object or array as the expected
+  value, a path segment that is not a field name or array index, or an expected
+  value that uses a `{name}` placeholder;
+- `wait_for`, `paginate`, `idempotency_key` and other runner options;
+- a capture whose name or path has no script form;
+- a credential-named header or query parameter, dropped by name;
+- a credential-named body field with a literal value, replaced by a variable of
+  the same name;
+- an `oauth:` reference, because the token endpoint is environment
+  configuration;
+- setup and capture notes an earlier import recorded as unverified
+  prerequisites.
+
+`report.collection_losses` names suite-level losses such as `on_failure: stop`
+and assertions that an import had inferred from saved examples, which a
+collection can only hold as ordinary tests. `report.withheld_by_design` states
+in every report what a collection never receives: API context notes and
+observations, request evidence and recorded responses, and credential and
+environment values.
+
 ## Capture directly from Postman
 
 Importing a local export is offline. The separate, explicit

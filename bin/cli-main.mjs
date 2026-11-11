@@ -4609,6 +4609,88 @@ async function cmdImportInput(argv) {
   console.log(`next: ${CLI_NAME} suite run ${out.name}   — execute it with evidence; that is the half no other importer does.`);
 }
 
+// --- export ----------------------------------------------------------------
+//
+// The way back: one suite as a Postman Collection v2.1 file, with a report of
+// what the format could not carry. The rules live in lib/export-postman.mjs.
+// This handler owns the one write: a destination the person named, inside the
+// project unless explicitly allowed, never through a link, never inside the
+// managed directory, and never over an existing file without --overwrite.
+
+const EXPORT_USAGE = `${CLI_NAME} export postman --suite <name> --out <file> [--overwrite] [--allow-outside-project] [--dry-run] [--json]`;
+
+async function cmdExport(argv) {
+  if (argv[1] !== "postman")
+    die("EXPORT_FORMAT_UNSUPPORTED", "Name the export format; postman (Collection v2.1) is the one supported.", EXPORT_USAGE);
+  const values = { "--suite": null, "--out": null }, flags = new Set();
+  for (let i = 2; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (Object.hasOwn(values, arg)) {
+      const value = argv[i + 1];
+      if (value === undefined || value.startsWith("--") || values[arg] !== null)
+        die("EXPORT_ARGUMENT_INVALID", `${arg} takes one value and may be given once.`, EXPORT_USAGE);
+      values[arg] = value; i += 1;
+    } else if (["--overwrite", "--allow-outside-project", "--dry-run", "--json"].includes(arg)) flags.add(arg);
+    else die("UNKNOWN_FLAG", /^--[a-z-]+$/.test(arg) ? `Unknown export flag '${arg}'.` : "Unexpected export argument; its value is not displayed.", EXPORT_USAGE);
+  }
+  const dryRun = flags.has("--dry-run"), root = repoRoot();
+  if (values["--suite"] === null) die("EXPORT_SOURCE_REQUIRED", "Name the suite to export with --suite <name>.", EXPORT_USAGE);
+  if (values["--out"] === null && !dryRun) die("EXPORT_OUT_REQUIRED", "Name the file to write with --out <file>, or preview with --dry-run.", EXPORT_USAGE);
+
+  // The destination is settled before anything is read, so a refused path
+  // costs nothing and says only what was wrong with the path.
+  let target = null;
+  if (!dryRun) {
+    try { target = resolveOutputPath(root, resolve(values["--out"]), { allowOutside: flags.has("--allow-outside-project") }); }
+    catch (error) { die(error.code ?? "OUTPUT_UNSAFE_PATH", error.message, error.next ?? "Choose a regular file path with no symbolic link in it or above it."); }
+    const managed = resolve(root, LAYOUT.directory);
+    if (target === managed || target.startsWith(`${managed}${sep}`))
+      die("EXPORT_DESTINATION_RESERVED", `${values["--out"]} is inside ${LAYOUT.directory}/, which holds this project's managed files.`, "Write the collection somewhere else in the project.");
+    if (existsSync(target) && !flags.has("--overwrite"))
+      die("EXPORT_FILE_EXISTS", `${values["--out"]} already exists.`, "Choose another file, or pass --overwrite to replace it.");
+  }
+
+  let suite;
+  try { suite = loadSuite(root, values["--suite"]).suite; }
+  catch (error) {
+    die(error.code ?? "SUITE_CORRUPT", error.message, error.code === "SUITE_NOT_FOUND"
+      ? (error.available.length ? `Saved suites: ${error.available.join(", ")}.` : "No suites saved yet.")
+      : /^SUITE_NAME_/.test(error.code ?? "") ? "Use the name shown by suite list." : "Fix or re-save the file.");
+  }
+  const { exportSuiteToPostman, serializePostmanCollection, renderPostmanExportReport } = await import("../lib/export-postman.mjs");
+  let out;
+  try { out = exportSuiteToPostman({ ...suite, name: values["--suite"] }); }
+  catch (error) {
+    if (error.code !== "EXPORT_SECRET_REFUSED") throw error;
+    console.error(JSON.stringify({ refused: error.code, reason: error.message, next: "Remove the credential from the suite and reference it by environment variable name." }, null, 1));
+    process.exit(2);
+  }
+  const { report } = out, empty = report.counts.written === 0;
+  if (!empty && !dryRun) {
+    const bytes = serializePostmanCollection(out.collection);
+    try {
+      // Without --overwrite the name must not exist at the moment of the write,
+      // not merely at the check above: an exclusive create refuses a file or a
+      // link that appeared in between.
+      if (flags.has("--overwrite")) (await import("../lib/output-path.mjs")).writeOutputFileAtomic(target, bytes);
+      else writeFileSync(target, bytes, { flag: "wx" });
+    } catch (error) {
+      if (error.code === "EEXIST") die("EXPORT_FILE_EXISTS", `${values["--out"]} already exists.`, "Choose another file, or pass --overwrite to replace it.");
+      if (error.code === "ENOENT") die("EXPORT_DIRECTORY_MISSING", `The directory for ${values["--out"]} does not exist.`, "Create the directory first; export writes one file and nothing else.");
+      die(error.code === "OUTPUT_UNSAFE_PATH" ? error.code : "EXPORT_WRITE_FAILED", "The collection could not be written to that destination.", "Choose a regular file path with no symbolic link in it or above it.");
+    }
+  }
+  const wrote = !empty && !dryRun ? target : null;
+  const summary = empty ? "nothing written: no item could be exported"
+    : `${dryRun ? "dry run, nothing written" : `wrote ${wrote}`}: ${report.counts.written} of ${report.counts.items} items written, ${report.counts.left_out} left out`;
+  if (flags.has("--json")) console.log(JSON.stringify({ wrote, dry_run: dryRun, report }, null, 2));
+  else console.log(`${renderPostmanExportReport(report)}\n\n${summary}`);
+  if (empty) {
+    console.error("EXPORT_EMPTY: every item was left out, so no collection was written. The report names each reason.");
+    process.exitCode = 1;
+  }
+}
+
 // --- Postman capture -------------------------------------------------------
 
 async function cmdPostman(argv) {
@@ -5871,6 +5953,8 @@ const HELP = {
              example: `${CLI_NAME} verdict "POST /refunds" --verdict rejected --reason "no idempotency key" --class structural` },
   import:  { blurb: "Postman v2/v3, Insomnia v4, or Bruno → runnable suite + honest loss report (secrets omitted by design, every item classified)",
              example: `${CLI_NAME} import collection.json --values postman-env.json` },
+  export:  { blurb: "write a saved suite as a Postman Collection v2.1 file, with a report of what the format could not carry; sends nothing",
+             example: `${CLI_NAME} export postman --suite smoke --out smoke.postman_collection.json` },
   postman: { blurb: "capture a scrubbed Postman estate into the sibling corpus (GET-only, budgeted, values never written)",
              example: `${CLI_NAME} postman capture --out ../postman-corpus` },
   request: { blurb: "execute one HTTP request with bounded evidence and named failures",
@@ -5961,6 +6045,8 @@ function printCommandHelp(name) {
       ? `\n\nOptional CI cleanup:\n  removes an exact generated workflow and its digest-bound tarball when present; edited, foreign, linked, or ambiguous artifacts stay`
     : name === "learn"
       ? "\n\nOutput details:\n  --limit=N             cap safe reads (equals form only)\n  withheld_fields counts fields whose observed values were withheld at the promotion boundary; field names and cardinality remain available."
+      : name === "export"
+        ? `\n\nUsage:\n  ${EXPORT_USAGE}\n\nOptions:\n  --suite <name>           the saved suite to export\n  --out <file>             the one file to write; its directory must exist\n  --overwrite              replace an existing file (refused without it)\n  --allow-outside-project  allow a destination outside the project\n  --dry-run                build and report, write nothing\n  --json                   print the report as JSON\n\nNo requests are sent and no credential, environment value or evidence is read. Base URLs and placeholders become collection variables with no value; a credential reference becomes a variable name inside an auth block. Assertions are written only in forms the importer reads back; everything else is named in the report with a reason. A destination inside ${LAYOUT.directory}/, through a symbolic link or outside the project is refused by name.\nDocs: docs/imports.md`
       : name === "postman"
         ? `\n\nCapture: ${CLI_NAME} postman capture [--out ../postman-corpus] [--budget N] — requires POSTMAN_API_KEY from .env; only GET calls are emitted.`
       : "";
@@ -6074,6 +6160,7 @@ else if (command === "context") cmdContext(argv);
 else if (command === "graph") await cmdGraph(argv);
 else if (command === "suite") await cmdSuite(argv);
 else if (command === "import") await cmdImport(argv);
+else if (command === "export") await cmdExport(argv);
 else if (command === "postman") await cmdPostman(argv);
 else if (command === "verify") await cmdVerify(argv);
 else if (command === "receipt") await cmdReceipt(argv);

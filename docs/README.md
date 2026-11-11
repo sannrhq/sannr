@@ -28,7 +28,8 @@ remembered command.
 - [Local operator Workbench](workbench.md): launch, pair, inspect, re-send and
   save; [saved requests](saved-requests.md) for reuse with the browser closed.
 - [Imports and loss reports](imports.md): Postman, Insomnia, Bruno, Kong, curl
-  and OpenAPI into runnable suites, and the suite envelope format.
+  and OpenAPI into runnable suites, the suite envelope format, and
+  [exporting a suite to Postman](imports.md#export-a-suite-to-postman).
 - [CI setup](ci.md): the optional review-only workflow.
 
 ## Reference
