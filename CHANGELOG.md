@@ -28,6 +28,13 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
   evidence or environment value, refuses to replace a file without
   `--overwrite`, and refuses destinations through a link, outside the project
   or inside `.sannr/`.
+- `import --environment-file` now says in words when it would remove or
+  replace the credential reference an environment already holds: the
+  reference that goes, the one that comes, and how many of the suite's steps
+  would then name a reference the environment does not hold. The dry run and
+  the real import print it before anything is written, and the report carries
+  it as `credential_reference` on the environment's entry. What an import
+  writes is unchanged.
 - `import --environment-file <postman-environment.json>` (repeatable) turns a
   team's Postman environment exports into the stack's environments. The base
   URL and the credential reference go to `stack.json`. A variable Postman

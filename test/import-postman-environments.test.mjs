@@ -540,3 +540,61 @@ test("MIG-2-08: importing and reading readiness send no request and print no val
   assert.match(printed, /ORDERS_TOKEN/);
   assert.match(printed, /tenantId/);
 });
+
+test("MIG-3-12: an import that would remove or replace an environment's credential reference says so before it writes, with both references and the steps left without one", (t) => {
+  const root = project(t), from = exportsFolder(t);
+  const key = { type: "apikey", apikey: [{ key: "key", value: "X-Orders-Key" }, { key: "value", value: "{{ORDERS_KEY}}" }, { key: "in", value: "header" }] };
+  const flags = ["--environment-file", write(from, "dev.postman_environment.json", environment("Dev", [variable("baseUrl", "http://127.0.0.1:4010")])), "--suite", "orders"];
+  const collection = (auth, items) => ({ info: { name: "Orders", schema: SCHEMA }, ...(auth ? { auth } : {}), item: items });
+  const authOf = () => json(root, `${STACK}/stack.json`).environments.dev.auth ?? null;
+  // What the plan says about environment dev: the printed lines, and the same
+  // decision in the JSON plan. Neither command writes.
+  const plan = (file, ...extra) => {
+    const dry = cli(root, ["import", file, ...flags, "--dry-run", ...extra]), preview = cli(root, ["import", file, ...flags, "--json", ...extra]);
+    assert.equal(dry.status, 0, dry.stderr);
+    assert.equal(preview.status, 0, preview.stderr);
+    return { said: dry.stdout.slice(dry.stdout.indexOf("dev (from 'Dev')")),
+      reference: JSON.parse(preview.stdout).report.environments.find((entry) => entry.environment === "dev").credential_reference ?? null };
+  };
+
+  // The collection's own block is the environment's reference; one request brings another.
+  const first = write(from, "first.json", collection(bearer("{{ORDERS_TOKEN}}"),
+    [request("Health", "{{baseUrl}}/health"), request("List", "{{baseUrl}}/orders"), request("Keys", "{{baseUrl}}/keys", { auth: key })]));
+  assert.equal(cli(root, ["import", first, ...flags]).status, 0);
+  assert.equal(authOf(), "bearer:ORDERS_TOKEN");
+  assert.equal(plan(first).reference, null, "an import that leaves the reference alone says nothing about it");
+
+  // Replaced: the collection's block now names the other reference.
+  const replaced = plan(write(from, "replace.json", collection(key,
+    [request("Health", "{{baseUrl}}/health", { auth: bearer("{{ORDERS_TOKEN}}") }), request("List", "{{baseUrl}}/orders"), request("Keys", "{{baseUrl}}/keys")])));
+  assert.deepEqual(replaced.reference, { action: "replace", from: "bearer:ORDERS_TOKEN", to: "header:X-Orders-Key:ORDERS_KEY", applied: true, steps: 3, steps_without_matching_reference: 1 });
+  assert.ok(replaced.said.includes("bearer:ORDERS_TOKEN") && replaced.said.includes("header:X-Orders-Key:ORDERS_KEY"), "both references are named");
+  assert.match(replaced.said, /\b1 of [^\n]*\b3 step/);
+
+  // Removed: no block on the collection, and the requests do not share one reference.
+  const withoutBlock = write(from, "remove.json", collection(null, [request("Health", "{{baseUrl}}/health", { auth: bearer("{{ORDERS_TOKEN}}") }),
+    request("List", "{{baseUrl}}/orders", { auth: bearer("{{ORDERS_TOKEN}}") }), request("Keys", "{{baseUrl}}/keys", { auth: key })]));
+  const removed = plan(withoutBlock);
+  assert.deepEqual(removed.reference, { action: "remove", from: "bearer:ORDERS_TOKEN", to: null, applied: true, steps: 3, steps_without_matching_reference: 3 });
+  assert.ok(removed.said.includes("bearer:ORDERS_TOKEN"), "the reference that would go is named");
+  assert.match(removed.said, /\b3 of [^\n]*\b3 step/);
+  assert.equal(authOf(), "bearer:ORDERS_TOKEN", "neither preview wrote");
+
+  // The real import says the same before it writes, and then writes what it said.
+  const applied = cli(root, ["import", withoutBlock, ...flags]);
+  assert.equal(applied.status, 0, applied.stderr);
+  const sentence = applied.stdout.indexOf("bearer:ORDERS_TOKEN", applied.stdout.indexOf("dev (from 'Dev')"));
+  assert.ok(sentence > 0 && sentence < applied.stdout.indexOf(`wrote ${STACK}/stack.json`), "the removal is said before the write");
+  assert.equal(authOf(), null);
+
+  // An environment changed by hand keeps its reference; the plan says what the flag would do.
+  const edited = json(root, `${STACK}/stack.json`);
+  edited.environments.dev.auth = "bearer:HAND_TOKEN";
+  write(root, `${STACK}/stack.json`, `${JSON.stringify(edited, null, 2)}\n`);
+  const kept = plan(first);
+  assert.deepEqual(kept.reference, { action: "replace", from: "bearer:HAND_TOKEN", to: "bearer:ORDERS_TOKEN", applied: false, steps: 3, steps_without_matching_reference: 1 });
+  assert.ok(kept.said.includes("bearer:HAND_TOKEN") && kept.said.includes("--replace-edited dev"));
+  assert.equal(cli(root, ["import", first, ...flags]).status, 0);
+  assert.equal(authOf(), "bearer:HAND_TOKEN");
+  assert.equal(plan(first, "--replace-edited", "dev").reference.applied, true);
+});

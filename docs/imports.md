@@ -793,6 +793,19 @@ Editing the list does not make an environment count as changed by hand, and
 - a name you added stays, unless the file types it secret;
 - a name you took off stays off, and comes back only when you add it again.
 
+When an import would change the credential reference an environment already
+holds, the plan says so in words: the reference that would go and the one that
+would come (`would remove bearer:ORDERS_TOKEN`, `would replace … with …`), and
+how many of the suite's steps would then name a reference the environment does
+not hold. Such a step is refused when it is run there
+(`IMPORTED_AUTH_BINDING_REQUIRED`), so losing a reference can stop a suite that
+ran before. The environment's reference comes from the collection's own auth
+block, or from the requests when they all share one reference; a collection
+with neither gives it none. For an environment left as it is because it was
+changed by hand, the plan says the reference stays and what
+`--replace-edited` would do to it. A reference is a scheme and variable names;
+no value is printed.
+
 Each addition, removal, kept name and name left off is in the plan, which
 `--dry-run` shows and a real import prints before it writes. The import adds
 nothing to the list of an environment whose `envFile` is not the private file
@@ -803,7 +816,10 @@ again; retype it in Postman or add it back.
 The report keeps every field and gains `environments`: one entry per file with
 `environment`, `source_name`, `action` (`create`, `update`, `unchanged`,
 `kept`, `skipped`, or `names-only` for a globals file), `changes` (field
-names), `base_url` (`variable`, `state`, `source`), `production` (`marked`,
+names), `credential_reference` when an existing environment's `auth` is among
+them (`action`: `remove`, `replace` or `set`; `from`; `to`; `applied`, false
+for an environment left as it is; `steps`; and
+`steps_without_matching_reference`), `base_url` (`variable`, `state`, `source`), `production` (`marked`,
 `reading`, `basis`, `stated`, `confirmed`), `local_variables` (`listed`, a
 count; `added`, `kept` and `declined`, names; `removed` and `not_listed`,
 names with a `reason`; `next`, the edit that lists a name) and `local_file`

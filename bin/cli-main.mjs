@@ -4274,7 +4274,8 @@ async function planEnvironmentImport(root, out, input) {
       literalBase: !out.report.environment?.base_url_variable && out.report.required_origins?.length === 1 ? out.report.environment.baseUrl : null,
       credentials: [...new Set(references.flatMap(referenceVariables))],
       credentialSources: new Map((out.report.credential_references ?? []).filter((entry) => entry.env).map((entry) => [entry.variable, entry.env])),
-      stated: input.stated, replaceEdited: input.replaceEdited, copyPlainValues: input.copyPlainValues, localFiles });
+      stated: input.stated, replaceEdited: input.replaceEdited, copyPlainValues: input.copyPlainValues, localFiles,
+      stepReferences: out.suite.requests.map((step) => typeof step.auth === "string" ? step.auth : null) });
   } catch (error) { die(error.code ?? "IMPORT_ENVIRONMENT_PLAN_FAILED", error.message, error.next ?? "Correct the environment files or flags, then import again."); }
   // A new stack with no environment that could be created is not written.
   plan.usable = Object.keys(plan.document.environments).length > 0;
