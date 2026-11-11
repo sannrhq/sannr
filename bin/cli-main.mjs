@@ -4362,8 +4362,24 @@ function previousSavedRequests(provPath) {
 async function planSavedRequestImport(root, out, environmentPlan, environmentInput, previous) {
   // Only a Postman source says which of its requests are complete.
   if (!out.requests) return null;
+  const plan = await planSavedRequestsFor(root, out, environmentPlan, environmentInput, previous);
+  // What capture could send afterwards: a saved request whose entry holds no
+  // variable nothing defines. Counted here; listed by `import capture`.
+  if (plan.report.environment !== null) {
+    const { undefinedVariables, requestKind } = await import("../lib/import-capture.mjs");
+    const entries = new Map(out.todo.map((entry) => [entry.id, entry]));
+    const able = plan.report.items.filter((item) => item.outcome === "saved" && plan.manifest[item.id] && entries.has(item.id) && !undefinedVariables(entries.get(item.id)).length);
+    const reads = able.filter((item) => requestKind(entries.get(item.id).method) === "read").length;
+    if (able.length) plan.report.capture = { candidates: able.length, reads, writes: able.length - reads, command: `${CLI_NAME} import capture --suite ${out.name}` };
+    // Why each of the others was not saved, for the listing capture gives later.
+    const unsaved = Object.fromEntries(plan.report.items.filter((item) => item.outcome !== "saved").map((item) => [item.id, item.reasons]));
+    if (Object.keys(unsaved).length) plan.unsaved = unsaved;
+  }
+  return plan;
+}
+async function planSavedRequestsFor(root, out, environmentPlan, environmentInput, previous) {
   const { planSavedRequests, valuesFilePath } = await import("../lib/import-saved-requests.mjs");
-  const base = { suite: out.name, checked: out.suite.requests.length, order: out.requests.order, todo: out.todo, unchecked: out.requests.unchecked };
+  const base = { suite: out.name, checked: out.suite.requests.length, order: out.requests.order, todo: out.todo, unchecked: out.requests.unchecked, observedSteps: new Set(out.report.observed?.kept ?? []) };
   if (!environmentPlan) return planSavedRequests(base);
   const { stackEnvironmentName } = await import("../lib/import-environments.mjs");
   const environments = environmentPlan.usable ? environmentPlan.document.environments : {};
@@ -4499,6 +4515,23 @@ async function cmdImportReadiness(argv) {
   let todo = 0;
   try { todo = JSON.parse(readFileSync(join(root, SUITE_DIR, `${name}.todo.json`), "utf8")).length ?? 0; } catch { todo = 0; }
   const report = readinessReport({ suite: loaded.suite, stack: row.name, document: row.document, facts, state, todo, only });
+  // Checks capture observed, apart from the collection's own, and how many
+  // requests could still be captured.
+  {
+    const capture = await import("../lib/import-capture.mjs");
+    const counted = capture.observedCounts(loaded.suite.requests);
+    if (counted.checks) report.observed = counted;
+    let manifest = null, entries = [];
+    try { manifest = JSON.parse(readFileSync(join(root, SUITE_DIR, `${name}.provenance.json`), "utf8")); } catch { manifest = null; }
+    try { entries = JSON.parse(readFileSync(join(root, SUITE_DIR, `${name}.todo.json`), "utf8")); } catch { entries = []; }
+    const able = manifest?.saved_requests && typeof manifest.stack === "string" ? capture.captureCandidates({ todo: entries, manifest }).candidates : [];
+    if (able.length) report.capture = { candidates: able.length, reads: able.filter((row) => row.kind === "read").length, writes: able.filter((row) => row.kind === "write").length,
+      command: `${CLI_NAME} import capture --suite ${name}` };
+  }
+  const captureLines = () => [
+    ...(report.observed ? [`\nObserved checks: ${report.observed.checks} on ${report.observed.requests} step(s) come from capture, not from the collection's tests.`] : []),
+    ...(report.capture ? [`\n${report.capture.candidates} request(s) with no check can be captured (${report.capture.reads} read(s), ${report.capture.writes} write(s)). List them, sending nothing: ${report.capture.command}`] : []),
+  ].join("");
   // The saved requests this import wrote: which have every input they declare
   // in their values file. Names only; a values file is read for its keys and
   // the JSON type of each value.
@@ -4528,14 +4561,224 @@ async function cmdImportReadiness(argv) {
     console.log(renderReadiness(report, { cli: CLI_NAME }));
     const savedText = renderSavedRequestReadiness(report.saved_requests, { cli: CLI_NAME });
     if (savedText) console.log(savedText);
+    if (captureLines()) console.log(captureLines());
     return;
   }
-  console.log(argv.includes("--json") ? stableStringify(report) : renderReadiness(report, { cli: CLI_NAME }));
+  console.log(argv.includes("--json") ? stableStringify(report) : renderReadiness(report, { cli: CLI_NAME }) + captureLines());
+}
+
+// --- import capture ----------------------------------------------------------
+//
+// One imported request that has no check, sent once on the operator's word,
+// and a check proposed from the shape of what came back. The rules live in
+// lib/import-capture.mjs. This part reads what the import left, asks Git
+// whether the pending record would be private, sends through the same path a
+// suite step takes, reads the engine's own private run file for the response,
+// and on accept writes the step through the suite's own validation.
+const CAPTURE_USAGE = `${CLI_NAME} import capture [--suite <name>] [<item id>...] [--reads] [--env <name>] [--accept <observation>] [--discard <observation>] [--json]`;
+const RUN_FILE_BYTES = 16 * 1024 * 1024;
+async function cmdImportCapture(argv) {
+  const capture = await import("../lib/import-capture.mjs");
+  const { stableStringify } = await import("../lib/import.mjs");
+  const { ENVIRONMENT_FACTS_SUFFIX } = await import("../lib/import-environments.mjs");
+  const { ENVELOPE_VERSION } = await import("../lib/assertions.mjs");
+  const { randomBytes } = await import("node:crypto");
+  const { unlinkSync } = await import("node:fs");
+  const values = { "--suite": null, "--env": null, "--accept": null, "--discard": null }, flags = new Set(), ids = [];
+  for (let i = 2; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (Object.hasOwn(values, arg)) {
+      const value = argv[i + 1];
+      if (value === undefined || value.startsWith("--") || values[arg] !== null) die("IMPORT_CAPTURE_ARGUMENT_INVALID", `${arg} takes one value and may be given once.`, CAPTURE_USAGE);
+      values[arg] = value; i += 1;
+    } else if (arg === "--reads" || arg === "--json") flags.add(arg);
+    else if (arg.startsWith("--")) die("UNKNOWN_FLAG", /^--[a-z-]+$/.test(arg) ? `Unknown capture flag '${arg}'.` : "Unexpected capture argument; its value is not displayed.", CAPTURE_USAGE);
+    else ids.push(arg);
+  }
+  const asJson = flags.has("--json"), root = repoRoot();
+  const deciding = [values["--accept"], values["--discard"]].filter((value) => value !== null).length;
+  if (deciding > 1 || (deciding && (ids.length || flags.has("--reads"))) || (ids.length && flags.has("--reads")))
+    die("IMPORT_CAPTURE_ARGUMENT_INVALID", "Name item ids, or --reads, or --accept, or --discard: one of them per command.", CAPTURE_USAGE);
+
+  // Which import. A manifest is what an import leaves, with or without a suite file.
+  const manifestOf = (candidate) => {
+    const found = fileDigest(join(root, SUITE_DIR, `${candidate}.provenance.json`), RUN_FILE_BYTES);
+    try { const parsed = found?.bytes ? JSON.parse(found.bytes.toString("utf8")) : null; return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null; } catch { return null; }
+  };
+  let name = values["--suite"];
+  if (name === null) {
+    let recorded = [];
+    try { recorded = readdirSync(join(root, SUITE_DIR)).filter((file) => file.endsWith(".provenance.json")).map((file) => file.slice(0, -".provenance.json".length)).filter((candidate) => manifestOf(candidate)?.saved_requests); } catch { recorded = []; }
+    if (recorded.length !== 1) die("IMPORT_CAPTURE_SUITE_REQUIRED", recorded.length ? `Several imports left saved requests (${recorded.join(", ")}); say which one.` : "No import here has left a request that could be captured.",
+      recorded.length ? CAPTURE_USAGE : `Import a Postman collection with an environment named first: ${CLI_NAME} import <collection.json> --environment-name <name>`);
+    name = recorded[0];
+  }
+  const nameProblem = (await import("../lib/suites.mjs")).suiteNameProblem(name);
+  if (nameProblem) die(nameProblem.code, nameProblem.message, nameProblem.next);
+  const manifestPath = join(root, SUITE_DIR, `${name}.provenance.json`), todoPath = join(root, SUITE_DIR, `${name}.todo.json`);
+  const manifest = manifestOf(name);
+  if (!manifest) die("IMPORT_CAPTURE_NO_IMPORT", `No import named '${name}' has left a manifest here.`, `Import the collection first: ${CLI_NAME} import <collection.json> --environment-name <name>`);
+  const stack = typeof manifest.stack === "string" && /^[a-z0-9][a-z0-9-]{0,62}$/.test(manifest.stack) ? manifest.stack : null;
+  if (!stack) die("IMPORT_CAPTURE_NO_STACK", `The last import of '${name}' named no environment, so there is no stack to send its requests to.`,
+    `Import it again with --environment-file <postman-environment.json> or --environment-name <name>.`);
+  const catalog = stackCatalog(root);
+  if (catalog.problems.length) die(catalog.problems[0].code, catalog.problems[0].message, catalog.problems[0].next ?? "Repair the stack configuration first.");
+  const row = catalog.stacks.find((candidate) => candidate.name === stack);
+  if (!row) die("STACK_NOT_FOUND", `No stack named '${stack}' is configured.`, `Import '${name}' again with an environment named.`);
+  const todoFound = fileDigest(todoPath, RUN_FILE_BYTES);
+  let todo = [];
+  if (todoFound) {
+    try { todo = todoFound.bytes ? JSON.parse(todoFound.bytes.toString("utf8")) : null; } catch { todo = null; }
+    if (!Array.isArray(todo)) die("IMPORT_CAPTURE_TODO_UNREADABLE", `${name}.todo.json could not be read as the list an import writes.`, "Import the collection again.");
+  }
+  const listing = capture.captureCandidates({ todo, manifest });
+  const pendingDirectory = join(root, LAYOUT.collection, stack, capture.CAPTURES_DIRECTORY);
+  const readPending = (observation) => {
+    const found = fileDigest(join(root, capture.pendingPath(stack, observation)), 1024 * 1024);
+    if (!found) return { state: "absent" };
+    const record = found.bytes ? capture.readPendingRecord(found.bytes.toString("utf8")) : null;
+    return record && record.observation === observation && record.suite === name && record.stack === stack ? { state: "read", record } : { state: "unreadable" };
+  };
+  let waiting = [];
+  try { waiting = readdirSync(pendingDirectory).filter((file) => capture.OBSERVATION_ID.test(file.replace(/\.json$/, "")) && file.endsWith(".json")).map((file) => readPending(file.slice(0, -5))).filter((entry) => entry.state === "read").map((entry) => entry.record); } catch { waiting = []; }
+  const pending = waiting.sort((a, b) => (a.observed_at < b.observed_at ? -1 : a.observed_at > b.observed_at ? 1 : a.observation < b.observation ? -1 : 1))
+    .map((record) => ({ observation: record.observation, item: record.item, status: record.status, clauses: record.expect.length, observed_at: record.observed_at }));
+  const publicRows = (rows) => rows.map(({ entry: _entry, ...rest }) => rest);
+  const report = { suite: name, stack, environment: null, note: "A captured check says what the API answered when it was looked at. It is labelled observed, and it is not a test the collection had." };
+  const finish = (code = 0) => { console.log(asJson ? stableStringify(report) : capture.renderCapture(report, { cli: CLI_NAME })); process.exitCode = code; };
+  const refuse = (code, message, next) => die(code, message, next);
+
+  // --- discard: the pending record goes, and nothing else changes.
+  if (values["--discard"] !== null) {
+    const observation = values["--discard"];
+    if (!capture.OBSERVATION_ID.test(observation)) refuse("IMPORT_CAPTURE_ARGUMENT_INVALID", "--discard takes an observation id, as the capture output prints it.", CAPTURE_USAGE);
+    const found = readPending(observation);
+    if (found.state === "absent") refuse("IMPORT_CAPTURE_NOT_FOUND", `No pending observation ${observation} for '${name}'.`, `List them: ${CLI_NAME} import capture --suite ${name}`);
+    const path = join(root, capture.pendingPath(stack, observation));
+    safeOutputPath(path); unlinkSync(path);
+    report.discarded = observation;
+    return finish();
+  }
+
+  // --- accept: nothing is sent; the request becomes a step with an observed check.
+  if (values["--accept"] !== null) {
+    const observation = values["--accept"];
+    if (!capture.OBSERVATION_ID.test(observation)) refuse("IMPORT_CAPTURE_ARGUMENT_INVALID", "--accept takes an observation id, as the capture output prints it.", CAPTURE_USAGE);
+    const found = readPending(observation);
+    if (found.state === "absent") refuse("IMPORT_CAPTURE_NOT_FOUND", `No pending observation ${observation} for '${name}'.`, `List them: ${CLI_NAME} import capture --suite ${name}`);
+    if (found.state !== "read") refuse("IMPORT_CAPTURE_UNREADABLE", `The pending observation ${observation} cannot be read as one this command wrote; nothing was changed.`, `Discard it and observe again: ${CLI_NAME} import capture --suite ${name} --discard ${observation}`);
+    const { record } = found;
+    let existing = null;
+    try { existing = loadSuite(root, name).suite; }
+    catch (error) { if (error.code !== "SUITE_NOT_FOUND") refuse(error.code ?? "SUITE_CORRUPT", error.message, "Fix or re-save the suite file first."); }
+    const steps = Array.isArray(existing?.requests) ? existing.requests : [];
+    if (steps.some((step) => step?.id === record.item)) refuse("IMPORT_CAPTURE_ALREADY_STEP", `'${record.item}' is already a step of suite '${name}'; nothing was changed.`, `Drop the observation: ${CLI_NAME} import capture --suite ${name} --discard ${observation}`);
+    const entry = todo.find((candidate) => candidate?.id === record.item);
+    if (!entry || capture.entryDigest(entry) !== record.entry_sha256 || manifest.items?.[record.item] !== record.entry_sha256)
+      refuse("IMPORT_CAPTURE_ENTRY_CHANGED", `The todo entry of '${record.item}' is no longer the one that was sent; nothing was changed.`, `Observe it again: ${CLI_NAME} import capture --suite ${name} ${record.item}`);
+    const step = capture.observedStep(entry, record);
+    const { name: _stored, ...kept } = existing ?? {};
+    const norm = normalizeSuite(name, { ...(existing ? kept : { v: ENVELOPE_VERSION, stack }), requests: capture.placeInOrder(steps, step, manifest.order) });
+    const secret = norm.suite ? suiteSecretProblems(norm.suite) : [];
+    if (norm.problems?.length || secret.length) refuse(norm.problems?.[0]?.code ?? "IMPORT_CAPTURE_STEP_REFUSED", `The suite's own checks refused the step; nothing was changed: ${(norm.problems?.[0] ?? secret[0]).message}`, `Drop the observation: ${CLI_NAME} import capture --suite ${name} --discard ${observation}`);
+    for (const path of [manifestPath, todoPath]) safeOutputPath(path);
+    // The suite first: if it cannot be written, nothing else has changed.
+    saveSuite(root, norm.suite);
+    writeOutputFile(todoPath, stableStringify(todo.filter((candidate) => candidate?.id !== record.item)) + "\n");
+    const date = record.observed_at.slice(0, 10);
+    writeOutputFile(manifestPath, stableStringify({ ...manifest,
+      items: { ...(manifest.items ?? {}), [record.item]: createHash("sha256").update(stableStringify(step)).digest("hex") },
+      ...(Array.isArray(manifest.complete) ? { complete: manifest.complete.filter((id) => id !== record.item) } : {}),
+      observed: { ...(manifest.observed ?? {}), [record.item]: { environment: record.environment, date, run: record.run, status: record.status, entry_sha256: record.entry_sha256 } } }) + "\n");
+    const pendingFile = join(root, capture.pendingPath(stack, observation));
+    safeOutputPath(pendingFile); unlinkSync(pendingFile);
+    report.environment = record.environment;
+    report.accepted = { observation, item: record.item, clauses: record.expect.length, date, environment: record.environment, run: record.run, context: record.context ?? { state: "not-recorded", code: null } };
+    return finish();
+  }
+
+  // --- the bare command: what could be captured, and what could not. Nothing is sent.
+  if (!ids.length && !flags.has("--reads")) {
+    report.listing = { candidates: publicRows(listing.candidates), not_capturable: listing.not_capturable, pending };
+    return finish();
+  }
+
+  // --- observe. Everything that could stop it is settled before the first request.
+  const byId = new Map(listing.candidates.map((candidate) => [candidate.id, candidate])), blocked = new Map(listing.not_capturable.map((entry) => [entry.id, entry]));
+  const selected = flags.has("--reads") ? listing.candidates.filter((candidate) => candidate.kind === "read") : [];
+  const refused = [];
+  for (const id of [...new Set(ids)]) {
+    if (byId.has(id)) selected.push(byId.get(id));
+    else if (blocked.has(id)) refused.push({ item: id, method: blocked.get(id).method, path: "", outcome: "refused", code: blocked.get(id).code, reason: blocked.get(id).reason });
+    else refused.push({ item: id, method: "", path: "", outcome: "refused", code: "IMPORT_CAPTURE_UNKNOWN_ITEM", reason: "no request of the todo file has this id" });
+  }
+  const environment = values["--env"] ?? row.document.default_environment ?? null;
+  report.environment = environment;
+  const sendNothing = (code, reason) => { report.sent = [...refused, ...selected.map((candidate) => ({ item: candidate.id, method: candidate.method, path: String(candidate.entry.path ?? ""), outcome: "refused", code, reason }))]; return finish(1); };
+  if (refused.length) return sendNothing("IMPORT_CAPTURE_NOT_SENT", "another item named in the same command cannot be captured, so nothing was sent");
+  if (!selected.length) { report.sent = []; report.listing = { candidates: publicRows(listing.candidates), not_capturable: listing.not_capturable, pending }; return finish(); }
+  // A write goes out alone, by its own id.
+  if (selected.some((candidate) => candidate.kind === "write") && selected.length > 1)
+    return sendNothing("IMPORT_CAPTURE_WRITE_ALONE", "a write is sent only when it is the one item named; name it by itself");
+  if (environment === null || !Object.hasOwn(row.document.environments, environment))
+    return sendNothing("ENVIRONMENT_NOT_FOUND", `stack '${stack}' has no environment '${environment ?? "(none)"}'`);
+  // A production environment is used only when --env names it.
+  if (row.document.environments[environment].production === true && values["--env"] === null)
+    return sendNothing("IMPORT_CAPTURE_PRODUCTION_NOT_NAMED", `the stack's default environment '${environment}' is marked production; name it with --env ${environment} to capture there`);
+  // The pending record must be private before there is anything to put in it.
+  const observations = selected.map(() => `obs-${randomBytes(6).toString("hex")}`);
+  await prepareEnvironmentWrites(root, { templates: [], stack }, observations.map((observation) => capture.pendingPath(stack, observation)));
+
+  const { runEnvelope, transportError } = await import("../lib/client.mjs");
+  const { openEvidenceRoot, readEvidenceBytes } = await import("../lib/note-evidence.mjs");
+  const refusal = (clause) => {
+    const check = normalizeSuite("capture-proposal", { v: ENVELOPE_VERSION, requests: [{ id: "proposal", method: "GET", path: "/", expect: [clause] }] });
+    return check.problems?.length ? "invalid" : suiteSecretProblems(check.suite).length ? "secret" : null;
+  };
+  // The engine's private run file is where the whole response is kept, with
+  // secret-shaped strings already replaced. The proposal reads its shape there.
+  const runBody = (run) => {
+    try {
+      const opened = openEvidenceRoot(join(root, LAYOUT.evidence, stack));
+      if (!opened) return { state: "absent" };
+      const response = JSON.parse(readEvidenceBytes(opened, `${run}.json`, { maxBytes: RUN_FILE_BYTES }).toString("utf8"))?.response;
+      return response !== null && typeof response === "object" ? { state: "read", body: response.body } : { state: "absent" };
+    } catch { return { state: "absent" }; }
+  };
+  report.sent = [];
+  for (const [index, candidate] of selected.entries()) {
+    const row_ = { item: candidate.id, method: candidate.method, path: String(candidate.entry.path ?? "") };
+    let result;
+    try { result = await runEnvelope({ v: ENVELOPE_VERSION, stack, environment, requests: [capture.captureStep(candidate.entry)], on_failure: "continue" }); }
+    catch (error) { report.sent.push({ ...row_, outcome: "failed", code: transportError(error)?.code ?? "REQUEST_FAILED" }); continue; }
+    const first = result.results?.[0];
+    if (!first || !Number.isInteger(first.status)) {
+      const code = first?.error?.code ?? result.error?.code ?? "REQUEST_FAILED";
+      report.sent.push({ ...row_, outcome: result.attempted ? "failed" : "refused", code }); continue;
+    }
+    const run = typeof first.evidence === "string" && /^run-[A-Za-z0-9-]{8,80}$/.test(first.evidence) ? first.evidence : null;
+    if (first.status < 200 || first.status > 299) { report.sent.push({ ...row_, outcome: "nothing-proposed", status: first.status, run }); continue; }
+    const kept = run ? runBody(run) : { state: "absent" };
+    const proposal = capture.proposeCheck({ status: first.status, body: kept.state === "read" ? kept.body : undefined, refusal });
+    const captured = first.context_capture, recorded = Boolean(captured) && !captured.code && !captured.reason && !["limited", "disabled", "failed", "unavailable", "skipped"].includes(captured.state);
+    const context = { state: recorded ? "recorded" : "not-recorded", code: recorded ? null : captured?.code ?? captured?.reason ?? null };
+    const observation = observations[index];
+    const record = capture.pendingRecord({ observation, suite: name, item: candidate.id, entry: candidate.entry, stack, environment, status: first.status, proposal, run, observedAt: new Date().toISOString(), context });
+    const path = join(root, capture.pendingPath(stack, observation));
+    safeOutputPath(dirname(path), { directory: true });
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    writeOutputFileAtomic(path, stableStringify(record) + "\n", { mode: 0o600 });
+    report.sent.push({ ...row_, outcome: "proposed", status: first.status, run, observation, expect: proposal.expect, left_out: proposal.left_out, context,
+      ...(kept.state === "read" ? {} : { note: "The engine's run file for this request could not be read, so only the status is proposed." }),
+      accept: `${CLI_NAME} import capture --suite ${name} --accept ${observation}`, discard: `${CLI_NAME} import capture --suite ${name} --discard ${observation}` });
+  }
+  return finish(report.sent.every((entry) => entry.outcome === "proposed") ? 0 : 1);
 }
 
 async function cmdImportInput(argv) {
   if (argv[1] === "conversions") return cmdImportConversions(argv);
   if (argv[1] === "readiness") return cmdImportReadiness(argv);
+  if (argv[1] === "capture") return cmdImportCapture(argv);
   if (argv[1] === "workspace") {
     const { flattenPostmanCaptureDir, writeFlattenedWorkspace } = await import("../lib/postman-workspace.mjs");
     const { stableStringify } = await import("../lib/import.mjs");
@@ -4650,6 +4893,22 @@ async function cmdImportInput(argv) {
     console.log(`wrote ${factsPath}; variable names only, no runnable suite or API knowledge`);
     return;
   }
+  // A check that capture observed and a person accepted lives in the suite
+  // file only. It is carried over while its source request is what it was
+  // when observed; see carryObserved for the other cases.
+  let observedRecords = {};
+  if (out.requests && !suiteNameProblem(out.name)) {
+    let last = null;
+    try { last = JSON.parse(readFileSync(join(repoRoot(), SUITE_DIR, `${out.name}.provenance.json`), "utf8")); } catch { last = null; }
+    if (last?.observed !== null && typeof last?.observed === "object" && !Array.isArray(last.observed) && Object.keys(last.observed).length) {
+      const { carryObserved } = await import("../lib/import-capture.mjs");
+      let onDisk = [];
+      try { onDisk = loadSuite(repoRoot(), out.name).suite.requests ?? []; } catch { onDisk = []; }
+      const carried = carryObserved(out, { observed: last.observed, suiteSteps: onDisk });
+      observedRecords = carried.records;
+      out.report.observed = { kept: carried.kept, stale: carried.stale, replaced: carried.replaced, gone: carried.gone };
+    }
+  }
   // A todo step can carry the same named auth reference as a runnable step.
   // Permit only that typed field; prose and arbitrary metadata remain scanned.
   const scanSecrets = (v, path = []) => typeof v === "string"
@@ -4739,7 +4998,14 @@ async function cmdImportInput(argv) {
   if (environmentText) console.log(environmentText);
   const savedText = savedPlan ? renderSavedRequestPlan(savedPlan.report, { cli: CLI_NAME, dryRun: argv.includes("--dry-run"), suite: out.name }) : "";
   if (savedText) console.log(savedText);
-  if (suiteless) console.log(`\nNo request of this collection has a check, so no suite file ${argv.includes("--dry-run") ? "would be" : "is"} written; its requests are sent as saved requests.`);
+  const observedText = out.report.observed ? (await import("../lib/import-capture.mjs")).renderObserved(out.report.observed, { cli: CLI_NAME, suite: out.name }) : "";
+  if (observedText) console.log(observedText);
+  // A suite file from an earlier import, or from an accepted capture, holds
+  // steps none of which this import still produces. A suite cannot be empty,
+  // and one that still ran those steps would say the opposite of this
+  // report, so the file goes, and the report says so.
+  const staleSuite = suiteless && existsSync(suitePath(root, out.name));
+  if (suiteless) console.log(`\nNo request of this collection has a check, so no suite file ${argv.includes("--dry-run") ? "would be" : "is"} written; its requests are sent as saved requests.${staleSuite ? ` The suite file an earlier import or capture left ${argv.includes("--dry-run") ? "would be" : "is"} removed: none of its steps has a check now.` : ""}`);
   const reportFlag = flagValue(argv, "--report");
   if (reportFlag) writeOutputFile(resolveUserOutputPath(repoRoot(), reportFlag, { allowOutside: argv.includes("--allow-outside-project") }), report + (environmentText ? `\n${environmentText}` : "") + (savedText ? `\n${savedText}` : "") + "\n");
   if (argv.includes("--dry-run")) { console.log("\n(dry run: nothing written)"); return; }
@@ -4763,6 +5029,7 @@ async function cmdImportInput(argv) {
   // A collection with no check leaves no suite and no test knowledge.
   const preparedClaims = suiteless ? null : prepareImportedTestClaims(out, { bindings: importedClaimBindings(resolveConfig(root)) });
   if (!suiteless) saveSuite(root, norm.suite);            // creates SUITE_DIR; todo/prov follow it
+  else if (staleSuite) { const { unlinkSync } = await import("node:fs"); safeOutputPath(suitePath(root, out.name)); unlinkSync(suitePath(root, out.name)); }
   if (environmentPlan) await writeEnvironmentFacts(environmentPlan);
   if (out.todo.length)
     writeOutputFile(join(root, SUITE_DIR, `${out.name}.todo.json`), stableStringify(out.todo) + "\n", { mkdir: true });
@@ -4770,6 +5037,8 @@ async function cmdImportInput(argv) {
   const unchangedSource = previousProvenance && sourceDrift(previousProvenance, out.provenance)?.same_source;
   writeOutputFile(provPath, stableStringify({ ...out.provenance,
     ...(savedPlan && Object.keys(savedPlan.manifest).length ? { saved_requests: savedPlan.manifest } : {}),
+    ...(savedPlan?.unsaved ? { unsaved: savedPlan.unsaved } : {}),
+    ...(Object.keys(observedRecords).length ? { observed: observedRecords } : {}),
     // The stack this import's environments went to, for a collection that
     // leaves no suite file to say it.
     ...(out.requests && environmentPlan?.usable ? { stack: environmentPlan.stack } : {}),
