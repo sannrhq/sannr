@@ -10,6 +10,26 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
 
 ## [Unreleased]
 
+- `import capture --suite <name>` turns an imported request that has no test
+  into a checked suite step, on the operator's word, in two steps. Observing
+  sends one named request once (or every read with `--reads`; a write only by
+  its id and alone) and proposes a check from the shape of the response: the
+  status, and for a JSON object which fields were present and of what type,
+  to three levels and 25 clauses, with no value of the response. Only private
+  files are written. `--accept <observation>` sends nothing and writes the
+  step with its check labelled `observed`; `--discard` drops the proposal.
+  Only a request the import saved, whose todo entry is unchanged and that
+  holds no undefined variable, is ever sent. A default environment marked
+  production is used only when `--env` names it.
+- `observed` is a third value of `assertion_provenance`, beside `translated`
+  and `inferred`. An observed check never becomes an imported test claim. It
+  survives a new import while the source request is unchanged, is exported
+  as a test whose name begins `Observed by Sannr: `, and is read back as
+  observed. The import report and `import readiness` count observed checks
+  apart, and say how many requests can be captured.
+- An import that ends with no checked request removes a suite file left by
+  an earlier import or an accepted capture, and says so, instead of leaving
+  a suite that still runs the old steps.
 - The import report names each request that the collection gives no
   credential at all and that will be sent with the environment's credential,
   as a saved request or as a suite step, where Postman sends it with none

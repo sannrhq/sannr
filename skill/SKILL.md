@@ -142,6 +142,18 @@ That is an observation with no assertion, never a passed test, and it needs
 the same authorization as any other request. `import readiness` says which of
 them still lack a value. Do not print a values file or copy from it.
 
+`import capture --suite <name>` can give such a request a check. With no
+item named it lists what can be captured and sends nothing. Naming an item
+sends that one request once and proposes a check from the shape of the
+response (status, and which fields were present and of what type; never a
+value). Ask the person before you run it for any item, and for a write ask
+for that one request by name: a write is sent only by its id, alone.
+Nothing is committed until `--accept <observation>`, which the person
+decides; an accepted check is labelled `observed`, which means the API
+answered that way that day, not that a test the team wrote passed. A step's
+`capture` field is a different thing: it stores a response value for a
+later step.
+
 ## Before and after the call
 
 Use `api_context` only when it is listed in the current session's tools.

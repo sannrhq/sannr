@@ -1164,6 +1164,183 @@ stored in Postman); `no_longer_planned`; `command`, one exact command that
 sends one; and `note`, the sentence that sending is not a test. Names, paths,
 counts and codes only.
 
+## Capture: a check from what the API answered
+
+A request with no test has nothing to check. Once it is a saved request it
+can be sent, and that proves nothing the next day. `import capture` closes
+the gap in two steps a person takes: **observe**, which sends one request
+once and proposes a check from the shape of what came back, and **accept**,
+which sends nothing and makes the request a suite step whose check is
+labelled `observed`.
+
+```sh
+./node_modules/.bin/sannr import capture --suite catalog                 # list; sends nothing
+./node_modules/.bin/sannr import capture --suite catalog get-item        # send one, see the check it suggests
+./node_modules/.bin/sannr import capture --suite catalog --reads         # every read, in the collection's order
+./node_modules/.bin/sannr import capture --suite catalog --accept obs-1f0c2a9b7d3e
+./node_modules/.bin/sannr import capture --suite catalog --discard obs-1f0c2a9b7d3e
+```
+
+`--suite` is the import's name, as `import readiness` takes it, and may be
+left out when one import here has left saved requests. Every form has
+`--json`. `sannr import <collection>` itself still sends nothing: only this
+command sends, only what was named, once each.
+
+The word is used for one other thing in a suite. A step's `capture` field
+stores a value of a response for a later step (see
+[chained requests](#chained-requests)). `import capture` records nothing of
+a response's values.
+
+### What can be captured
+
+A candidate is a request the last import wrote as a saved request, whose
+entry in the todo file is still the one that import wrote, and that holds no
+variable nothing defines (no `{{name}}`). Every other entry of the todo file
+is listed as not capturable with its reason, and is never sent by this
+command, also when it is named:
+
+- the import did not save it: the reason is the import's own code
+  (`IMPORT_REQUEST_BODY_UNSUPPORTED` and the rest), which the manifest now
+  records under `unsaved`;
+- it holds a variable nothing defines (`IMPORT_CAPTURE_VARIABLE_UNDEFINED`,
+  with the names it needs). It stays sendable as a saved request once its
+  values file has them;
+- its todo entry was changed by hand (`IMPORT_CAPTURE_ENTRY_CHANGED`).
+
+The bare command lists both sets, each request with its method and whether
+it is a read or a write, and the observations that wait for a decision.
+
+### What is sent, and when
+
+- Only what is named: item ids, or `--reads` for every candidate whose method
+  is `GET`, `HEAD` or `OPTIONS`, in the collection's order.
+- A write (`POST`, `PUT`, `PATCH`, `DELETE`) only by its id, and alone. A
+  command that names a write together with anything else sends nothing
+  (`IMPORT_CAPTURE_WRITE_ALONE`). If any named item cannot be captured, the
+  command sends nothing at all.
+- Once each, as a suite step is sent, with nothing added: the credential
+  reference must be the environment's, a `{name}` placeholder is filled from
+  the environment's listed local variables, and a missing one refuses the
+  request before it is sent (`UNRESOLVED_PLACEHOLDER`). A refusal is
+  reported by its code.
+- To the environment `--env` names, or the stack's default. A default that
+  is marked production sends nothing unless `--env` names it
+  (`IMPORT_CAPTURE_PRODUCTION_NOT_NAMED`). A write to a production
+  environment stays refused (`PRODUCTION_WRITE_REFUSED`); this command adds
+  no way around that.
+
+### The proposal
+
+The check is derived from the response as the engine keeps it in its private
+run file, where secret-shaped strings are already replaced, and from nothing
+else. The same response gives the same proposal.
+
+- Only a 2xx response proposes anything. Any other status is reported and
+  leaves nothing to accept.
+- `{status: <observed>}` first.
+- For a JSON object, one clause per field: `{json: <path>, type: <type>}`
+  for a string, number, boolean, object or array, and `{json: <path>,
+  exists: true}` for a field that was `null`. Top-level fields come first,
+  then their children, then theirs, keys in sorted order at each level.
+  Arrays get their type and are not entered: an index is not a stable name.
+- Bounds: three levels of nesting and 25 clauses, the status included.
+- A field is left out and counted by reason, never named: its key is empty
+  or holds a dot, so no path reaches it; the values-free shape dropped it (a
+  blank, overlong or secret-looking key, or more than 50 keys in one
+  object); it is not a plain name (letters, digits, `_` and `-`, starting
+  with a letter or `_`, at most 64); it lies below the third level; the 25
+  are full; or its clause does not pass the suite's own validation and
+  secret scan.
+- A body that is a JSON array, number or boolean gets one clause on the
+  whole body (its type). A body that is not JSON, or no body, proposes the
+  status alone.
+
+No value of the response and no header check is ever in a clause.
+
+### Nothing is committed before accept
+
+Observing writes two private files: the engine's run file, and one pending
+record at `.sannr/stacks/<stack>/local/captures/<observation>.json` (mode
+`0600`, under the same ignore rule as the environments' private files, and
+only where Git says the path is not tracked and is ignored). The record
+holds the observation's id, the import and item, the digest of the todo
+entry as sent, the environment, the method and path as the todo file writes
+them, the status, the proposed clauses, what was left out, the run id, the
+time and whether the engine recorded shared context. No response value is in
+it. The output shows the same, and the exact commands to accept or discard.
+
+### Accept and discard
+
+`--accept <observation>` sends nothing. It refuses, changing nothing, when
+the pending record is missing (`IMPORT_CAPTURE_NOT_FOUND`) or is not one
+this command wrote (`IMPORT_CAPTURE_UNREADABLE`), when the todo entry no
+longer has the digest that was sent (`IMPORT_CAPTURE_ENTRY_CHANGED`), or
+when the item is already a step (`IMPORT_CAPTURE_ALREADY_STEP`). Otherwise:
+
+- the request becomes a suite step at its place in the collection's order,
+  with the proposed clauses as `expect` and `assertion_provenance`
+  `observed` for each, through the same validation and secret scan as
+  `suite save`. When the import had no check at all, this creates the suite
+  file, and `suite list` then lists it;
+- its entry leaves the todo file;
+- the provenance manifest records, under `observed`, the environment, the
+  day, the run and the status for that item;
+- the pending record is removed.
+
+`--discard <observation>` removes a pending record and nothing else.
+
+### The label
+
+`assertion_provenance` has three values. `translated`: the check is a test
+the collection's authors wrote. `inferred`: it was read from a saved example.
+`observed`: capture saw the API answer this way on one day, and a person
+accepted it. An observed check says the API still answers as it did then. It
+never becomes an imported test claim and is never delivered to an agent as
+`known.from_tests`. The import report and `import readiness` count observed
+checks apart from translated ones (`counts.assertions_observed`,
+`observed`).
+
+### Importing again
+
+An import rewrites the suite from the source, so it carries an accepted step
+over by itself:
+
+- while the source request is what it was when observed (the same todo
+  entry, by digest), the step is kept with its observed check;
+- if the source request changed, the entry goes back to the todo file
+  without the check, and the report names the item and says the check was
+  observed for an earlier form;
+- if the collection now has a test for the request, that test is the check
+  and the report says the observed one was replaced.
+
+In each case the request's saved request stays as it is, and is not reported
+as no longer planned. `report.observed` lists `kept`, `stale`, `replaced`
+and `gone`, ids only.
+
+When an import ends with no checked request at all and a suite file exists
+from an earlier import or from an accepted capture, that file is removed and
+the report says so: a suite cannot be empty, and one that still ran the old
+steps would say the opposite of the report.
+
+### Export and the way back
+
+Export writes an observed clause as a test whose name begins `Observed by
+Sannr: `, counts no loss of provenance for it, and says in its report
+(`observed_checks`) that the day and the run it was observed on are not
+carried. The importer reads a test whose name begins with that marker back
+as `observed`: the request is a step, and no imported test claim is made of
+it. Tests without the marker, and inferred assertions, behave as before.
+
+### API context
+
+When the stack has a bound contract and the request matches one of its
+routes, the engine records the observation for that operation as it does for
+any run, when the request is sent. Capture says so and records nothing a
+second time. When the stack has no contract, nothing is written to the
+shared knowledge file (`CONTRACT_NOT_BOUND`, the engine's own rule: a raw
+path can hold private identifiers); the observation is in the private run
+file and in the manifest record.
+
 ## Converting what an import left
 
 An import leaves every script it could not state exactly in quarantine. One

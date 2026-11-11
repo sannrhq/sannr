@@ -97,6 +97,17 @@ see [SUPPORT.md](../SUPPORT.md).
   A value that would have to be encoded to stand in a path is not guessed at:
   the request stays in the todo file. No request is sent with `:orderId` in
   its path. Export writes the value or the variable, never the `:name` form.
+- `import capture` sends one imported request on the operator's word and
+  proposes a check from the response. The check says only the status and
+  which fields were present and of what type, to three levels and 25
+  clauses; it holds no value, no header and nothing about array items. It is
+  labelled `observed`: it says the API still answers as it did on the day it
+  was looked at, not that the answer is right. Only a 2xx response proposes
+  anything. A request that holds a variable nothing defines, one the import
+  did not save and one whose todo entry was changed by hand are never sent
+  by it. On a stack with no contract the observation is not written to the
+  shared knowledge file. Export keeps the label and drops the day and the
+  run. See [capture](imports.md#capture-a-check-from-what-the-api-answered).
 - A saved request names one environment, so an imported one is bound to the
   one the import chose. An environment holds one credential reference: a
   request with another reference, or marked "No Auth" beside one, is not
