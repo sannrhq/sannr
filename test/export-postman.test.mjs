@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { LAYOUT } from '../lib/layout.mjs';
+import { secretIn } from '../lib/verdicts.mjs';
 
 const CLI = resolve('bin/cli.mjs');
 const SCHEMA = 'https://schema.getpostman.com/json/collection/v2.1.0/collection.json';
@@ -25,9 +26,10 @@ function project(t) {
   mkdirSync(root);
   return { parent, root };
 }
-function run(root, ...args) {
+function run(root, ...args) { return runWith({}, root, ...args); }
+function runWith(extra, root, ...args) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('API_')));
-  return spawnSync(process.execPath, [CLI, ...args], { cwd: root, encoding: 'utf8', env: { ...env, NO_COLOR: '1' } });
+  return spawnSync(process.execPath, [CLI, ...args], { cwd: root, encoding: 'utf8', env: { ...env, NO_COLOR: '1', ...extra } });
 }
 function saveSuite(root, name, requests) {
   const file = join(root, `${name}.suite-input.json`);
@@ -201,6 +203,71 @@ test('MIG-3-02: an imported collection, exported and imported again, gives an eq
   const { counts } = JSON.parse(exported.stdout).report;
   assert.deepEqual({ written: counts.written, left_out: counts.left_out, assertions_left_out: counts.assertions_left_out }, { written: 4, left_out: 0, assertions_left_out: 0 });
   assert.equal(counts.assertions_written, before.reduce((sum, step) => sum + step.expect.length, 0));
+});
+
+test('MIG-3-03: a configured credential, environment values, recorded evidence and hand-edited literals never reach the exported file', t => {
+  const { root } = project(t);
+  // Every private value is distinctive, so finding any of them anywhere in the
+  // output is unambiguous. None is a real credential or a vendor key format.
+  const secret = {
+    token: 'credential-value-b81e44c2f09a', host: 'private-host-7f3a.example.test', tenant: 'tenant-value-41c7',
+    orderId: 'order-value-93b1', region: 'region-value-5d2e', evidence: 'evidence-response-6aa0',
+    header: 'header-literal-0c9d77aa41', query: 'query-literal-55e1b2', password: 'body-literal-e4417', shaped: 'inline-literal-77c3d1',
+  };
+  const stackFolder = join(root, LAYOUT.collection, 'orders');
+  mkdirSync(stackFolder, { recursive: true });
+  writeFileSync(join(stackFolder, 'stack.json'), JSON.stringify({ v: 1, name: 'orders', title: 'Orders API', default_environment: 'local',
+    environments: { local: { baseUrl: `https://${secret.host}/v1`, auth: 'bearer:ORDERS_EXPORT_TOKEN', envFile: 'orders.env',
+      headers: { 'X-Tenant': secret.tenant }, variables: { orderId: secret.orderId, region: secret.region } } } }));
+  writeFileSync(join(stackFolder, 'orders.env'), `ORDERS_EXPORT_TOKEN=${secret.token}\n`);
+  mkdirSync(join(root, LAYOUT.evidence, 'orders'), { recursive: true });
+  writeFileSync(join(root, LAYOUT.evidence, 'orders', 'run-00000000-0000-4000-8000-000000000000.json'), JSON.stringify({
+    request: { url: `https://${secret.host}/v1/orders/${secret.orderId}`, headers: { authorization: `Bearer ${secret.token}` } },
+    response: { status: 200, body: { id: secret.orderId, note: secret.evidence } } }));
+
+  const file = join(root, 'configured.suite-input.json');
+  writeFileSync(file, JSON.stringify({ v: 2, stack: 'orders', requests: [
+    { id: 'orders/get-order', method: 'GET', path: '/orders/{orderId}', params: { region: '{region}' }, expect: [{ status: 200 }, { json: 'id', exists: true }] }] }));
+  assert.equal(run(root, 'suite', 'save', 'configured', file).status, 0);
+  rmSync(file);
+  // A suite file is hand-editable, so the guard `suite save` applies cannot be
+  // assumed. This one is written straight to disk with literals in it.
+  writeFileSync(join(root, LAYOUT.suites, 'hand-edited.json'), JSON.stringify({ v: 2, name: 'hand-edited', stack: 'orders', on_failure: 'continue', requests: [
+    { id: 'session/open', method: 'POST', path: '/sessions', params: { api_key: secret.query, page: 1 }, headers: { Authorization: `Bearer ${secret.header}`, Accept: 'application/json' },
+      body: { user: 'reader', password: secret.password }, expect: [{ status: 201 }] },
+    { id: 'session/annotate', method: 'POST', path: '/notes', body: { note: `token=${secret.shaped}` }, expect: [{ status: 200 }] }] }));
+
+  const leaked = text => Object.entries(secret).filter(([, value]) => text.includes(value)).map(([name]) => name);
+  const strings = value => typeof value === 'string' ? [value] : value && typeof value === 'object' ? Object.entries(value).flatMap(([key, child]) => [key, ...strings(child)]) : [];
+  const exportSuite = name => {
+    const result = runWith({ ORDERS_EXPORT_TOKEN: secret.token }, root, 'export', 'postman', '--suite', name, '--out', `${name}.json`, '--json');
+    assert.equal(result.status, 0, result.stderr);
+    const text = readFileSync(join(root, `${name}.json`), 'utf8');
+    assert.deepEqual(leaked(text), [], 'the exported file');
+    assert.deepEqual(leaked(result.stdout + result.stderr), [], 'the printed report');
+    assert.deepEqual(strings(JSON.parse(text)).filter(value => secretIn(value)), [], 'no credential-shaped string');
+    return { collection: JSON.parse(text), report: JSON.parse(result.stdout).report };
+  };
+
+  // The credential is exported as the NAME of its variable, from the committed
+  // stack file; the base URL and the environment's variables are variables.
+  const configured = exportSuite('configured');
+  assert.deepEqual(configured.collection.auth, { type: 'bearer', bearer: [{ key: 'token', value: '{{ORDERS_EXPORT_TOKEN}}', type: 'string' }] });
+  assert.equal(requestsIn(configured.collection.item)[0].request.url.raw, '{{baseUrl}}/orders/{{orderId}}?region={{region}}');
+  assert.deepEqual(configured.report.credential_variables, ['ORDERS_EXPORT_TOKEN']);
+  assert.ok(configured.collection.variable.every(variable => variable.value === ''));
+
+  // Hand-edited literals: credential-named fields are dropped or replaced by
+  // name, and a step with a credential-shaped value is left out whole.
+  const handEdited = exportSuite('hand-edited');
+  const [open] = requestsIn(handEdited.collection.item);
+  assert.deepEqual(requestsIn(handEdited.collection.item).map(item => item.name), ['open']);
+  assert.deepEqual(open.request.header, [{ key: 'Accept', value: 'application/json' }]);
+  assert.deepEqual(open.request.url.query, [{ key: 'page', value: '1' }]);
+  assert.deepEqual(JSON.parse(open.request.body.raw), { user: 'reader', password: '{{password}}' });
+  assert.deepEqual(handEdited.report.items.map(item => [item.id, item.status, item.losses.map(loss => loss.what)]), [
+    ['session/open', 'partial', ["header 'Authorization'", "query parameter 'api_key'", "body field 'password'"]],
+    ['session/annotate', 'left-out', ['request']]]);
 });
 
 test('MIG-3-04: a non-HTTP step and an assertion the importer cannot read back are reported with reasons, and the rest is written', t => {

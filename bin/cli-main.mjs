@@ -4657,9 +4657,12 @@ async function cmdExport(argv) {
       ? (error.available.length ? `Saved suites: ${error.available.join(", ")}.` : "No suites saved yet.")
       : /^SUITE_NAME_/.test(error.code ?? "") ? "Use the name shown by suite list." : "Fix or re-save the file.");
   }
-  const { exportSuiteToPostman, serializePostmanCollection, renderPostmanExportReport } = await import("../lib/export-postman.mjs");
+  const { exportSuiteToPostman, stackAuthResolver, serializePostmanCollection, renderPostmanExportReport } = await import("../lib/export-postman.mjs");
   let out;
-  try { out = exportSuiteToPostman({ ...suite, name: values["--suite"] }); }
+  // stackCatalog reads committed stack.json documents and nothing else: the
+  // credential REFERENCE comes from there, never a value, an environment file
+  // or a process variable.
+  try { out = exportSuiteToPostman({ ...suite, name: values["--suite"] }, { authFor: stackAuthResolver(stackCatalog(root)) }); }
   catch (error) {
     if (error.code !== "EXPORT_SECRET_REFUSED") throw error;
     console.error(JSON.stringify({ refused: error.code, reason: error.message, next: "Remove the credential from the suite and reference it by environment variable name." }, null, 1));
@@ -6046,7 +6049,7 @@ function printCommandHelp(name) {
     : name === "learn"
       ? "\n\nOutput details:\n  --limit=N             cap safe reads (equals form only)\n  withheld_fields counts fields whose observed values were withheld at the promotion boundary; field names and cardinality remain available."
       : name === "export"
-        ? `\n\nUsage:\n  ${EXPORT_USAGE}\n\nOptions:\n  --suite <name>           the saved suite to export\n  --out <file>             the one file to write; its directory must exist\n  --overwrite              replace an existing file (refused without it)\n  --allow-outside-project  allow a destination outside the project\n  --dry-run                build and report, write nothing\n  --json                   print the report as JSON\n\nNo requests are sent and no credential, environment value or evidence is read. Base URLs and placeholders become collection variables with no value; a credential reference becomes a variable name inside an auth block. Assertions are written only in forms the importer reads back; everything else is named in the report with a reason. A destination inside ${LAYOUT.directory}/, through a symbolic link or outside the project is refused by name.\nDocs: docs/imports.md`
+        ? `\n\nUsage:\n  ${EXPORT_USAGE}\n\nOptions:\n  --suite <name>           the saved suite to export\n  --out <file>             the one file to write; its directory must exist\n  --overwrite              replace an existing file (refused without it)\n  --allow-outside-project  allow a destination outside the project\n  --dry-run                build and report, write nothing\n  --json                   print the report as JSON\n\nNo requests are sent and no credential value, environment value or evidence is read. Base URLs and placeholders become collection variables with no value; a credential reference (the step's own, else its stack environment's from committed stack.json) becomes a variable name inside an auth block. Assertions are written only in forms the importer reads back; everything else is named in the report with a reason. A destination inside ${LAYOUT.directory}/, through a symbolic link or outside the project is refused by name.\nDocs: docs/imports.md`
       : name === "postman"
         ? `\n\nCapture: ${CLI_NAME} postman capture [--out ../postman-corpus] [--budget N] — requires POSTMAN_API_KEY from .env; only GET calls are emitted.`
       : "";

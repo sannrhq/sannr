@@ -12,7 +12,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
 
 - `export postman --suite <name> --out <file>` writes a saved suite as a
   Postman Collection v2.1 file: requests on a `{{baseUrl}}` variable,
-  placeholders as collection variables with no value, credential references as
+  placeholders as collection variables with no value, credential references
+  (a step's own, else its stack environment's from committed `stack.json`) as
   variable names inside an auth block, and assertions as `pm.test` scripts in
   the forms the importer reads back. Its report names every step left out or
   written with a loss, with the reason. It sends nothing, reads no evidence or

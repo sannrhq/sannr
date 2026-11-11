@@ -193,9 +193,11 @@ reports what the format could not carry:
 ```
 
 The first command prints the report and writes nothing. The second writes the
-one file. Export sends no request and reads only the suite file: no evidence,
-no environment file, no process variable and no configured base URL. The same
-suite produces the same bytes; the file carries no generated id or timestamp.
+one file. Export sends no request. It reads the suite file and, for a
+credential reference only, the committed `stack.json` files: no evidence, no
+environment file, no process variable, and no base URL, static header or
+variable value of an environment. The same input produces the same bytes; the
+file carries no generated id or timestamp.
 
 | Flag | Meaning |
 |---|---|
@@ -226,7 +228,7 @@ no file and exits 1 with `EXPORT_EMPTY`.
 | `params`, `headers` | `url.query` and `header` entries |
 | JSON `body` | a raw body with the JSON language option; no `Content-Type` header is added |
 | `body_type: "form"` | urlencoded pairs |
-| step `auth` reference | an auth block that names a variable (below) |
+| step `auth` reference, or the stack environment's | an auth block that names a variable (below) |
 | `expect` clauses the importer reads back | one `pm.test` per clause (below) |
 | `capture` | `pm.collectionVariables.set("name", pm.response.json().path);` after the tests, when the name is an identifier and the path is plain field names |
 
@@ -237,8 +239,17 @@ and `{{PASS_VAR}}`; `none` becomes no-auth. When every written request carries
 the same reference the collection gets one auth block; otherwise each request
 carries its own. Credential variables are deliberately not declared in the
 collection: the report lists them under `credential_variables`, to be set in a
-Postman environment or vault. A suite step without an `auth` reference exports
-without an auth block.
+Postman environment or vault.
+
+A step's own `auth` reference is used when it has one. Otherwise export uses
+the reference of the stack environment the step would run against, as the
+committed `stack.json` states it: the step's or suite's `stack` and
+`environment`, else the default stack (or the only one) and its
+`default_environment`. `--env` and `API_ENV` are not consulted. A step with an
+absolute URL and no named stack gets no reference, because matching it to a
+stack needs base URLs. A named stack that is not configured is reported as a
+loss on the step. Projects on the older single-store layout export only a
+step's own reference.
 
 **Assertions are written only in forms the importer reads back.** Each
 generated script is read by the importer's own translator before it is written;
