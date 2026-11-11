@@ -396,7 +396,9 @@ test("MIG-5-00: a Postman path variable is sent as its value, as the variable it
     pathVariable("No value", "{{baseUrl}}/orders/:orderId/notes"),
     pathVariable("Odd value", "{{baseUrl}}/orders/:orderId/audit", "a b"),
   ] });
-  const environmentFile = write(folder, "dev.postman_environment.json", environment("Dev", [variable("baseUrl", server.origin), variable("orderRef", "")]));
+  // The environment happens to define a variable called orderId. A path
+  // variable of that name with no value of its own is not that variable.
+  const environmentFile = write(folder, "dev.postman_environment.json", environment("Dev", [variable("baseUrl", server.origin), variable("orderRef", ""), variable("orderId", "from-the-environment")]));
   const flags = ["import", source, "--environment-file", environmentFile];
   const imported = cli(root, flags);
   assert.equal(imported.status, 0, imported.stderr);
