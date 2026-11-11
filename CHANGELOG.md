@@ -27,9 +27,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
   as a test whose name begins `Observed by Sannr: `, and is read back as
   observed. The import report and `import readiness` count observed checks
   apart, and say how many requests can be captured.
-- An import that ends with no checked request removes a suite file left by
-  an earlier import or an accepted capture, and says so, instead of leaving
-  a suite that still runs the old steps.
+- An import that ends with no checked request removes a suite file of its
+  name only when an import or an accepted capture wrote exactly that file,
+  by the digest each now records in the manifest (`suite_sha256`), and says
+  so. A suite file a person saved or changed is left byte for byte, and the
+  report says it is there and which requests back in the todo file are
+  still steps in it.
 - The import report names each request that the collection gives no
   credential at all and that will be sent with the environment's credential,
   as a saved request or as a suite step, where Postman sends it with none

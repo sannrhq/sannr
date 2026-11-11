@@ -337,7 +337,7 @@ test("MIG-5-10: an accepted step survives an import of the unchanged collection;
   assert.equal(json(root, `${TODO}/catalog.provenance.json`).observed, undefined);
   // It was the suite's only step, so the suite file goes with it: a suite that still ran the old check would contradict the report.
   assert.ok(!existsSync(join(root, `${TODO}/catalog.json`)));
-  assert.match(stale.stdout, /The suite file an earlier import or capture left is removed/);
+  assert.match(stale.stdout, /The suite file the last import or an accepted capture wrote is removed/);
 
   // Observed and accepted again; then the collection gains a test of its own for it.
   const again = (await capture(root, ["get-order"])).report.sent[0];
@@ -348,6 +348,57 @@ test("MIG-5-10: an accepted step survives an import of the unchanged collection;
   assert.match(replaced.stdout, /get-order: the collection now has a test for it; that test is its check, and the observed one was replaced/);
   const now = json(root, `${TODO}/catalog.json`).requests.find((entry) => entry.id === "get-order");
   assert.deepEqual([now.expect, now.assertion_provenance], [[{ status: 200 }], ["translated"]]);
+});
+
+test("MIG-Q45: an import removes a suite file only when an import or an accepted capture wrote exactly that file; a file a person wrote or changed is left byte for byte, and the report says so", async (t) => {
+  const server = await api(t, { "/v1/orders/7": { body: order() } });
+  const folder = downloads(t);
+  const untested = (name) => write(folder, `${name}.postman_collection.json`, { info: { name, schema: SCHEMA }, item: [item("Get order", "GET", `${server.origin}/v1/orders/7`)] });
+  const mine = write(folder, "mine.json", { v: 2, requests: [{ id: "mine", method: "GET", path: "/health", expect: [{ status: 200 }] }] });
+  const flags = (source, name) => ["import", source, "--suite", name, "--environment-name", "dev"];
+  const kept = (result) => {
+    assert.equal(result.status, 0, result.stderr + result.stdout);
+    assert.ok(!/The suite file (?:an earlier import or capture left|the last import or an accepted capture wrote)/.test(result.stdout), "it does not say an import or a capture left the file");
+    assert.ok(!result.stdout.includes("removed"), "nothing is said to be removed");
+  };
+
+  // A person saved a suite called shop. No import has run here. An import of that name with no check must not touch it.
+  const hand = project(t), shop = `${TODO}/shop.json`;
+  assert.equal((await cli(hand, ["suite", "save", "shop", mine])).status, 0);
+  const written = text(hand, shop);
+  for (const extra of [["--dry-run"], []]) {
+    const result = await cli(hand, [...flags(untested("Shop"), "shop"), ...extra]);
+    kept(result);
+    assert.match(result.stdout, /A suite file named shop\.json is there\. No import or accepted capture is on record as having written it, so it is left as it is\./);
+    assert.equal(text(hand, shop), written, "the file is byte for byte what the person saved");
+  }
+  assert.deepEqual(JSON.parse((await cli(hand, [...flags(untested("Shop"), "shop"), "--json"])).stdout).report.suite_file, { action: "keep", reason: "not-written-by-an-import" });
+
+  // An import with no check ran first; then a person saves a suite under that name; the next import leaves it.
+  const later = project(t);
+  assert.equal((await cli(later, flags(untested("Shop"), "shop"))).status, 0);
+  assert.equal((await cli(later, ["suite", "save", "shop", mine])).status, 0);
+  const saved = text(later, shop);
+  kept(await cli(later, flags(untested("Shop"), "shop")));
+  assert.equal(text(later, shop), saved);
+
+  // An accepted capture wrote the suite file, and a person then changed it. When the request's
+  // check goes stale the file stays, and the report says the request is still a step in it.
+  const edited = project(t), source = untested("Catalog"), catalog = `${TODO}/catalog.json`;
+  assert.equal((await cli(edited, flags(source, "catalog"))).status, 0);
+  const sent = (await capture(edited, ["--suite", "catalog", "get-order"])).report.sent[0];
+  assert.equal((await cli(edited, ["import", "capture", "--suite", "catalog", "--accept", sent.observation])).status, 0);
+  const changed = json(edited, catalog);
+  changed.requests[0].expect.push({ json: "id", equals: "ord-1" });
+  changed.requests[0].assertion_provenance.push("translated");
+  write(edited, catalog, `${JSON.stringify(changed, null, 2)}\n`);
+  const byHand = text(edited, catalog);
+  write(folder, "Catalog.postman_collection.json", { info: { name: "Catalog", schema: SCHEMA }, item: [item("Get order", "GET", `${server.origin}/v1/orders/7?expand=items`)] });
+  const stale = await cli(edited, flags(source, "catalog"));
+  kept(stale);
+  assert.match(stale.stdout, /It was changed since an import or an accepted capture wrote it, so it is left as it is\. 1 request\(s\) now in the todo file is still a step in that file: get-order\./);
+  assert.equal(text(edited, catalog), byHand);
+  // The same request, with the file as the accept wrote it, is the case the import does remove (MIG-5-10).
 });
 
 test("MIG-5-11: export writes an observed check as a marked test, and an import of that file into a fresh project reads it back as observed and makes no test claim of it", async (t) => {

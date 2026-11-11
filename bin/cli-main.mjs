@@ -4359,6 +4359,39 @@ function previousSavedRequests(provPath) {
     return Object.fromEntries(Object.entries(recorded).filter(([, entry]) => entry && typeof entry.reference === "string" && typeof entry.id === "string" && typeof entry.sha256 === "string"));
   } catch { return {}; }
 }
+/** The digest the last import or accepted capture recorded for the suite file it wrote, or null. */
+function recordedSuiteDigest(provPath) {
+  try { const digest = JSON.parse(readFileSync(provPath, "utf8"))?.suite_sha256; return typeof digest === "string" && /^[a-f0-9]{64}$/.test(digest) ? digest : null; }
+  catch { return null; }
+}
+const SUITE_FILE_BYTES = 16 * 1024 * 1024;
+/**
+ * What an import that ends with no checked request does about a suite file of
+ * its name. A suite cannot be empty, so there is nothing to write. The file is
+ * removed only when an import or an accepted capture wrote exactly those
+ * bytes, which the manifest's `suite_sha256` shows. Any other file is
+ * somebody's: one a person wrote, one from before the digest was recorded, or
+ * one changed since. It is left byte for byte, and the report says so.
+ */
+function suiteFilePlan(root, name, provPath, todo) {
+  const found = fileDigest(join(root, SUITE_DIR, `${name}.json`), SUITE_FILE_BYTES);
+  if (!found) return null;
+  const recorded = recordedSuiteDigest(provPath);
+  if (found.sha256 !== null && recorded === found.sha256) return { action: "remove" };
+  // A request this import puts back in the todo file may still be a step there.
+  let still = [];
+  try {
+    const steps = JSON.parse(found.bytes.toString("utf8"))?.requests, back = new Set(todo.map((entry) => entry.id));
+    still = (Array.isArray(steps) ? steps : []).map((step) => step?.id).filter((id) => typeof id === "string" && back.has(id));
+  } catch { still = []; }
+  return { action: "keep", reason: recorded ? "changed-since-written" : "not-written-by-an-import", ...(recorded ? { recorded } : {}), ...(still.length ? { still_steps: still } : {}) };
+}
+function renderSuiteFilePlan(plan, name, dryRun) {
+  if (plan.action === "remove") return ` The suite file the last import or an accepted capture wrote ${dryRun ? "would be" : "is"} removed: none of its steps has a check now.`;
+  const why = plan.reason === "changed-since-written" ? "It was changed since an import or an accepted capture wrote it" : "No import or accepted capture is on record as having written it";
+  const count = plan.still_steps?.length ?? 0;
+  return ` A suite file named ${name}.json is there. ${why}, so it is left as it is.${count ? ` ${count} request(s) now in the todo file ${count === 1 ? "is still a step" : "are still steps"} in that file: ${plan.still_steps.join(", ")}.` : ""}`;
+}
 async function planSavedRequestImport(root, out, environmentPlan, environmentInput, previous) {
   // Only a Postman source says which of its requests are complete.
   if (!out.requests) return null;
@@ -4683,13 +4716,15 @@ async function cmdImportCapture(argv) {
     if (norm.problems?.length || secret.length) refuse(norm.problems?.[0]?.code ?? "IMPORT_CAPTURE_STEP_REFUSED", `The suite's own checks refused the step; nothing was changed: ${(norm.problems?.[0] ?? secret[0]).message}`, `Drop the observation: ${CLI_NAME} import capture --suite ${name} --discard ${observation}`);
     for (const path of [manifestPath, todoPath]) safeOutputPath(path);
     // The suite first: if it cannot be written, nothing else has changed.
-    saveSuite(root, norm.suite);
+    const suiteDigest = createHash("sha256").update(readFileSync(saveSuite(root, norm.suite))).digest("hex");
     writeOutputFile(todoPath, stableStringify(todo.filter((candidate) => candidate?.id !== record.item)) + "\n");
     const date = record.observed_at.slice(0, 10);
     writeOutputFile(manifestPath, stableStringify({ ...manifest,
       items: { ...(manifest.items ?? {}), [record.item]: createHash("sha256").update(stableStringify(step)).digest("hex") },
       ...(Array.isArray(manifest.complete) ? { complete: manifest.complete.filter((id) => id !== record.item) } : {}),
-      observed: { ...(manifest.observed ?? {}), [record.item]: { environment: record.environment, date, run: record.run, status: record.status, entry_sha256: record.entry_sha256 } } }) + "\n");
+      observed: { ...(manifest.observed ?? {}), [record.item]: { environment: record.environment, date, run: record.run, status: record.status, entry_sha256: record.entry_sha256 } },
+      // So that a later import can tell this file is one an accept wrote.
+      suite_sha256: suiteDigest }) + "\n");
     const pendingFile = join(root, capture.pendingPath(stack, observation));
     safeOutputPath(pendingFile); unlinkSync(pendingFile);
     report.environment = record.environment;
@@ -4975,6 +5010,9 @@ async function cmdImportInput(argv) {
     if (environmentPlan.usable) out.suite.stack = environmentPlan.stack;
   }
   if (savedPlan) out.report.saved_requests = savedPlan.report;
+  // Decided here, before anything is printed or written, like the rest of the plan.
+  const suiteFile = suiteless ? suiteFilePlan(root, out.name, provPath, out.todo) : null;
+  if (suiteFile) { const { recorded: _digest, ...shown } = suiteFile; out.report.suite_file = shown; }
   if (existsSync(provPath)) {
     const prev = previousProvenance = JSON.parse(readFileSync(provPath, "utf8"));
     const drift = sourceDrift(prev, out.provenance);
@@ -5000,12 +5038,7 @@ async function cmdImportInput(argv) {
   if (savedText) console.log(savedText);
   const observedText = out.report.observed ? (await import("../lib/import-capture.mjs")).renderObserved(out.report.observed, { cli: CLI_NAME, suite: out.name }) : "";
   if (observedText) console.log(observedText);
-  // A suite file from an earlier import, or from an accepted capture, holds
-  // steps none of which this import still produces. A suite cannot be empty,
-  // and one that still ran those steps would say the opposite of this
-  // report, so the file goes, and the report says so.
-  const staleSuite = suiteless && existsSync(suitePath(root, out.name));
-  if (suiteless) console.log(`\nNo request of this collection has a check, so no suite file ${argv.includes("--dry-run") ? "would be" : "is"} written; its requests are sent as saved requests.${staleSuite ? ` The suite file an earlier import or capture left ${argv.includes("--dry-run") ? "would be" : "is"} removed: none of its steps has a check now.` : ""}`);
+  if (suiteless) console.log(`\nNo request of this collection has a check, so no suite file ${argv.includes("--dry-run") ? "would be" : "is"} written; its requests are sent as saved requests.${suiteFile ? renderSuiteFilePlan(suiteFile, out.name, argv.includes("--dry-run")) : ""}`);
   const reportFlag = flagValue(argv, "--report");
   if (reportFlag) writeOutputFile(resolveUserOutputPath(repoRoot(), reportFlag, { allowOutside: argv.includes("--allow-outside-project") }), report + (environmentText ? `\n${environmentText}` : "") + (savedText ? `\n${savedText}` : "") + "\n");
   if (argv.includes("--dry-run")) { console.log("\n(dry run: nothing written)"); return; }
@@ -5028,8 +5061,12 @@ async function cmdImportInput(argv) {
   if (environmentPlan) { await prepareEnvironmentWrites(root, environmentPlan, valuesFiles); writeEnvironmentFiles(root, environmentPlan); }
   // A collection with no check leaves no suite and no test knowledge.
   const preparedClaims = suiteless ? null : prepareImportedTestClaims(out, { bindings: importedClaimBindings(resolveConfig(root)) });
-  if (!suiteless) saveSuite(root, norm.suite);            // creates SUITE_DIR; todo/prov follow it
-  else if (staleSuite) { const { unlinkSync } = await import("node:fs"); safeOutputPath(suitePath(root, out.name)); unlinkSync(suitePath(root, out.name)); }
+  // The digest of the suite file as written goes into the manifest: it is how
+  // a later import knows the file is its own before it ever removes it.
+  let suiteDigest = null;
+  if (!suiteless) { const written = saveSuite(root, norm.suite); if (out.requests) suiteDigest = createHash("sha256").update(readFileSync(written)).digest("hex"); }   // creates SUITE_DIR; todo/prov follow it
+  else if (suiteFile?.action === "remove") { const { unlinkSync } = await import("node:fs"); safeOutputPath(suitePath(root, out.name)); unlinkSync(suitePath(root, out.name)); }
+  else if (suiteFile?.recorded) suiteDigest = suiteFile.recorded;
   if (environmentPlan) await writeEnvironmentFacts(environmentPlan);
   if (out.todo.length)
     writeOutputFile(join(root, SUITE_DIR, `${out.name}.todo.json`), stableStringify(out.todo) + "\n", { mkdir: true });
@@ -5039,6 +5076,7 @@ async function cmdImportInput(argv) {
     ...(savedPlan && Object.keys(savedPlan.manifest).length ? { saved_requests: savedPlan.manifest } : {}),
     ...(savedPlan?.unsaved ? { unsaved: savedPlan.unsaved } : {}),
     ...(Object.keys(observedRecords).length ? { observed: observedRecords } : {}),
+    ...(suiteDigest ? { suite_sha256: suiteDigest } : {}),
     // The stack this import's environments went to, for a collection that
     // leaves no suite file to say it.
     ...(out.requests && environmentPlan?.usable ? { stack: environmentPlan.stack } : {}),

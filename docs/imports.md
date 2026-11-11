@@ -1317,10 +1317,24 @@ In each case the request's saved request stays as it is, and is not reported
 as no longer planned. `report.observed` lists `kept`, `stale`, `replaced`
 and `gone`, ids only.
 
-When an import ends with no checked request at all and a suite file exists
-from an earlier import or from an accepted capture, that file is removed and
-the report says so: a suite cannot be empty, and one that still ran the old
-steps would say the opposite of the report.
+When an import ends with no checked request at all, there is no suite to
+write, because a suite cannot be empty. If a suite file of that name exists,
+the import removes it only when it can show that an import or an accepted
+capture wrote exactly that file: each of them records the SHA-256 of the
+suite file it writes in the manifest (`suite_sha256`), and the file is
+removed only while it still has that digest. A suite that still ran the old
+steps would say the opposite of the report. Any other file is left byte for
+byte: one a person saved, one from before the digest was recorded, or one
+changed since it was written. The report then says that a suite file of
+that name is there, that no import or accepted capture is on record as
+having written it or that it was changed since, that it is left as it is,
+and which requests now back in the todo file are still steps in it
+(`report.suite_file`: `action` `remove` or `keep`, `reason`,
+`still_steps`). The dry run says the same.
+
+An import that does produce a checked request writes the suite file from
+the source, as it always has, and so replaces a suite of the same name
+whoever wrote it.
 
 ### Export and the way back
 
