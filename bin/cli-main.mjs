@@ -28,7 +28,7 @@ import { reviewError, validateReviewActor } from '../lib/note-reviews.mjs';
 import { readAccountFacts, writeAccountFact } from "../lib/account-facts.mjs";
 import { contextFileFor, currentStackScope, withStackScope } from "../lib/stack-scope.mjs";
 import { projectPathProblem as setupPathProblem } from "../lib/connect.mjs";
-import { stackCatalog, resolveStack, stackScope, createStack, planStack, stackNameFromTitle, isBuiltinStack, isBuiltinFeedbackTarget, assertWritableStack } from "../lib/stacks.mjs";
+import { stackCatalog, resolveStack, stackScope, createStack, planStack, planStackDocument, writeStackDocument, stackNameFromTitle, isBuiltinStack, isBuiltinFeedbackTarget, assertWritableStack } from "../lib/stacks.mjs";
 import { detectFirstStack, stackNameFromHost } from "../lib/first-stack.mjs";
 import { resolveConfig, authReadiness, credentialEnvironment, FALLBACK_BASE_URL, BUILTIN_DEFAULTS } from "../lib/config.mjs";
 import { parseAuthReference } from "../lib/auth-reference.mjs";
@@ -67,7 +67,7 @@ import { renderMcpReport } from "../lib/mcp-report.mjs";
 import { inspectedToolFor, renderInlineMcp } from "../lib/mcp-delivery.mjs";
 import { blockText, blockCode, hasCommentMarkup, assertManagedBody, BLOCK_TEXT_MAX } from "../lib/block-text.mjs";
 import { registeredContextTools, renderInheritedLessons, renderStackContext } from "../lib/pointer-context.mjs";
-import { safeOutputPath as inspectOutputPath, writeOutputFile } from '../lib/output-path.mjs';
+import { safeOutputPath as inspectOutputPath, writeOutputFile, writeOutputFileAtomic } from '../lib/output-path.mjs';
 import { auditMcpDeclarations } from "../lib/mcp-audit.mjs";
 import { resolveOutputPath } from "../lib/output-path.mjs";
 import { evidenceDirectory, retainViewModel, writeViewFile, secretOnPage } from "../lib/view-records.mjs";
@@ -4196,8 +4196,199 @@ async function cmdImportConversions(argv) {
   console.log(argv.includes("--json") ? stableStringify(packet) : renderConversionPacket(packet, { cli: CLI_NAME }));
 }
 
+// --- import: Postman environment files -------------------------------------
+//
+// `--environment-file` turns a team's Postman environment exports into the
+// stack's environments. lib/import-environments.mjs decides everything and
+// prints no value; this part reads the files, asks Git whether the private
+// file would really be private, and writes in an order that leaves nothing
+// half-described: the ignore rule first, then stack.json, then the private
+// files, then the suite and, last, the names-only record.
+const ENVIRONMENT_VALUE_FLAGS = ["--environment-file", "--stack", "--production", "--not-production", "--replace-edited"];
+const flagValues = (argv, name) => argv.flatMap((value, index) => {
+  if (value !== name) return [];
+  const next = argv[index + 1];
+  if (next === undefined || next.startsWith("--")) die("IMPORT_FLAG_VALUE_REQUIRED", `${name} needs a value after it.`, `Give one value after each ${name}.`);
+  return [next];
+});
+
+async function environmentImportInput(argv) {
+  const paths = flagValues(argv, "--environment-file");
+  if (!paths.length) {
+    const stray = [...ENVIRONMENT_VALUE_FLAGS.slice(2), "--copy-plain-values"].filter((flag) => argv.includes(flag));
+    if (stray.length) die("IMPORT_ENVIRONMENT_FILE_REQUIRED", `${stray.join(", ")} applies to Postman environment files, and none was given.`,
+      "Add --environment-file <postman-environment.json> once for each environment export.");
+    return null;
+  }
+  const { readPostmanEnvironment, ENVIRONMENT_FILE_BYTES } = await import("../lib/import-environments.mjs");
+  const files = paths.map((path) => {
+    let stat;
+    try { stat = statSync(path); } catch { die("IMPORT_ENVIRONMENT_FILE_NOT_FOUND", `No environment file at ${path}.`, "Export the environment from Postman and pass its path after --environment-file."); }
+    if (!stat.isFile() || stat.size > ENVIRONMENT_FILE_BYTES) die("IMPORT_ENVIRONMENT_FILE_INVALID", `${basename(path)} is not a readable environment export.`, "Pass a Postman environment or globals export, as Postman writes it.");
+    try { return readPostmanEnvironment(readFileSync(path, "utf8"), { file: basename(path) }); }
+    catch (error) { die(error.code ?? "IMPORT_ENVIRONMENT_FILE_INVALID", error.message, error.next ?? "Export the environment from Postman again."); }
+  });
+  return { files, stack: flagValues(argv, "--stack")[0] ?? null, copyPlainValues: argv.includes("--copy-plain-values"),
+    stated: { production: new Set(flagValues(argv, "--production")), notProduction: new Set(flagValues(argv, "--not-production")) },
+    replaceEdited: new Set(flagValues(argv, "--replace-edited")) };
+}
+
+async function planEnvironmentImport(root, out, input) {
+  const { planEnvironments, referenceVariables, stackEnvironmentName, localFilePath, ENVIRONMENT_FACTS_SUFFIX } = await import("../lib/import-environments.mjs");
+  const { LOCAL_FILE_BYTES } = await import("../lib/local-variables.mjs");
+  const { SUITE_DIR } = await import("../lib/suites.mjs");
+  const catalog = stackCatalog(root);
+  // A stack whose configuration cannot be read safely is never written to.
+  if (catalog.problems.length) die(catalog.problems[0].code, catalog.problems[0].message, catalog.problems[0].next ?? "Repair the stack configuration, then import the environments again.");
+  let stack = input.stack ?? catalog.defaults.default_stack ?? (catalog.stacks.length === 1 ? catalog.stacks[0].name : null);
+  if (!stack && catalog.stacks.length) die("STACK_REQUIRED", `This repository has several stacks (${catalog.stacks.map((row) => row.name).join(", ")}); say which one receives these environments.`, "Add --stack <name>.");
+  if (!stack) stack = stackNameFromTitle(input.collection?.info?.name ?? out.name);
+  const row = catalog.stacks.find((candidate) => candidate.name === stack) ?? null;
+  const factsPath = join(root, SUITE_DIR, `${out.name}${ENVIRONMENT_FACTS_SUFFIX}`);
+  safeOutputPath(factsPath);
+  let previous = null;
+  if (existsSync(factsPath)) {
+    try { const parsed = JSON.parse(readFileSync(factsPath, "utf8")); if (parsed?.v === 1 && parsed.source_kind === "postman-environment") previous = parsed; }
+    catch { previous = null; }
+  }
+  const localFiles = new Map();
+  for (const file of input.files) {
+    const name = file.scope === "globals" ? null : stackEnvironmentName(file.name);
+    if (!name || localFiles.has(name)) continue;
+    const path = join(root, LAYOUT.collection, stack, localFilePath(name));
+    safeOutputPath(path);
+    let text = null;
+    if (existsSync(path)) {
+      if (statSync(path).size > LOCAL_FILE_BYTES) die("IMPORT_LOCAL_FILE_LIMIT", `The private file for environment '${name}' is larger than this command reads.`, "Shorten the file, then import again.");
+      text = readFileSync(path, "utf8");
+    }
+    localFiles.set(name, text);
+  }
+  const references = [...new Set([...out.suite.requests, ...out.todo].map((step) => step.auth).filter((auth) => typeof auth === "string" && auth !== "none"))];
+  const title = typeof input.collection?.info?.name === "string" && input.collection.info.name.trim() && !secretIn(input.collection.info.name)
+    ? input.collection.info.name.trim().slice(0, 200) : null;
+  let plan;
+  try {
+    plan = planEnvironments({ stack, suite: out.name, title, existing: row?.document ?? null, previous, files: input.files, collection: input.collection,
+      auth: out.report.environment?.auth ?? (references.length === 1 ? references[0] : null),
+      literalBase: !out.report.environment?.base_url_variable && out.report.required_origins?.length === 1 ? out.report.environment.baseUrl : null,
+      credentials: [...new Set(references.flatMap(referenceVariables))],
+      credentialSources: new Map((out.report.credential_references ?? []).filter((entry) => entry.env).map((entry) => [entry.variable, entry.env])),
+      stated: input.stated, replaceEdited: input.replaceEdited, copyPlainValues: input.copyPlainValues, localFiles });
+  } catch (error) { die(error.code ?? "IMPORT_ENVIRONMENT_PLAN_FAILED", error.message, error.next ?? "Correct the environment files or flags, then import again."); }
+  // A new stack with no environment that could be created is not written.
+  plan.usable = Object.keys(plan.document.environments).length > 0;
+  plan.stackPlan = null;
+  if (plan.changed && plan.usable) {
+    try { plan.stackPlan = planStackDocument(root, stack, plan.document, { retry: "the import" }); }
+    catch (error) { die(error.code ?? "STACK_INVALID", error.message, error.next ?? "Repair the stack configuration, then import the environments again."); }
+  }
+  plan.factsPath = factsPath;
+  return plan;
+}
+
+// The private files must be ignored before one is written. Git is asked, not
+// trusted to follow the rule: the same two checks saved-request input files
+// pass. Outside a Git work tree there is nothing to leak into.
+async function prepareEnvironmentWrites(root, plan) {
+  const { LOCAL_IGNORE_RULE } = await import("../lib/import-environments.mjs");
+  if (!plan.templates.length) return;
+  const ignoreFile = join(root, LAYOUT.gitignore);
+  safeOutputPath(ignoreFile);
+  const current = existsSync(ignoreFile) ? readFileSync(ignoreFile, "utf8") : "";
+  if (!current.replaceAll("\r\n", "\n").split("\n").includes(LOCAL_IGNORE_RULE))
+    writeOutputFile(ignoreFile, `${LOCAL_IGNORE_RULE}\n${current}`, { mkdir: true });
+  let inside = false;
+  try { inside = execFileSync("git", ["rev-parse", "--is-inside-work-tree"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() === "true"; }
+  catch { inside = false; }
+  if (!inside) return;
+  for (const template of plan.templates) {
+    const path = [LAYOUT.collection, plan.stack, template.path].join("/");
+    let tracked = "unknown", ignored = false;
+    try { tracked = execFileSync("git", ["ls-files", "--", path], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }); } catch { tracked = "unknown"; }
+    try { execFileSync("git", ["check-ignore", "--quiet", "--", path], { cwd: root, stdio: "ignore" }); ignored = true; } catch { ignored = false; }
+    if (tracked.trim() || !ignored)
+      die("IMPORT_LOCAL_FILE_NOT_PRIVATE", `${path} is tracked by Git or is not ignored, so no private file was written.`,
+        `Keep the rule ${LOCAL_IGNORE_RULE} in ${LAYOUT.gitignore} and remove that path from the index, then import again.`);
+  }
+}
+function writeEnvironmentFiles(root, plan) {
+  if (plan.stackPlan) { writeStackDocument(plan.stackPlan); console.log(`wrote ${plan.stackPlan.stackFile}`); }
+  for (const template of plan.templates) {
+    const path = join(root, LAYOUT.collection, plan.stack, template.path);
+    safeOutputPath(dirname(path), { directory: true });
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    writeOutputFileAtomic(path, template.text, { mode: 0o600 });
+  }
+  if (plan.templates.length) console.log(`wrote ${plan.templates.length} private file(s) under ${[LAYOUT.collection, plan.stack, "local"].join("/")}/ (ignored by Git)`);
+}
+async function writeEnvironmentFacts(plan) {
+  const { stableStringify } = await import("../lib/import.mjs");
+  const { scanMetadataSecrets } = await import("../lib/verdicts.mjs");
+  scanMetadataSecrets(plan.facts);
+  writeOutputFile(plan.factsPath, stableStringify(plan.facts) + "\n", { mkdir: true });
+}
+
+// Per environment: which names are set on this machine, which are missing, and
+// which requests a missing one blocks. A read of files already on disk: no
+// source file is needed, nothing is sent or written, and no value is printed.
+async function cmdImportReadiness(argv) {
+  const { readinessReport, renderReadiness, referenceVariables, ENVIRONMENT_FACTS_SUFFIX } = await import("../lib/import-environments.mjs");
+  const { readLocalFile, localVariables } = await import("../lib/local-variables.mjs");
+  const { loadSuite, listSuites, SUITE_DIR } = await import("../lib/suites.mjs");
+  const { stableStringify } = await import("../lib/import.mjs");
+  const { homedir } = await import("node:os");
+  const usage = `${CLI_NAME} import readiness [--suite <name>] [--stack <name>] [--env <name>] [--json]`;
+  const root = repoRoot();
+  const factsFor = (name) => {
+    const path = join(root, SUITE_DIR, `${name}${ENVIRONMENT_FACTS_SUFFIX}`);
+    try { const parsed = JSON.parse(readFileSync(path, "utf8")); return parsed?.v === 1 && parsed.source_kind === "postman-environment" ? parsed : null; }
+    catch { return null; }
+  };
+  let name = flagValues(argv, "--suite")[0] ?? null;
+  if (!name) {
+    const suites = listSuites(root), withFacts = suites.filter((suite) => factsFor(suite));
+    name = withFacts.length === 1 ? withFacts[0] : suites.length === 1 ? suites[0] : null;
+    if (!name) die("IMPORT_READINESS_SUITE_REQUIRED", suites.length ? `Several suites are saved (${suites.join(", ")}); say which one.` : "No suite is saved in this repository yet.", usage);
+  }
+  let loaded;
+  try { loaded = loadSuite(root, name); }
+  catch (error) { die(error.code ?? "SUITE_NOT_FOUND", error.message, usage); }
+  const facts = factsFor(name), catalog = stackCatalog(root);
+  if (catalog.problems.length) die(catalog.problems[0].code, catalog.problems[0].message, catalog.problems[0].next ?? "Repair the stack configuration first.");
+  const stack = flagValues(argv, "--stack")[0] ?? loaded.suite.stack ?? facts?.stack ?? catalog.defaults.default_stack ?? (catalog.stacks.length === 1 ? catalog.stacks[0].name : null);
+  const row = catalog.stacks.find((candidate) => candidate.name === stack);
+  if (!row) die(stack ? "STACK_NOT_FOUND" : "STACK_REQUIRED", stack ? `No stack named '${stack}' is configured.` : "Say which stack this suite runs against.",
+    catalog.stacks.length ? `Stacks here: ${catalog.stacks.map((candidate) => candidate.name).join(", ")}. ${usage}` : `Import the environments first: ${CLI_NAME} import <collection.json> --environment-file <postman-environment.json>`);
+  const only = flagValues(argv, "--env")[0] ?? null;
+  if (only && !Object.hasOwn(row.document.environments, only))
+    die("ENVIRONMENT_NOT_FOUND", `Stack '${row.name}' has no environment '${only}'.`, `Use one of: ${row.environmentNames.join(", ") || "(none)"}.`);
+  const reserved = new Set(Object.values(row.document.environments).flatMap((environment) => referenceVariables(environment.auth)));
+  for (const step of loaded.suite.requests) for (const variable of referenceVariables(step.auth)) reserved.add(variable);
+  const state = new Map();
+  for (const [environment, config] of Object.entries(row.document.environments)) {
+    const path = typeof config.envFile === "string" && config.envFile
+      ? resolve(row.folder, config.envFile.startsWith("~/") ? join(homedir(), config.envFile.slice(2)) : config.envFile) : null;
+    const file = path ? readLocalFile(path) : { state: "none", entries: new Map() };
+    const credentials = new Map();
+    for (const variable of reserved) {
+      if (file.entries.get(variable)) credentials.set(variable, "local-file");
+      else if (process.env[variable]) credentials.set(variable, "process-environment");
+    }
+    const { usable, withheld } = localVariables(path ? [path] : [], { reserved });
+    const inside = path && !relative(root, path).startsWith("..") && !isAbsolute(relative(root, path));
+    state.set(environment, { file: { path: path ? (inside ? relative(root, path).split(sep).join("/") : config.envFile) : null, state: file.state },
+      credentials, usable: new Set(Object.keys(usable)), withheld, committed: new Set(Object.keys(config.variables ?? {})) });
+  }
+  let todo = 0;
+  try { todo = JSON.parse(readFileSync(join(root, SUITE_DIR, `${name}.todo.json`), "utf8")).length ?? 0; } catch { todo = 0; }
+  const report = readinessReport({ suite: loaded.suite, stack: row.name, document: row.document, facts, state, todo, only });
+  console.log(argv.includes("--json") ? stableStringify(report) : renderReadiness(report, { cli: CLI_NAME }));
+}
+
 async function cmdImportInput(argv) {
   if (argv[1] === "conversions") return cmdImportConversions(argv);
+  if (argv[1] === "readiness") return cmdImportReadiness(argv);
   if (argv[1] === "workspace") {
     const { flattenPostmanCaptureDir, writeFlattenedWorkspace } = await import("../lib/postman-workspace.mjs");
     const { stableStringify } = await import("../lib/import.mjs");
@@ -4234,16 +4425,28 @@ async function cmdImportInput(argv) {
   const { normalizeSuite, serializeSuite, saveSuite, suitePath, suiteNameProblem, SUITE_DIR } =
     await import("../lib/suites.mjs");
 
-  const positional = argv.slice(1).filter((a, i, arr) => !a.startsWith("-") && arr[i - 1] !== "--suite" && arr[i - 1] !== "--values" && arr[i - 1] !== "--report");
+  const positional = argv.slice(1).filter((a, i, arr) => !a.startsWith("-") && arr[i - 1] !== "--suite" && arr[i - 1] !== "--values" && arr[i - 1] !== "--report"
+    && !ENVIRONMENT_VALUE_FLAGS.includes(arr[i - 1]));
   const source = argv[1] === "kong" ? argv[2] : positional[0];
   if (!source || !existsSync(source))
     die("IMPORT_SOURCE_NOT_FOUND", `No collection file at ${source ?? "(none given)"}.`,
-      `${CLI_NAME} import <collection.json|collection.yaml|request.bru> [--suite <name>] [--values <postman-env.json>] [--dry-run]`);
+      `${CLI_NAME} import <collection.json|collection.yaml|request.bru> [--suite <name>] [--values <postman-env.json>] [--environment-file <postman-environment.json>]... [--dry-run]`);
 
   let sourceText;
   let collection;
   const suiteFlag = flagValue(argv, "--suite");
   let out;
+  // Names only. A supplied environment makes its variables runtime names; no
+  // value from it is handed to the importer.
+  const environmentInput = await environmentImportInput(argv);
+  const environmentOptions = async (document, values) => {
+    if (!environmentInput) return { values };
+    const { baseUrlVariable } = await import("../lib/import-environments.mjs");
+    for (const file of environmentInput.files) for (const variable of file.variables) if (variable.enabled && !Object.hasOwn(values, variable.key)) values[variable.key] = "";
+    environmentInput.collection = document;
+    const base = baseUrlVariable(document, environmentInput.files).variable;
+    return { values, ...(base ? { baseUrlVariable: base } : {}) };
+  };
   try {
     const sourceIsDirectory = statSync(source).isDirectory();
     if (!sourceIsDirectory) sourceText = readFileSync(source, "utf8");
@@ -4261,15 +4464,19 @@ async function cmdImportInput(argv) {
       } else if (/collection\/v2/i.test(collection?.info?.schema ?? "")) {
         const valuesFlag = flagValue(argv, "--values");
         const values = valuesFlag ? envValues(JSON.parse(readFileSync(valuesFlag, "utf8"))) : {};
-        out = importPostman(collection, { values, suiteName: suiteFlag ?? undefined, sourceText });
+        out = importPostman(collection, { ...(await environmentOptions(collection, values)), suiteName: suiteFlag ?? undefined, sourceText });
       } else {
-        out = importPostmanV3(sourceText, { suiteName: suiteFlag ?? undefined, sourceText });
+        const options = environmentInput ? await environmentOptions((await import("../lib/import.mjs")).postmanV3Collection(sourceText), {}) : {};
+        out = importPostmanV3(sourceText, { ...options, suiteName: suiteFlag ?? undefined, sourceText });
       }
     }
   } catch (e) {
     die(e.code ?? "IMPORT_SOURCE_UNPARSEABLE", "Import source at $: document must satisfy the selected format and field rules",
       "Supported formats: Postman v2.1 JSON, Postman v3 YAML, Insomnia v4/v5 JSON or YAML, and Bruno .bru.");
   }
+  if (environmentInput && !environmentInput.collection)
+    die("IMPORT_ENVIRONMENT_FILE_UNSUPPORTED_SOURCE", "--environment-file reads Postman environment exports and applies to a Postman collection.",
+      "Import this source without --environment-file; its report names the variables it uses.");
 
   // Re-import: an existing provenance manifest means we can name source drift
   // BEFORE overwriting anything.
@@ -4310,10 +4517,13 @@ async function cmdImportInput(argv) {
   if (intakeCheck.problems?.[0]?.code === 'SUITE_EMPTY') {
     // Parsing an export is not a runnable test suite. Keep its named losses
     // inspectable without writing or retracting operation knowledge.
+    // Environments are written with a suite, never beside a failed import, so
+    // "context unchanged" stays true. Say so, or the files look ignored.
     if (argv.includes('--json')) console.log(stableStringify({ state: 'needs-work', code: 'SUITE_EMPTY', context_unchanged: true,
-      report: out.report, suite: out.suite, todo: out.todo }));
+      ...(environmentInput ? { environment_files_applied: false } : {}), report: out.report, suite: out.suite, todo: out.todo }));
     else {
       console.log(renderImportReport(out.report, { cli: CLI_NAME }));
+      if (environmentInput) console.log('\nThe environment files were not applied: no request is runnable yet, so no stack environment or private file was written.');
       if (!argv.includes('--dry-run')) {
         const lossPath = join(repoRoot(), SUITE_DIR, `${out.name}.import-losses.json`);
         writeOutputFile(lossPath, stableStringify({ state: 'needs-work', code: 'SUITE_EMPTY', context_unchanged: true,
@@ -4331,6 +4541,13 @@ async function cmdImportInput(argv) {
   const provPath = join(root, SUITE_DIR, `${out.name}.provenance.json`);
   let previousProvenance = null;
   for (const suffix of ['.json', '.todo.json', '.provenance.json']) safeOutputPath(join(root, SUITE_DIR, `${out.name}${suffix}`));
+  // Everything an import with environment files would change is decided here,
+  // before the first write, and shown with the report.
+  const environmentPlan = environmentInput ? await planEnvironmentImport(root, out, environmentInput) : null;
+  if (environmentPlan) {
+    out.report.environments = environmentPlan.entries;
+    if (environmentPlan.usable) out.suite.stack = environmentPlan.stack;
+  }
   if (existsSync(provPath)) {
     const prev = previousProvenance = JSON.parse(readFileSync(provPath, "utf8"));
     const drift = sourceDrift(prev, out.provenance);
@@ -4350,8 +4567,10 @@ async function cmdImportInput(argv) {
   const report = renderImportReport(out.report, { cli: CLI_NAME });
   if (argv.includes("--json")) { console.log(stableStringify({ report: out.report, suite: out.suite, todo: out.todo })); return; }
   console.log(report);
+  const environmentText = environmentPlan ? (await import("../lib/import-environments.mjs")).renderEnvironmentPlan(environmentPlan, { cli: CLI_NAME, dryRun: argv.includes("--dry-run") }) : "";
+  if (environmentText) console.log(environmentText);
   const reportFlag = flagValue(argv, "--report");
-  if (reportFlag) writeOutputFile(resolveUserOutputPath(repoRoot(), reportFlag, { allowOutside: argv.includes("--allow-outside-project") }), report + "\n");
+  if (reportFlag) writeOutputFile(resolveUserOutputPath(repoRoot(), reportFlag, { allowOutside: argv.includes("--allow-outside-project") }), report + (environmentText ? `\n${environmentText}` : "") + "\n");
   if (argv.includes("--dry-run")) { console.log("\n(dry run: nothing written)"); return; }
 
   // Writes: the suite (through the same validator/guards as `suite save`, so
@@ -4364,8 +4583,10 @@ async function cmdImportInput(argv) {
     die("IMPORT_PRODUCED_INVALID_SUITE",
       `Converted suite failed validation: ${(norm.problems?.[0] ?? secretHits[0]).message}`,
       "This is an importer bug — please report it with the collection (secrets are omitted before this point).");
+  if (environmentPlan) { await prepareEnvironmentWrites(root, environmentPlan); writeEnvironmentFiles(root, environmentPlan); }
   const preparedClaims = prepareImportedTestClaims(out, { bindings: importedClaimBindings(resolveConfig(root)) });
   saveSuite(root, norm.suite);            // creates SUITE_DIR; todo/prov follow it
+  if (environmentPlan) await writeEnvironmentFacts(environmentPlan);
   if (out.todo.length)
     writeOutputFile(join(root, SUITE_DIR, `${out.name}.todo.json`), stableStringify(out.todo) + "\n");
   const unchangedSource = previousProvenance && sourceDrift(previousProvenance, out.provenance)?.same_source;
@@ -5754,6 +5975,7 @@ function printCommandHelp(name) {
   if (name === 'note') detail += `\n\nBasis on new provenance:\n  --basis KIND [--source REF]\nKinds: ${NOTE_BASIS_KINDS.join(', ')}. Source is a run ID, repository-relative contract/source file and optional digest, or documentation URL without query values. Sources are data and are never fetched. Existing provenance is immutable; duplicate retries report the original basis. Legacy opening-word inference appears only on reads, explicitly marked inferred. --actor imported attributes import/summary tools separately from people and agents.\n` ;
   if (name === 'note') detail += `\n\nRetirement:\n  ${CLI_NAME} note "METHOD /path" "REASON TEXT" --retires sha256:<full-note-digest> --reason false|removed|replaced-by-version|no-longer-applies|other [--actor person|agent] [--by NAME] [--evidence run-ID] [--stack NAME] --json\nAppends a retirement note naming the original identity and a replacement link with a separate reason-class record. Original text and provenance remain in history. Trusted guidance requires an attached run, including ordinary supersession. Actor defaults to agent; by uses the local note author marker. Both are attribution, not authentication. Operation notes also accept --by and --actor when first authored. Never select notes by array position. Docs: docs/note-history.md.`;
   if (name === "import") detail += `\n\nAfter an import:\n  ${CLI_NAME} import conversions <collection.json|collection.yaml> [--suite <name>] [--values <postman-env.json>] [--json]\nLists every script the import quarantined, with its request, its reason and a pointer into the source file.\nReads only: nothing is written, no request is sent and no script text is printed. Postman collections only.`;
+  if (name === "import") detail += `\n\nPostman environments:\n  --environment-file <postman-environment.json>  one per environment or globals export (repeat the flag); each becomes a stack environment\n  --stack <name>                 the stack that receives them (default: the default or only stack, or a new one named from the collection)\n  --production <environment>     confirm an environment is production; --not-production <environment> says it is not\n  --replace-edited <environment> let the import overwrite an environment changed by hand\n  --copy-plain-values            copy values Postman types default, that neither read nor look like a credential, into the private file\nThe base URL and the credential reference go to stack.json. Every other variable goes by name into ${LAYOUT.collection}/<stack>/local/<environment>.env, which Git ignores.\nThe plan is printed before anything is written; --dry-run and --json write nothing.\n\n  ${CLI_NAME} import readiness [--suite <name>] [--stack <name>] [--env <name>] [--json]\nPer environment: which names are set on this machine, which are missing, and which requests a missing one blocks. Reads only; prints no value.`;
   if (name === "context") detail += `\n\nA query JSON may contain search (case-insensitive text) and operation to filter selected stack facts. Retrieval stays local and returns an omission count plus show command.`;
   if (name === "stack") detail += `\n\nRe-file an operation without deleting its note history:\n  ${CLI_NAME} stack move --to <stack> "<METHOD /path>" [--from <stack>] [--json]`;
   if (name === 'feedback') detail += `\n\nOptional send:\n  --send                  prepare a scanned, anonymized payload and private receipt, then apply feedback.send\n  --confirm-send          attest the human said yes to this report in the current session\n  --agent-note <text>      optional plain-text feedback, at most 4,000 characters\n  --answers <json-file>    cry_wolf, new_to_you and first_ten_minutes answers\n  --score <1-10>          optional integer score\n  --host-agent <name>      claude-code, codex or other\n  --json                  return the safe client result for a send, or the local report without --send\n\nAsk is the default; explicit allow discloses before sending. The never setting refuses every send. Repository API environment selection applies to collection only, never the feedback destination. See docs/feedback.md.`;

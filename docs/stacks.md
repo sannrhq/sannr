@@ -39,6 +39,7 @@ only while the repository has no stack.
 | --- | --- |
 | `.sannr/stacks/<name>/stack.json` | API configuration, environments and credential references. |
 | `.sannr/stacks/<name>/sannr.json` | Committed knowledge for this API only. |
+| `.sannr/stacks/<name>/local/<environment>.env` | Private values for one environment, written by `import --environment-file`; ignored by Git. |
 | `.sannr/evidence/<name>/` | Private request evidence for this stack. |
 | `.sannr/defaults.json` | Optional project defaults, including `default_stack`. |
 
@@ -102,6 +103,12 @@ Such a step is refused the same way. A value a placeholder does take is an
 ordinary request input from then on: it appears in the request, in private
 evidence and in the result, as a committed variable's value does. Keep
 credentials in references.
+
+`sannr import <collection> --environment-file <postman-environment.json>`
+creates environments, their local files and the ignore rule from a team's
+Postman environment exports, and `sannr import readiness` reports which names
+are still missing per environment. See
+[Postman environments](imports.md#postman-environments).
 
 Explicit `--stack`, a tool's `stack`, or a suite step's `stack` wins selection.
 `upstream` is a compatibility alias for one release, named in the response.

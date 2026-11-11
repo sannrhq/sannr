@@ -10,6 +10,22 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
 
 ## [Unreleased]
 
+- `import --environment-file <postman-environment.json>` (repeatable) turns a
+  team's Postman environment exports into the stack's environments. The base
+  URL and the credential reference go to `stack.json`; every other variable
+  goes by name into a private file, `.sannr/stacks/<stack>/local/<environment>.env`,
+  which the environment's `envFile` points at and Git ignores. The plan is
+  printed before anything is written. An environment with no non-production
+  sign in its host is written as production and reported for confirmation
+  (`--production`, `--not-production`); an environment changed by hand is left
+  alone unless `--replace-edited` names it; a filled-in line of the private
+  file is never rewritten. `--copy-plain-values` copies values Postman types
+  `default`, that neither read nor look like a credential, into the private
+  file only. New read command `import readiness [--suite <name>] [--json]`
+  says per environment which names are set, which are missing and which
+  requests a missing one blocks, without the source files. The report gains
+  `environments` and `environment.base_url_variable`. See "Postman
+  environments" in `docs/imports.md`.
 - A `{name}` placeholder in a stack request may now take its value from the
   environment's local `envFile`, after captures and the committed `variables`.
   A line is not offered when a credential reference of the stack uses its

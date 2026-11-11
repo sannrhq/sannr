@@ -19,7 +19,9 @@ does not execute the imported API requests. `--json` returns a preview even
 without `--dry-run`; omit it when saving a suite. Substitute the real export path;
 `--values ./environment.json` supplies variable names for the loss report; its
 values are never substituted into saved requests or knowledge. Configure runtime
-variables and credentials separately before executing a reviewed suite.
+variables and credentials separately before executing a reviewed suite, or pass
+each Postman environment export with `--environment-file` and let the import
+create the stack's environments; see [Postman environments](#postman-environments).
 
 Import sidecars (`.todo.json`, `.provenance.json`, `.environment-facts.json` and
 `.import-losses.json`) are metadata. `suite list`, `suite run` and `verify`
@@ -50,6 +52,10 @@ for the assertion rules imported suites run under.
 - **A provenance manifest** (`<name>.provenance.json`): the source digest and
   per-item digests. Re-importing a changed source prints added, removed and
   changed items before writing; `verify` reports behavior drift separately.
+- **With `--environment-file` only**: the stack's environments in `stack.json`,
+  one private file per environment, and a names-only record
+  (`<name>.environment-facts.json`). See
+  [Postman environments](#postman-environments).
 
 The importer never modifies the source file, and the same source with the same
 flags produces byte-identical output. Values matching credential shapes are
@@ -76,7 +82,7 @@ manual work, never approximated.
 | other test and prerequest scripts | counted, listed by name and reason | quarantined |
 | saved example responses | `{status: N}` when no test translated; inferred from the example, not an executed result | derived |
 | collection or request `auth` | environment auth *reference*, named after the variable the auth block holds (see [credential reference names](#credential-reference-names)) | transformed |
-| supplied Postman environment values | names only, never substituted into saved output | omitted by design |
+| supplied Postman environment values | names only, never substituted into saved output; with `--environment-file` the base URL goes to `stack.json` and nothing else leaves the file | omitted by design |
 
 Postman monitors, mocks and docs are out of scope; the report names them when
 present.
@@ -310,9 +316,9 @@ Where the suite differs from Postman, it fails by name instead of sending a
 wrong request. A capture binds only from a 2xx response in which the field is
 present; otherwise each later step that needs it is refused with
 `UNRESOLVED_PLACEHOLDER` before anything is sent, unless the stack's own
-variables or the environment's local file define that name. A capture also binds when one of the storing
-step's assertions fails, where a `pm.test` function would have stopped before
-its `set`; that step is already red.
+variables or the environment's local file define that name. A capture also
+binds when one of the storing step's assertions fails, where a `pm.test`
+function would have stopped before its `set`; that step is already red.
 
 The report lists each chain under `chains` (the variable, its Postman scope,
 the storing steps with their response fields, and the steps that use it) and
@@ -344,6 +350,170 @@ name to keep. The value is omitted and the reference is
 still goes to the todo file. The report lists each named variable under
 `credential_references` (`variable`, `env`, and `renamed` or `vault` when they
 apply); the field is absent when no auth block names a variable.
+
+## Postman environments
+
+A team on Postman keeps one environment file per deployment. Pass each export
+and the import creates the stack's environments from them:
+
+```sh
+./node_modules/.bin/sannr import ./orders.postman_collection.json \
+  --environment-file ./dev.postman_environment.json \
+  --environment-file ./staging.postman_environment.json \
+  --environment-file ./production.postman_environment.json --dry-run
+```
+
+`--dry-run` and `--json` show the plan and write nothing. Without them the
+same plan is printed first and then applied. Environments are written
+together with a suite: an import that leaves no runnable request
+(`SUITE_EMPTY`) writes no environment and no private file, and says so.
+Nothing is sent to any host, and no variable's value is printed: a base URL
+is reported as set, changed or missing, and you read it in `stack.json`. The
+files are Postman environment or globals exports as Postman writes them (the
+Postman API's `{"environment": {…}}` wrapper is accepted). Insomnia and Bruno
+environments are not read by this flag.
+
+### What goes where
+
+| From the environment file | Where it goes | Committed |
+|---|---|---|
+| the environment's name | a stack environment, lower-cased with anything but letters, digits, `.` and `_` turned into `-` (`Staging EU` becomes `staging-eu`) | yes |
+| the base URL | `baseUrl` of that environment in `.sannr/stacks/<stack>/stack.json` | yes |
+| the credential the collection's auth block names | `auth`, a reference such as `bearer:ORDERS_TOKEN`; never the value | yes |
+| every other variable | one `NAME=` line in `.sannr/stacks/<stack>/local/<environment>.env`, which `envFile` points at | no |
+| what each file defined | `.sannr/stacks/suites/<suite>.environment-facts.json`: names, Postman types and enabled flags, no values | yes |
+
+The suite gains `"stack": "<stack>"`, so `sannr suite run <suite> --env
+staging` reaches the stack the environments went to. `--stack <name>` chooses
+that stack; without it the repository's default or only stack is used, or a
+new one named from the collection when there is none. A repository with
+several stacks and no default needs the flag.
+
+### The base URL
+
+The base URL variable is recognized by position, not by name: it is the
+variable that opens a request URL (`{{baseUrl}}/orders`) and that a supplied
+file defines. When several such variables open URLs, the one most requests
+use is the stack's base URL variable, and a request that takes its host from
+another one goes to the todo file with that reason, because a stack
+environment has one base URL. A request that spells out a host goes to the
+todo file too, with that host kept in its path: one step outside the stack's
+origin would make the runner refuse the whole suite with
+`ORIGIN_NOT_CONFIGURED` before sending anything.
+
+An environment supplies the base URL when it defines that variable, enabled,
+as an absolute `http` or `https` URL without user information, query or
+fragment. References to other plain variables of the same environment are
+followed, up to five deep. If the environment does not define it, the
+collection's own constant is used, then a supplied globals file. An
+environment with no usable base URL is reported and not created. A base URL
+variable typed secret, defined twice, or shaped like a credential is refused
+for that environment and never copied.
+
+### The private file
+
+`.sannr/stacks/<stack>/local/<environment>.env` lists every other variable
+the environment defines, by name, with nothing after the `=`. It is the
+environment's `envFile`, the local source the stack already reads, so filling
+it in is all a run needs:
+
+```
+# Credentials, read by the credential references in stack.json and in imported steps.
+ORDERS_TOKEN=
+
+# Variables, read by {name} placeholders in this stack's requests.
+tenantId=
+```
+
+Names that cannot be lines are listed as comments with the reason: a variable
+disabled in Postman, a name that cannot be written as `NAME=value`, and a
+name that reads like a credential (which a request cannot take as a plain
+variable; see [stacks](stacks.md#the-local-file)). Names from a globals file
+and collection variables that have no value are offered to every environment.
+
+The file is created with owner-only permissions and ignored by the rule
+`/stacks/*/local/` in `.sannr/.gitignore`, which the import adds and which is
+committed, so a teammate's clone ignores their file too. Inside a Git work
+tree the import asks Git before writing and refuses with
+`IMPORT_LOCAL_FILE_NOT_PRIVATE` if the path is tracked or not ignored. In a
+file that already exists, no line with a value is ever changed: a later
+import only appends names the file does not have, so values you filled in
+stay.
+
+`--copy-plain-values` copies values into that private file, and only there. A
+value is copied only when Postman types the variable `default` (an export
+with no type is not treated as plain), the name does not read like a
+credential, no credential reference uses it, the value has no credential
+shape, and it is one line of at most 2,048 characters with no unresolved
+`{{…}}`. In an existing file it fills a line that is still empty and leaves
+a line you filled in alone. Values typed secret are never copied anywhere.
+
+### Production
+
+A production environment refuses writes (`PRODUCTION_WRITE_REFUSED`), and the
+import never removes that protection on a guess. An environment is written as
+non-production only when its host carries a sign of it: a loopback or private
+address, a reserved test domain, or a label such as `dev`, `staging`, `test`,
+`qa`, `uat`, `sandbox` or `preview` outside the registered domain. A name
+alone is not enough when the host says nothing, because a file called Staging
+that points at the live host is the mistake to catch. Everything else is
+written with `production: true` and reported as not confirmed, with the two
+flags that settle it:
+
+```sh
+./node_modules/.bin/sannr import ./orders.postman_collection.json \
+  --environment-file ./eu.postman_environment.json --not-production eu-west
+```
+
+`--production <environment>` confirms it. `--not-production <environment>`
+is the only way an environment with no non-production sign is written as
+non-production. Both take the stack environment name or the Postman name.
+An environment already in `stack.json` keeps its marking while its host is
+unchanged.
+
+### Importing again
+
+A later import compares each environment with `stack.json`. If the import
+wrote it and its `baseUrl`, `auth`, `envFile` and `production` are unchanged
+since, the environment is updated. If you changed any of those by hand, or
+the import never wrote that environment, it is left as it is: the plan lists
+the fields the import would have changed and names
+`--replace-edited <environment>`, which takes the import's values for those
+four fields and keeps every other key. Two files in one import that would
+become the same stack environment are refused with
+`IMPORT_ENVIRONMENT_NAME_CONFLICT`. A stack whose configuration cannot be
+read is not written to.
+
+The report keeps every field and gains `environments`: one entry per file with
+`environment`, `source_name`, `action` (`create`, `update`, `unchanged`,
+`kept`, `skipped`, or `names-only` for a globals file), `changes` (field
+names), `base_url` (`variable`, `state`, `source`), `production` (`marked`,
+`reading`, `basis`, `stated`, `confirmed`) and `local_file` (`action`,
+`path`, `added`, `copied`). `environment.base_url_variable` names the
+variable. None of them carries a value.
+
+### Readiness
+
+```sh
+./node_modules/.bin/sannr import readiness --suite orders
+./node_modules/.bin/sannr import readiness --suite orders --env staging --json
+```
+
+For each environment of the stack this reads the saved suite, `stack.json`
+and the private file, and says which names are set on this machine, which are
+missing, and which requests a missing one blocks. It needs no source file,
+sends nothing, writes nothing and prints no value, so it can be read again
+after every edit of the private file. `--suite` may be omitted when one saved
+suite has an environment record.
+
+Per environment the JSON form has `variables` (each with `name`, `kind`
+`credential` or `variable`, `state` `set`, `missing` or `withheld`, `source`
+`local-file`, `process-environment` or `stack-variables`, a `reason` when
+withheld, and `blocks`, the step ids), `set`, `missing`, and `requests`
+(`total`, `ready`, `blocked` with each step's missing names). A step whose own
+credential reference differs from the environment's `auth` is listed with
+`needs_reference`. `set` means a value is present. It does not mean the API
+accepts it: nothing is sent.
 
 ## Converting what an import left
 
@@ -457,10 +627,13 @@ runtime value refuses the step before sending a request.
 
 Multiple source origins retain their own absolute request paths. The client
 requires those origins to be explicitly configured, with their own credentials,
-before execution; import does not grant access or write host configuration.
-A declared base-URL variable uses the explicitly configured default provider and
-remains an unverified prerequisite. Import does not infer its provider identity
-from an environment value.
+before execution; import does not grant access or write host configuration
+unless `--environment-file` is given. A declared base-URL variable uses the
+explicitly configured default provider and remains an unverified prerequisite.
+Without `--environment-file`, import does not infer its provider identity from
+an environment value; with it, the base URL each environment file defines is
+written to that stack environment as described under
+[Postman environments](#postman-environments).
 
 The construct ledger classifies source script units as translated,
 named-unsupported or not-applicable, including inherited events. A successful

@@ -145,3 +145,243 @@ test("a placeholder takes its value from the environment's private file, and a c
   assert.deepEqual(seen, [`/tenants/${tenant}`, "/regions/committed-region"]);
   assert.ok(!ran.stdout.includes(login) && !ran.stdout.includes(shapedValue));
 });
+
+test("MIG-2-01: three environment files become three stack environments with their base URLs, and no secret value is committed", (t) => {
+  const root = project(t), from = exportsFolder(t), source = write(from, "collection.json", ordersCollection());
+  const { values, flags } = threeEnvironments(from);
+  for (const own of Object.values(values)) assert.ok(secretIn(own.token) && !secretIn(own.phrase), "one secret-shaped value and one plain value typed secret per environment");
+  const run = cli(root, ["import", source, ...flags]);
+  assert.equal(run.status, 0, run.stderr);
+  const stack = json(root, `${STACK}/stack.json`);
+  assert.deepEqual(Object.keys(stack.environments), ["dev", "staging", "production"]);
+  for (const name of ["dev", "staging", "production"]) {
+    assert.equal(stack.environments[name].baseUrl, values[name].baseUrl);
+    assert.equal(stack.environments[name].auth, "bearer:ORDERS_TOKEN");
+  }
+  // The suite is bound to that stack and takes its host from it.
+  const suite = json(root, ".sannr/stacks/suites/orders.json");
+  assert.equal(suite.stack, "orders");
+  assert.deepEqual(suite.requests.map((step) => step.path), ["/tenants/{tenantId}/orders", "/health"]);
+  // Everything Git would add, read whole: no token, no value of a variable
+  // typed secret, and no other variable's value either.
+  const files = committable(root);
+  assert.ok(files.includes(`${STACK}/stack.json`) && files.includes(".sannr/stacks/suites/orders.environment-facts.json"));
+  for (const file of files) {
+    const body = text(root, file);
+    assert.equal(secretIn(body, { allowAuthReferences: true }), null, `${file} holds nothing secret-shaped`);
+    for (const own of Object.values(values)) for (const value of [own.token, own.phrase, own.tenant]) assert.ok(!body.includes(value), `${file} holds no variable value`);
+  }
+});
+
+test("MIG-2-02: every other variable is listed by name in a private file the stack reads and Git does not show", (t) => {
+  const root = project(t), from = exportsFolder(t), source = write(from, "collection.json", ordersCollection());
+  const { values, flags } = threeEnvironments(from);
+  const shapedPlain = shaped();
+  write(from, "dev.postman_environment.json", environment("Dev", [variable("baseUrl", values.dev.baseUrl), variable("tenantId", values.dev.tenant),
+    variable("ORDERS_TOKEN", values.dev.token, "secret"), variable("signingPhrase", values.dev.phrase, "secret"), variable("region", "eu-fixture"),
+    variable("legacyCode", shapedPlain), variable("retired", "gone", "default", false), variable("order id", "17")]));
+  assert.equal(cli(root, ["import", source, ...flags]).status, 0);
+  const stack = json(root, `${STACK}/stack.json`);
+  for (const name of ["dev", "staging", "production"]) {
+    // Where the stack's local source reads: envFile, resolved from the stack folder.
+    const path = join(STACK, stack.environments[name].envFile);
+    assert.equal(path, join(STACK, "local", `${name}.env`));
+    const lines = text(root, path).split("\n").filter((line) => line && !line.startsWith("#"));
+    assert.ok(lines.includes("ORDERS_TOKEN=") && lines.includes("tenantId=") && lines.includes("signingPhrase="), `${name} lists its variables`);
+    assert.ok(lines.every((line) => line.endsWith("=")), "names only, no value");
+    assert.ok(!lines.some((line) => line.startsWith("baseUrl=")), "the base URL lives in stack.json");
+    if (process.platform !== "win32") assert.equal(statSync(join(root, path)).mode & 0o077, 0, "readable by its owner only");
+  }
+  const dev = text(root, `${STACK}/local/dev.env`);
+  assert.match(dev, /^region=$/m);
+  // What cannot be a line is named with its reason, never dropped silently.
+  assert.match(dev, /^#\s+retired: disabled in Postman$/m);
+  assert.match(dev, /^#\s+order id: /m);
+  // Git neither shows the private files nor would add them.
+  assert.ok(!git(root, "status", "--porcelain", "--untracked-files=all").includes("/local/"));
+  git(root, "add", "-A");
+  assert.ok(!git(root, "ls-files").includes("/local/"));
+  assert.ok(git(root, "ls-files").includes(".sannr/.gitignore"), "the ignore rule itself is committed");
+  // Asked to, a later import copies a plain value into the private file: not
+  // one typed secret, not one shaped like a credential, and not into a
+  // committed file.
+  const copied = cli(root, ["import", source, ...flags, "--copy-plain-values"]);
+  assert.equal(copied.status, 0, copied.stderr);
+  const after = text(root, `${STACK}/local/dev.env`);
+  assert.match(after, new RegExp(`^tenantId=${values.dev.tenant}$`, "m"));
+  assert.match(after, /^region=eu-fixture$/m);
+  for (const empty of ["ORDERS_TOKEN", "signingPhrase", "legacyCode"]) assert.match(after, new RegExp(`^${empty}=$`, "m"), `${empty} is not copied`);
+  for (const file of committable(root)) assert.ok(!text(root, file).includes(values.dev.tenant), `${file} did not receive the copied value`);
+  assert.ok(!copied.stdout.includes(values.dev.tenant) && !copied.stderr.includes(values.dev.tenant));
+
+  // A path Git already tracks is not private, whatever the ignore rule says.
+  const tracked = project(t);
+  mkdirSync(join(tracked, STACK, "local"), { recursive: true });
+  write(tracked, `${STACK}/local/dev.env`, "# tracked by mistake\n");
+  git(tracked, "add", "-f", `${STACK}/local/dev.env`);
+  const refused = cli(tracked, ["import", source, ...flags]);
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /IMPORT_LOCAL_FILE_NOT_PRIVATE/);
+  assert.equal(text(tracked, `${STACK}/local/dev.env`), "# tracked by mistake\n");
+  assert.ok(!existsSync(join(tracked, STACK, "stack.json")), "nothing else was written");
+});
+
+test("MIG-2-03: readiness names what is missing per environment and what it blocks, and follows the private file without a new import", (t) => {
+  const root = project(t), from = exportsFolder(t), source = write(from, "collection.json", ordersCollection());
+  const { values, flags } = threeEnvironments(from);
+  assert.equal(cli(root, ["import", source, ...flags]).status, 0);
+  const read = () => { const run = cli(root, ["import", "readiness", "--json"]); assert.equal(run.status, 0, run.stderr); return Object.fromEntries(JSON.parse(run.stdout).environments.map((entry) => [entry.name, entry])); };
+  const before = read();
+  for (const name of ["dev", "staging", "production"]) {
+    assert.deepEqual(before[name].missing.filter((missing) => missing !== "signingPhrase").sort(), ["ORDERS_TOKEN", "tenantId"]);
+    assert.deepEqual(before[name].requests.blocked, [{ id: "list-orders", missing: ["ORDERS_TOKEN", "tenantId"] }, { id: "health", missing: ["ORDERS_TOKEN"] }]);
+    assert.equal(before[name].requests.ready, 0);
+  }
+  // The person fills in one environment. No import is run again.
+  fill(root, "dev", { ORDERS_TOKEN: values.dev.token });
+  const partly = read();
+  assert.deepEqual(partly.dev.requests.blocked, [{ id: "list-orders", missing: ["tenantId"] }]);
+  assert.equal(partly.dev.requests.ready, 1);
+  fill(root, "dev", { tenantId: values.dev.tenant });
+  const after = read();
+  assert.equal(after.dev.requests.ready, 2);
+  assert.deepEqual(after.dev.set.sort(), ["ORDERS_TOKEN", "tenantId"]);
+  assert.deepEqual(after.staging.requests.blocked, before.staging.requests.blocked, "another environment is untouched");
+  // The same facts for a person.
+  const human = cli(root, ["import", "readiness"]);
+  assert.match(human.stdout, /dev: 2 of 2 request\(s\) ready/);
+  assert.match(human.stdout, /staging: 0 of 2 request\(s\) ready/);
+  assert.match(human.stdout, /missing\s+tenantId \(variable\); blocks list-orders/);
+});
+
+test("MIG-2-04: a re-import shows what would change before writing, and leaves an environment the person edited as it is", (t) => {
+  const root = project(t), from = exportsFolder(t), source = write(from, "collection.json", ordersCollection());
+  const first = threeEnvironments(from);
+  assert.equal(cli(root, ["import", source, ...first.flags]).status, 0);
+  // The person points staging somewhere else by hand, and fills in a value.
+  const edited = json(root, `${STACK}/stack.json`);
+  edited.environments.staging.baseUrl = "https://staging-b.orders.example.test/v2";
+  write(root, `${STACK}/stack.json`, `${JSON.stringify(edited, null, 2)}\n`);
+  fill(root, "dev", { tenantId: first.values.dev.tenant });
+  // The team's files change: both hosts move and dev gains a variable.
+  write(from, "dev.postman_environment.json", environment("Dev", [variable("baseUrl", "http://127.0.0.1:4011"), variable("tenantId", first.values.dev.tenant),
+    variable("ORDERS_TOKEN", first.values.dev.token, "secret"), variable("signingPhrase", first.values.dev.phrase, "secret"), variable("region", "eu-fixture")]));
+  write(from, "staging.postman_environment.json", environment("Staging", [variable("baseUrl", "https://staging-c.orders.example.test/v2"),
+    variable("tenantId", first.values.staging.tenant), variable("ORDERS_TOKEN", first.values.staging.token, "secret")]));
+  const stackBefore = text(root, `${STACK}/stack.json`), localBefore = text(root, `${STACK}/local/dev.env`);
+  const preview = cli(root, ["import", source, ...first.flags, "--dry-run"]);
+  assert.equal(preview.status, 0, preview.stderr);
+  assert.match(preview.stdout, /dev \(from 'Dev'\): would be updated; changes baseUrl/);
+  assert.match(preview.stdout, /staging \(from 'Staging'\): left as it is; import would change baseUrl; changed by hand since the last import/);
+  assert.match(preview.stdout, /--replace-edited staging/);
+  assert.equal(text(root, `${STACK}/stack.json`), stackBefore, "a preview writes nothing");
+  assert.equal(text(root, `${STACK}/local/dev.env`), localBefore);
+  // The real import says the same before it writes.
+  const applied = cli(root, ["import", source, ...first.flags]);
+  assert.equal(applied.status, 0, applied.stderr);
+  assert.ok(applied.stdout.indexOf("dev (from 'Dev'): updated") < applied.stdout.indexOf(`wrote ${STACK}/stack.json`), "the plan is printed before the write");
+  const now = json(root, `${STACK}/stack.json`);
+  assert.equal(now.environments.dev.baseUrl, "http://127.0.0.1:4011");
+  assert.equal(now.environments.staging.baseUrl, "https://staging-b.orders.example.test/v2", "the hand edit survives");
+  // The private file gains the new name and keeps the line the person filled in.
+  const local = text(root, `${STACK}/local/dev.env`);
+  assert.match(local, new RegExp(`^tenantId=${first.values.dev.tenant}$`, "m"));
+  assert.match(local, /^region=$/m);
+  assert.ok(local.startsWith(localBefore), "nothing already in the file was rewritten");
+  // Only the person's word replaces their edit.
+  assert.equal(cli(root, ["import", source, ...first.flags, "--replace-edited", "staging"]).status, 0);
+  assert.equal(json(root, `${STACK}/stack.json`).environments.staging.baseUrl, "https://staging-c.orders.example.test/v2");
+});
+
+test("MIG-2-05: an environment that looks like production is reported for confirmation and never written as non-production on a guess", (t) => {
+  const root = project(t), from = exportsFolder(t), source = write(from, "collection.json", ordersCollection());
+  const files = [
+    write(from, "staging.json", environment("Staging", [variable("baseUrl", "https://staging.orders.example.test/v2"), variable("tenantId", plain("t"))])),
+    // Production by name, on a host that says nothing.
+    write(from, "production.json", environment("Production", [variable("baseUrl", "https://orders.fixture.internal/v2"), variable("tenantId", plain("t"))])),
+    // No sign either way in the name or the host.
+    write(from, "eu.json", environment("EU West", [variable("baseUrl", "https://eu.orders.fixture.internal/v2"), variable("tenantId", plain("t"))])),
+    // A file named for staging that points at a host with no such sign.
+    write(from, "mislabelled.json", environment("Staging B", [variable("baseUrl", "https://api.orders.fixture.internal/v2"), variable("tenantId", plain("t"))])),
+  ];
+  const flags = files.flatMap((file) => ["--environment-file", file]);
+  const run = cli(root, ["import", source, ...flags]);
+  assert.equal(run.status, 0, run.stderr);
+  const stack = json(root, `${STACK}/stack.json`);
+  assert.equal(stack.environments.staging.production, undefined);
+  for (const name of ["production", "eu-west", "staging-b"]) assert.equal(stack.environments[name].production, true, `${name} is protected until the person says otherwise`);
+  assert.equal(stack.default_environment, "staging", "the default is not a production environment");
+  for (const name of ["production", "eu-west", "staging-b"]) assert.match(run.stdout, new RegExp(`Confirm with --production ${name}, or say it is not with --not-production ${name}`));
+  const plan = Object.fromEntries(JSON.parse(cli(root, ["import", source, ...flags, "--json"]).stdout).report.environments.map((entry) => [entry.environment, entry.production]));
+  assert.deepEqual([plan.production.reading, plan["eu-west"].reading, plan["staging-b"].reading, plan.staging.reading], ["production", "unknown", "unknown", "non-production"]);
+  assert.deepEqual([plan.production.confirmed, plan["eu-west"].confirmed, plan.staging.confirmed], [false, false, true]);
+  // The write refusal is on: a write to a protected environment is not sent.
+  const refused = cli(root, ["request", "POST", "/orders", "--stack", "orders", "--env", "eu-west", "--body", "{}"]);
+  assert.match(refused.stdout + refused.stderr, /PRODUCTION_WRITE_REFUSED/);
+  // The person's word settles it, each way.
+  const settled = cli(root, ["import", source, ...flags, "--production", "production", "--not-production", "EU West"]);
+  assert.equal(settled.status, 0, settled.stderr);
+  const after = json(root, `${STACK}/stack.json`);
+  assert.equal(after.environments.production.production, true);
+  assert.notEqual(after.environments["eu-west"].production, true);
+  assert.equal(after.environments["staging-b"].production, true, "an environment nobody spoke for stays protected");
+  assert.doesNotMatch(settled.stdout, /--not-production production|--production eu-west/);
+});
+
+test("MIG-2-07: with the private file filled in for one environment, an imported request runs against that environment's base URL with its variable", async (t) => {
+  const root = project(t), seen = [];
+  const api = createServer((req, res) => {
+    seen.push({ url: req.url, authorization: req.headers.authorization ?? null });
+    res.setHeader("content-type", "application/json"); res.end("{}");
+  });
+  await new Promise((done) => api.listen(0, "127.0.0.1", done));
+  t.after(() => api.close());
+  const from = exportsFolder(t), source = write(from, "collection.json", ordersCollection());
+  const { values, flags } = threeEnvironments(from, { dev: `http://127.0.0.1:${api.address().port}` });
+  assert.equal(cli(root, ["import", source, ...flags]).status, 0);
+  // Before the file is filled in, the step is refused and nothing is sent.
+  const early = await cliAsync(root, ["suite", "run", "orders", "--env", "dev", "--json"]);
+  assert.equal(JSON.parse(early.stdout).ok, false);
+  assert.deepEqual(seen, []);
+  fill(root, "dev", { ORDERS_TOKEN: values.dev.token, tenantId: values.dev.tenant });
+  const ran = await cliAsync(root, ["suite", "run", "orders", "--env", "dev", "--json"]);
+  assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+  const report = JSON.parse(ran.stdout);
+  assert.equal(report.ok, true);
+  assert.deepEqual(report.suites[0].steps.map((step) => [step.id, step.ok]), [["list-orders", true], ["health", true]]);
+  assert.deepEqual(seen, [
+    { url: `/tenants/${values.dev.tenant}/orders`, authorization: `Bearer ${values.dev.token}` },
+    { url: "/health", authorization: `Bearer ${values.dev.token}` },
+  ]);
+});
+
+test("MIG-2-08: importing and reading readiness send no request and print no value", async (t) => {
+  const root = project(t);
+  let requests = 0;
+  const api = createServer((req, res) => { requests++; res.end("{}"); });
+  await new Promise((done) => api.listen(0, "127.0.0.1", done));
+  t.after(() => api.close());
+  const base = `http://127.0.0.1:${api.address().port}`;
+  const from = exportsFolder(t), source = write(from, "collection.json", ordersCollection());
+  const { values, flags } = threeEnvironments(from, { dev: base, staging: `${base}/staging`, production: `${base}/production` });
+  const outputs = [];
+  for (const args of [["import", source, ...flags, "--dry-run"], ["import", source, ...flags, "--json"], ["import", source, ...flags, "--copy-plain-values"],
+    ["import", "readiness"], ["import", "readiness", "--json"]]) {
+    const run = await cliAsync(root, args);
+    assert.equal(run.status, 0, `${args.slice(0, 2).join(" ")}: ${run.stderr}`);
+    outputs.push(run.stdout, run.stderr);
+  }
+  fill(root, "dev", { ORDERS_TOKEN: values.dev.token });
+  for (const args of [["import", "readiness"], ["import", "readiness", "--json"], ["import", source, ...flags]]) {
+    const run = await cliAsync(root, args);
+    assert.equal(run.status, 0, run.stderr);
+    outputs.push(run.stdout, run.stderr);
+  }
+  assert.equal(requests, 0, "no request reached any environment's host");
+  const printed = outputs.join("\n");
+  for (const own of Object.values(values)) for (const value of [own.token, own.phrase, own.tenant, own.baseUrl]) assert.ok(!printed.includes(value), "no variable value is printed");
+  assert.ok(!printed.includes(base));
+  // Names are what the output is made of.
+  assert.match(printed, /ORDERS_TOKEN/);
+  assert.match(printed, /tenantId/);
+});

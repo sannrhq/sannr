@@ -102,6 +102,7 @@
     "lib/import-case.mjs",
     "lib/import-conversions.mjs",
     "lib/import-directory.mjs",
+    "lib/import-environments.mjs",
     "lib/import-input.mjs",
     "lib/import-script.mjs",
     "lib/import.mjs",

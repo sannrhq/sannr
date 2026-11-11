@@ -94,10 +94,29 @@ see [SUPPORT.md](../SUPPORT.md).
 - `import conversions` lists what an import quarantined and where each script
   sits in the source; it converts nothing itself, and it reads Postman
   collections only.
+- `import --environment-file` reads Postman environment and globals exports
+  only; Insomnia and Bruno environments are not read by it. It copies one
+  value into a committed file, the base URL. Every other variable is a name
+  in a private file that a person fills in, or that `--copy-plain-values`
+  fills for values Postman types `default` and that neither read nor look
+  like a credential. Postman Vault references are named, not resolved.
+- `import --environment-file` writes environments only when the import
+  produces a runnable suite. A collection whose requests all lack a usable
+  assertion ends as `SUITE_EMPTY` and gets no environment.
+- A stack environment has one base URL. With `--environment-file`, a request
+  that takes its host from a second variable, or spells out a host, goes to
+  the todo file instead of being sent to the base URL.
+- Whether an environment is production is read from its host and name and
+  errs toward protection: an environment with no non-production sign is
+  written as production until `--not-production` says otherwise. The reading
+  is a heuristic and is not a statement about the deployment.
 - A credential reference is named after the variable an auth block holds
   only when the field is exactly that variable; the name is rewritten to an
   upper-case environment-variable name. Basic authentication and OAuth 2 auth
   blocks are not converted.
+- `import readiness` reads files on this machine. `set` means a name has a
+  value, not that the API accepts it, and it does not cover steps in the todo
+  file.
 - A `{name}` placeholder reads an environment's local file only for names
   that neither are nor read like a credential and whose value is not
   credential-shaped; see [stacks](stacks.md#the-local-file). A name with a
