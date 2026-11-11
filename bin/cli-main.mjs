@@ -4640,6 +4640,62 @@ function recordedBaseVariable(path, suiteName) {
   } catch (error) { return { state: error?.code === "ENOENT" ? "none" : "unreadable" }; }
 }
 
+// A managed file read whole, with its digest: `null` when it is not there, and
+// no bytes when it is not a regular file, is reached through a link or is
+// larger than the bound. Import and export both read what an import left
+// through this.
+const fileDigest = (path, maxBytes) => {
+  try {
+    inspectOutputPath(path);
+    const stat = lstatSync(path);
+    if (!stat.isFile() || stat.size > maxBytes) return { sha256: null, bytes: null };
+    const bytes = readFileSync(path);
+    return { sha256: createHash("sha256").update(bytes).digest("hex"), bytes };
+  } catch (error) { return error?.code === "ENOENT" ? null : { sha256: null, bytes: null }; }
+};
+
+// The requests an import left without a check, for `export postman --suite`.
+// The todo file holds each one as the collection wrote it; the manifest says
+// which are complete and in what order the collection had them. Both are
+// read like any managed file, never through a link and never past a bound.
+// An entry is written only when the manifest lists it as complete and its
+// digest is still the one the import recorded; every other entry is counted
+// and named, with the file's name, so nothing is left out without a word.
+const TODO_FILE_BYTES = 16 * 1024 * 1024, NAMED_IN_LOSS = 40;
+async function uncheckedForExport(root, suiteName, stepIds = new Set()) {
+  const { SUITE_DIR } = await import("../lib/suites.mjs");
+  const { stableStringify } = await import("../lib/import.mjs");
+  const file = `${suiteName}.todo.json`, found = fileDigest(join(root, SUITE_DIR, file), TODO_FILE_BYTES);
+  const manifestFound = fileDigest(join(root, SUITE_DIR, `${suiteName}.provenance.json`), TODO_FILE_BYTES);
+  let manifest = null;
+  try { const parsed = manifestFound?.bytes ? JSON.parse(manifestFound.bytes.toString("utf8")) : null; if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) manifest = parsed; } catch { manifest = null; }
+  const order = Array.isArray(manifest?.order) && manifest.order.every((id) => typeof id === "string") ? manifest.order : null;
+  const stack = typeof manifest?.stack === "string" && /^[a-z0-9][a-z0-9-]{0,62}$/.test(manifest.stack) ? manifest.stack : null;
+  if (!found) return { present: Boolean(manifest), entries: [], order, stack, losses: [] };
+  let todo = null;
+  try { const parsed = found.bytes ? JSON.parse(found.bytes.toString("utf8")) : null; if (Array.isArray(parsed)) todo = parsed; } catch { todo = null; }
+  if (!todo) return { present: true, entries: [], order, stack, losses: [{ what: `the requests in ${file}`, reason: "the file could not be read as the list an import writes, so none of its requests was written" }] };
+  const complete = Array.isArray(manifest?.complete) ? new Set(manifest.complete.filter((id) => typeof id === "string")) : null;
+  const digests = manifest?.items !== null && typeof manifest?.items === "object" ? manifest.items : {};
+  const entries = [], incomplete = [], changed = [];
+  for (const entry of todo) {
+    if (entry === null || typeof entry !== "object" || Array.isArray(entry) || typeof entry.id !== "string") { incomplete.push("(an entry with no id)"); continue; }
+    // Where an id is in both the suite and this file, the step is the request.
+    if (stepIds.has(entry.id)) continue;
+    if (!complete?.has(entry.id)) { incomplete.push(entry.id); continue; }
+    if (digests[entry.id] !== createHash("sha256").update(stableStringify(entry)).digest("hex")) { changed.push(entry.id); continue; }
+    const { todo: _reason, ...request } = entry;
+    entries.push(request);
+  }
+  const named = (ids) => `${ids.slice(0, NAMED_IN_LOSS).map((id) => String(id).replace(/[\x00-\x1f\x7f]/g, " ").slice(0, 120)).join(", ")}${ids.length > NAMED_IN_LOSS ? `, and ${ids.length - NAMED_IN_LOSS} more` : ""}`;
+  const losses = [];
+  if (incomplete.length) losses.push({ what: `${incomplete.length} request(s) in ${file}`, reason: complete
+    ? `the import found more wrong with them than a missing check or a variable with no value, so they are not written: ${named(incomplete)}`
+    : `the import that wrote the file recorded nothing about which of them are complete; import the collection again to export them: ${named(incomplete)}` });
+  if (changed.length) losses.push({ what: `${changed.length} request(s) in ${file}`, reason: `changed since the import that wrote them, so what it recorded about them no longer holds; they are not written: ${named(changed)}` });
+  return { present: true, entries, order, stack, losses };
+}
+
 async function cmdExport(argv) {
   if (argv[1] !== "postman")
     die("EXPORT_FORMAT_UNSUPPORTED", "Name the export format; postman (Collection v2.1) is the one supported.", EXPORT_USAGE);
@@ -4675,7 +4731,7 @@ async function cmdExport(argv) {
   }
 
   const { exportSuiteToPostman, exportSavedRequestsToPostman, stackAuthResolver, serializePostmanCollection, renderPostmanExportReport } = await import("../lib/export-postman.mjs");
-  let suite, saved;
+  let suite, saved, unchecked = null;
   if (values["--saved"] !== null) {
     // Listing and reading validate each document and send nothing. A file
     // that cannot be read as a saved request is counted, never guessed at.
@@ -4688,9 +4744,13 @@ async function cmdExport(argv) {
     }
   } else try { suite = loadSuite(root, values["--suite"]).suite; }
   catch (error) {
-    die(error.code ?? "SUITE_CORRUPT", error.message, error.code === "SUITE_NOT_FOUND"
+    // An import of a collection with no check leaves no suite file; its
+    // manifest and todo file are then the whole of it.
+    unchecked = error.code === "SUITE_NOT_FOUND" ? await uncheckedForExport(root, values["--suite"]) : null;
+    if (!unchecked?.present) die(error.code ?? "SUITE_CORRUPT", error.message, error.code === "SUITE_NOT_FOUND"
       ? (error.available.length ? `Saved suites: ${error.available.join(", ")}.` : "No suites saved yet.")
       : /^SUITE_NAME_/.test(error.code ?? "") ? "Use the name shown by suite list." : "Fix or re-save the file.");
+    suite = { requests: [], ...(unchecked.stack ? { stack: unchecked.stack } : {}) };
   }
   let out;
   // stackCatalog reads committed stack.json documents and nothing else: the
@@ -4702,8 +4762,9 @@ async function cmdExport(argv) {
     else {
       const { SUITE_DIR } = await import("../lib/suites.mjs");
       const { ENVIRONMENT_FACTS_SUFFIX } = await import("../lib/import-environments.mjs");
+      unchecked ??= await uncheckedForExport(root, values["--suite"], new Set(suite.requests.map((step) => step?.id).filter((id) => typeof id === "string")));
       out = exportSuiteToPostman({ ...suite, name: values["--suite"] }, { authFor: stackAuthResolver(stackCatalog(root)),
-        baseVariable: recordedBaseVariable(join(root, SUITE_DIR, `${values["--suite"]}${ENVIRONMENT_FACTS_SUFFIX}`), values["--suite"]) });
+        baseVariable: recordedBaseVariable(join(root, SUITE_DIR, `${values["--suite"]}${ENVIRONMENT_FACTS_SUFFIX}`), values["--suite"]), unchecked });
     }
   }
   catch (error) {

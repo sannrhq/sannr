@@ -205,10 +205,16 @@ test('MIG-3-02: an imported collection, exported and imported again, gives an eq
   assert.deepEqual(before[1].body, { title: '{title}', quantity: 2, options: { gift: true, tags: ['a', 'b'] } });
   assert.deepEqual(before.map(step => step.auth), ['bearer:ACCESS_TOKEN', 'bearer:ACCESS_TOKEN', 'none', 'header:X-Metrics-Key:METRICS_KEY']);
   assert.deepEqual(before[3].expect, [{ status: 200 }]);
-  // Nothing was dropped on the way out: every step and assertion was written.
+  // Nothing was dropped on the way out: every step and assertion was written,
+  // and so was the one request that has no check, which comes back to the
+  // todo file as it was.
   const { counts } = JSON.parse(exported.stdout).report;
-  assert.deepEqual({ written: counts.written, left_out: counts.left_out, assertions_left_out: counts.assertions_left_out }, { written: 4, left_out: 0, assertions_left_out: 0 });
+  assert.deepEqual({ written: counts.written, left_out: counts.left_out, assertions_left_out: counts.assertions_left_out }, { written: 5, left_out: 0, assertions_left_out: 0 });
+  assert.equal(counts.without_a_check, 1);
   assert.equal(counts.assertions_written, before.reduce((sum, step) => sum + step.expect.length, 0));
+  const todoIn = name => JSON.parse(readFileSync(join(root, LAYOUT.suites, `${name}.todo.json`), 'utf8'));
+  assert.deepEqual(comparable(todoIn('second')), comparable(todoIn('first')));
+  assert.deepEqual(todoIn('first').map(entry => entry.id), ['status/unchecked']);
 });
 
 test('MIG-3-03: a configured credential, environment values, recorded evidence and hand-edited literals never reach the exported file', t => {

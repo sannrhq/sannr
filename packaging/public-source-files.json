@@ -470,6 +470,7 @@
     "test/import-postman-environments.test.mjs",
     "test/import-postman-scripts.test.mjs",
     "test/import-redos.test.mjs",
+    "test/import-saved-requests.test.mjs",
     "test/import.test.mjs",
     "test/imported-auth-requirement.test.mjs",
     "test/imported-test-claims.test.mjs",
