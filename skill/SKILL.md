@@ -134,6 +134,14 @@ ones. A request in the todo file moves into the suite only once it has an
 checks run. Suite files are under `{{SUITES_PATH}}`. Converting a step proves
 nothing about the API until the suite is run with authorization.
 
+When the import named an environment, a complete request that has no test is
+also a saved request: the import report prints its reference and the private
+file that holds its values, and `saved run <reference> --inputs-file <file>`
+(or `api_saved_requests` with `action: "run"` and `inputFile`) sends it.
+That is an observation with no assertion, never a passed test, and it needs
+the same authorization as any other request. `import readiness` says which of
+them still lack a value. Do not print a values file or copy from it.
+
 ## Before and after the call
 
 Use `api_context` only when it is listed in the current session's tools.

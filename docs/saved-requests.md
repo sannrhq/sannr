@@ -76,6 +76,31 @@ writes a stack's saved requests as a Postman Collection v2.1 file, with each
 typed input as a collection variable that has no value. It sends nothing and
 reads no input value; see [export to Postman](imports.md#saved-requests).
 
+## Requests an import wrote
+
+`sannr import` writes a saved request for each complete request of a Postman
+collection that has no test, when the import names an environment; see
+[requests without a test](imports.md#requests-without-a-test). They are
+ordinary saved requests in this format, under `.sannr/requests/<suite>/`,
+with a stable id derived from the stack, the suite and the collection item.
+
+Each has a private values file at
+`.sannr/stacks/<stack>/local/requests/<reference>.inputs.json`, ignored by
+Git, that holds the literal values the collection gave: the file
+`--inputs-file` reads. The import report prints the command for one, and
+`sannr import readiness` says which requests have every declared input in
+their file. An input the collection gave no value for, or whose name reads
+like a credential, is declared with no value; a run names it
+(`SAVED_INPUT_MISSING`) and sends nothing until the file has it. The
+`api_saved_requests` tool sends one with `action:"run"` and `inputFile`.
+
+A saved request names one environment, so an imported one is bound to the
+environment the import chose (`--requests-environment`, or the stack's
+default). Edit, rename and delete work as for any saved request, and a later
+import leaves a changed or renamed one as it is. Deleting one lets the next
+import write it again. The Workbench lists them with their fields empty: it
+does not read a values file.
+
 ## Format version 1
 
 This is a separate format, not envelope v1. Its fixed

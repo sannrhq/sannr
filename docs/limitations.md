@@ -81,6 +81,30 @@ see [SUPPORT.md](../SUPPORT.md).
   everything else is quarantined by name in the loss report, and requests
   without a usable assertion stay in the todo file. A successful import is not
   evidence that the API passed anything. Details in [imports](imports.md).
+- A Postman request with no test can be sent only when the import named an
+  environment (`--environment-file` or `--environment-name`) and the request
+  is complete: it is then also a saved request. Form data, urlencoded and raw
+  bodies that are not JSON, Basic authentication, credential headers, a
+  Postman path variable (`:name`), a request to a second host and a request
+  under a second credential are not written; each stays in the todo file with
+  a code. Sending a saved request runs no assertion. See
+  [requests without a test](imports.md#requests-without-a-test).
+- A saved request names one environment, so an imported one is bound to the
+  one the import chose. An environment holds one credential reference: a
+  request with another reference, or marked "No Auth" beside one, is not
+  written. A request with no auth block anywhere is sent under the
+  environment's reference, as a suite step is.
+- The saved-request listing reads at most 500 files. An import writes saved
+  requests in the collection's order until the listing is full and names the
+  rest (`IMPORT_REQUEST_LISTING_LIMIT`). Each new one is saved through the
+  product's own save path, which lists the others first: 500 new requests
+  took about 17 seconds on the development machine.
+- A values file holds the literals the collection wrote, in a private file
+  Git ignores. The same literals are in the todo file and in suite steps,
+  which are committed, as they were before saved requests existed. With a
+  bound contract, imported query, header and path inputs are strings, so an
+  operation whose parameter is declared as a number is refused
+  (`SAVED_BINDING_TYPE`).
 - Postman test statements translate only in the forms listed under
   [Postman assertion coverage](imports.md#postman-assertion-coverage). Checks
   inside a loop or a condition, inclusive comparisons (`at.least`, `at.most`,
@@ -108,9 +132,15 @@ see [SUPPORT.md](../SUPPORT.md).
   private file until a person lists them by hand. A variable Postman types
   secret is taken off `localVariables` at every import, including one a
   person listed on purpose.
-- `import --environment-file` writes environments only when the import
-  produces a runnable suite. A collection whose requests all lack a usable
-  assertion ends as `SUITE_EMPTY` and gets no environment.
+- An import writes environments only when it produces a runnable suite or at
+  least one saved request. A collection whose requests all lack a usable
+  assertion and of which none can be saved ends as `SUITE_EMPTY` and gets no
+  environment; so does any such collection imported with no environment
+  named.
+- `--environment-name` creates an environment only when the collection spells
+  out a host: the host most requests name becomes its base URL. It supplies
+  no variable, so a collection whose requests open with an undefined
+  `{{baseUrl}}` needs an environment file.
 - A stack environment has one base URL. With `--environment-file`, a request
   that takes its host from a second variable, or spells out a host, goes to
   the todo file instead of being sent to the base URL.
@@ -123,8 +153,9 @@ see [SUPPORT.md](../SUPPORT.md).
   upper-case environment-variable name. Basic authentication and OAuth 2 auth
   blocks are not converted.
 - `import readiness` reads files on this machine. `set` means a name has a
-  value a request can take, not that the API accepts it, and it does not
-  cover steps in the todo file.
+  value a request can take, not that the API accepts it. It covers suite
+  steps and the saved requests the import wrote, not the other requests of
+  the todo file.
 - A `{name}` placeholder reads an environment's local file only for names
   the environment lists under `localVariables` in `stack.json`; see
   [stacks](stacks.md#the-local-file). A listed name is still not read when a
@@ -145,7 +176,9 @@ see [SUPPORT.md](../SUPPORT.md).
 - Export writes Postman Collection v2.1 only, from one suite or one stack's
   saved requests at a time, and HTTP requests only. Non-HTTP steps, multipart and file bodies and `finally`
   cleanup steps are left out; assertions the importer could not read back,
-  polling and pagination are reported, not written. An import of the exported
+  polling and pagination are reported, not written. A suite export also
+  writes the complete requests an import left in its todo file, with no test;
+  the others in that file are named, not written. An import of the exported
   file with the same environment files leaves the stack's environments as they
   were; Basic auth, a form body, a non-JSON string body, a capture no later
   request uses, and a typed emptiness or length check on an array or object do

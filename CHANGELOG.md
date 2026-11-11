@@ -10,6 +10,42 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
 
 ## [Unreleased]
 
+- A Postman request with no test can now be sent after an import. When the
+  import names an environment, each complete request of the todo file (one
+  that lacks only a check, or the value of a variable) is also written as a
+  saved request under `.sannr/requests/<suite>/`, with the values the
+  collection gave it in a private file,
+  `.sannr/stacks/<stack>/local/requests/<reference>.inputs.json`, which Git
+  ignores. The report prints one command that sends one
+  (`saved run <reference> --inputs-file <file>`); sending is an observation
+  and runs no assertion. The document holds no value, and no variable value
+  or secret-shaped value is written to a committed file. A request that
+  cannot be written stays in the todo file with a code (another host, another
+  credential, an unsupported body, a refused header, a limit of the
+  saved-request format). The todo file itself is unchanged.
+- `import --environment-name <name>` names an environment when there is no
+  Postman environment export to pass, for a collection that spells out its
+  host: the host most requests name becomes the base URL, under the same
+  production rule as `--environment-file`. `--requests-environment <name>`
+  chooses the environment the saved requests are bound to.
+- A Postman collection with no test at all now imports, with exit 0, when an
+  environment is named and at least one request can be saved: it leaves the
+  stack, the todo file, the saved requests and no suite file. Without an
+  environment it is `SUITE_EMPTY` as before, and its report now says how many
+  requests could be saved and with which flags.
+- Importing again leaves a saved request a person changed or renamed as it
+  is, never rewrites a value in a values file, and deletes nothing; a saved
+  request whose source is gone or has become a step is named with the command
+  that removes it.
+- `import readiness` also reports the saved requests an import wrote: how
+  many are ready and, for the others, the names of the missing inputs. It no
+  longer counts a step marked as sending no credential as ready on an
+  environment that holds a reference; the run refuses such a step.
+- `export postman --suite` also writes the complete requests an import left
+  in its todo file, with no test, in the collection's original order, and
+  names the ones it does not write. It works for an import that left no suite
+  file. The provenance manifest of a Postman import records the order of the
+  requests and which are complete.
 - `export postman` writes a Postman Collection v2.1 file from a saved suite
   (`--suite <name>`) or from one stack's saved requests (`--saved <stack>`),
   to `--out <file>`. Requests sit on a base URL variable: `{{baseUrl}}`, or for

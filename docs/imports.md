@@ -34,7 +34,10 @@ Supported inputs include Postman v2.1 JSON and v3 YAML, Insomnia v4 and v5
 exports, Bruno files or directories, Kong declarative files, curl and OpenAPI.
 Compatibility is bounded: vendor
 scripts are not executed, only recognized assertions translate, and requests
-without a usable assertion remain in the todo file. Review all transformed,
+without a usable assertion remain in the todo file. From a Postman collection,
+when the import names an environment, each complete request among those is
+also written as a saved request that one command sends; see
+[requests without a test](#requests-without-a-test). Review all transformed,
 needs-work and omitted items; a successful import is not evidence that the API
 passed. See [suite format and envelope versions](#suite-format-and-envelope-versions)
 for the assertion rules imported suites run under.
@@ -46,13 +49,23 @@ for the assertion rules imported suites run under.
   same evidence as any other request.
 - **A todo file** (`<name>.todo.json`): every request that has no usable
   assertion, with the reason. No imported request runs green without one.
+- **Saved requests, for a Postman collection imported with an environment
+  named**: one document under `.sannr/requests/<name>/` for each complete
+  request of the todo file, and one private values file for each under
+  `.sannr/stacks/<stack>/local/requests/`. See
+  [requests without a test](#requests-without-a-test).
 - **A compatibility report**: every item classified as preserved, transformed,
   needs-work or omitted, with a reason, and counts of translated assertions,
   scripts that need manual conversion and secrets omitted by design.
 - **A provenance manifest** (`<name>.provenance.json`): the source digest and
   per-item digests. Re-importing a changed source prints added, removed and
   changed items before writing; `verify` reports behavior drift separately.
-- **With `--environment-file` only**: the stack's environments in `stack.json`,
+  For a Postman collection it also records `order` (every request, in the
+  collection's order), `complete` (the requests of the todo file that lack
+  only a check or the value of a variable), and, when there are any,
+  `saved_requests` (for each, its reference, its id and the digest of the
+  document as written) and the `stack` the environments went to.
+- **With `--environment-file` or `--environment-name` only**: the stack's environments in `stack.json`,
   one private file per environment, and a names-only record
   (`<name>.environment-facts.json`). See
   [Postman environments](#postman-environments).
@@ -197,17 +210,19 @@ The first command prints the report and writes nothing. The others write one
 file each. Export sends no request. Its input is committed structure: the suite
 file or the saved request documents; the stack files (`stack.json` for a
 suite's credential reference; `stack.json` and the bound contract when saved
-requests are validated as they are read); and, for a suite, the names-only
-record an import with environment files left beside it
-(`<suite>.environment-facts.json`), from which export takes one thing, the
-name of the base URL variable. Evidence, an environment's private file and
+requests are validated as they are read); and, for a suite, what an import
+left beside it: the names-only record (`<suite>.environment-facts.json`),
+from which export takes one thing, the name of the base URL variable; the
+todo file (`<suite>.todo.json`); and the provenance manifest
+(`<suite>.provenance.json`), which says which requests of the todo file are
+complete and in what order the collection had them. Evidence, an environment's private file and
 input files are never opened, and no credential value, input value, base URL,
 static header or environment variable value is written. The same input
 produces the same bytes; the file carries no generated id or timestamp.
 
 | Flag | Meaning |
 |---|---|
-| `--suite <name>` | the saved suite to export |
+| `--suite <name>` | the saved suite to export, together with the complete requests an import left in its todo file; also the name of an import that left no suite file |
 | `--saved <stack>` | every [saved request](saved-requests.md) of one stack, instead of a suite; exactly one of the two is required |
 | `--out <file>` | the one file to write; its directory must already exist |
 | `--overwrite` | replace an existing file, which is otherwise refused with `EXPORT_FILE_EXISTS` |
@@ -359,6 +374,26 @@ Written as `partial`, with each loss named:
   export could write. A capture note whose capture was written is not a loss:
   a chained step that exports whole is `written`.
 
+A request from the todo file is listed in `report.items` like a step, with
+`check: "none"`, and `report.counts.without_a_check` says how many were
+written. They are written in the collection's order as the import recorded
+it: each goes before the first step that follows it in the collection, and
+the steps keep the suite's own order. With no recorded order the steps come
+first. Where an id is in both the suite and the todo file, the step is the
+request. A request with no check has no test script; one that carries
+translated tests, held back only by a variable with no value, keeps them. A
+name nothing defined is written as `{{name}}` and not declared, so it comes
+back as unresolved as it was.
+
+The requests of the todo file that are not written are counted and named in
+`report.collection_losses` with the file's name: those the import found more
+wrong with than a missing check or a variable with no value; those changed
+since the import, whose digest no longer matches the manifest; and all of
+them when the import that wrote the file recorded nothing about which are
+complete (import the collection again). A todo file or manifest that is not a
+regular file, is reached through a link or is larger than 16 MiB is not
+read, and the report says that its requests were not written.
+
 `report.collection_losses` names suite-level losses such as `on_failure: stop`,
 a recorded base URL variable name that was refused, a stack environment's
 reference that has no auth block form when no request reports it, and
@@ -403,9 +438,14 @@ imported again gives a suite with the same steps in the same order, each with
 the same method, path, query parameters, headers, body, auth reference,
 assertions and captures, within the limits below. Provenance differs and is
 not carried: an assertion the first import inferred from a saved example comes
-back as a translated test, a base URL the first collection gave a value comes
-back as the base URL variable, and requests the first import left in the todo
-file are not in the suite, so they are not exported.
+back as a translated test, and a base URL the first collection gave a value
+comes back as the base URL variable.
+
+The requests the first import left in the todo file come back too, when they
+are complete: the same todo entries, and with an environment named the same
+saved requests, each with the same reference, id and document, and the same
+values file. A request the importer could not convert (form data, Basic
+authentication and the rest) is not exported and is named in the report.
 
 With environment files the stack comes back as well. Import with
 `--environment-file`, export, and import the exported file with the same
@@ -445,6 +485,22 @@ the exporter writes:
   and environments; its plan, and a comment in a private file it creates,
   name `ordersKey` as a variable typed secret that no request reads.
 - A request exported with no readable assertion comes back in the todo file.
+- A request with no check that had an auth block of its own in the first
+  collection comes back under the collection's block when its reference is the
+  environment's, so the inherited-authentication note on its todo entry
+  differs. What is sent is the same.
+- An import with `--environment-name` of a collection that spells out one
+  host writes relative paths, which export gives back under `{{baseUrl}}`
+  with no value. Imported over the original project the environment stays
+  and the saved requests are unchanged; imported into a fresh project with
+  `--environment-name` there is no host to read, so no environment and no
+  saved request is created, and the plan says so. Pass an environment file
+  that defines `baseUrl` there. A collection that spells out several hosts
+  keeps them, and comes back whole.
+- A saved request's `stack` and id depend on the stack's name. In a fresh
+  project that name comes from the exported collection's name, which is the
+  suite's; where the first collection's name gave another stack name, pass
+  `--stack`.
 - The importer rebuilds step ids as lowercase slugs, so `Orders/Get Order`
   comes back as `orders/get-order`, and it does not know stacks: a step under
   `{{baseUrl_<stack>}}` comes back as an ordinary relative path.
@@ -637,8 +693,16 @@ and the import creates the stack's environments from them:
 
 `--dry-run` and `--json` show the plan and write nothing. Without them the
 same plan is printed first and then applied. Environments are written
-together with a suite: an import that leaves no runnable request
-(`SUITE_EMPTY`) writes no environment and no private file, and says so.
+together with a suite or with saved requests: an import that leaves no
+runnable request and no request it can save (`SUITE_EMPTY`) writes no
+environment and no private file, and says so.
+
+A collection that spells out its host has no environment export to pass.
+`--environment-name <name>` names an environment for it instead, once per
+environment. A name stands for an export with no variables and goes through
+the same plan: `--stack`, `--production`, `--not-production` and
+`--replace-edited` apply to it, and the production rule below is the same.
+The two flags are not combined (`IMPORT_ENVIRONMENT_FLAGS_CONFLICT`).
 Nothing is sent to any host, and no variable's value is printed: a base URL
 is reported as set, changed or missing, and you read it in `stack.json`. The
 files are Postman environment or globals exports as Postman writes them (the
@@ -673,6 +737,13 @@ environment has one base URL. A request that spells out a host goes to the
 todo file too, with that host kept in its path: one step outside the stack's
 origin would make the runner refuse the whole suite with
 `ORIGIN_NOT_CONFIGURED` before sending anything.
+
+When no supplied file defines a variable that opens a request URL, which is
+always so with `--environment-name`, the base URL is the host most requests
+spell out (ties go to the first in alphabetical order). Requests to another
+host are left as the importer leaves them without environments, with that
+host in their path, and none of them is written as a saved request. When the
+collection spells out no host either, the environment is not created.
 
 An environment supplies the base URL when it defines that variable, enabled,
 as an absolute `http` or `https` URL without user information, query or
@@ -842,8 +913,8 @@ For each environment of the stack this reads the saved suite, `stack.json`
 and the private file, and says which names are set on this machine, which are
 missing, which lines are there and not readable, and which requests that
 blocks. It needs no source file, sends nothing, writes nothing and prints no
-value, so it can be read again after every edit of the private file or of
-`localVariables`. `--suite` may be omitted when one saved suite has an
+value, so it can be read again after every edit of the private file, of
+`localVariables` or of a saved request's values file. `--suite` may be omitted when one saved suite has an
 environment record.
 
 A variable is `set` when a request can take it now. It is `withheld` when the
@@ -864,8 +935,215 @@ name is not on `localVariables`, and `blocks`, the step ids), `set`,
 `missing`, `local_file` (`path`, `state` and `unlisted_lines`, the names of
 those other lines) and `requests` (`total`, `ready`, `blocked` with each
 step's missing names). A step whose own credential reference differs from the
-environment's `auth` is listed with `needs_reference`. `set` means a value is
+environment's `auth` is listed with `needs_reference`, and a step marked as
+sending no credential (`auth: "none"`) on an environment that holds a
+reference is listed with `needs_no_reference`: the runner refuses both
+(`IMPORTED_AUTH_BINDING_REQUIRED`, `IMPORTED_AUTH_ABSENCE_REQUIRED`), so
+neither counts as ready. `set` means a value is
 present. It does not mean the API accepts it: nothing is sent.
+
+When the import wrote saved requests, the report ends with them:
+`saved_requests` has `total`, `ready` and one item per request with `state`
+(`ready`, `not-ready` or `invalid`), `inputs` (`declared`; `missing`, the
+declared inputs its values file does not hold; `wrong_type`, the ones whose
+value there is not of the declared type; `undeclared`, a count of names in
+the file the request does not declare, which a run refuses),
+`missing_credentials` when its environment has no value for a credential it
+needs, and `code` when the product no longer reads it as a valid saved
+request. A values file is read for its names and the JSON type of each
+value; no value is printed. For an import that left no suite file, pass
+`--suite <name>`, or omit it when that import is the only one with an
+environment record.
+
+## Requests without a test
+
+A suite step must carry a check, so a Postman request with no test and no
+saved example goes to the todo file, and nothing sends an entry of that file.
+When the import names an environment (`--environment-file` or
+`--environment-name`), each **complete** request of the todo file is also
+written as a [saved request](saved-requests.md): the product's form for a
+request that is sent and looked at, with no assertion.
+
+```sh
+./node_modules/.bin/sannr import ./catalog.postman_collection.json --environment-name dev --dry-run
+./node_modules/.bin/sannr import ./catalog.postman_collection.json --environment-name dev
+./node_modules/.bin/sannr saved run catalog/list-items \
+  --inputs-file .sannr/stacks/catalog/local/requests/catalog/list-items.inputs.json
+```
+
+The report counts three things: requests that are checked (suite steps),
+requests saved to send, and requests that still need work, each of the last
+with its reason. The todo file is unchanged by this: it still holds every
+request that is not a step. Import sends nothing. Sending a saved request is
+an observation, never a passed test: its result says `assertions: null` and
+`saved_request.assertions: "not_run"`.
+
+With neither flag an import writes what it wrote before, no stack and no
+saved request, and its report says how many requests are complete and have
+no check and names both flags. Insomnia, Bruno, Kong and curl imports are
+not affected.
+
+### Which requests
+
+A request of the todo file is complete when the importer found nothing wrong
+with it beyond a missing check or a variable that has no value at import, and
+that variable sits in a path segment after the host, a query value, a header
+value or a JSON body value. This is decided from facts the importer records
+while it reads the request, never from the text of a reason. Anything else
+leaves the request in the todo file only:
+
+| Code | The request |
+|---|---|
+| `IMPORT_REQUEST_BODY_UNSUPPORTED` | has form data, a urlencoded body, a raw body that is not JSON, or a bare JSON string |
+| `IMPORT_REQUEST_AUTH_UNSUPPORTED` | uses Basic or another authentication the importer does not convert, its own or inherited |
+| `IMPORT_REQUEST_CREDENTIAL_HEADER` | carries a credential header no single reference covers |
+| `IMPORT_REQUEST_SECRET_SHAPED` | has a name or value with a credential's shape, which was left out |
+| `IMPORT_REQUEST_DUPLICATE_FIELD` | repeats a header or query name |
+| `IMPORT_REQUEST_URL_UNSUPPORTED` | has user information in its URL, or a host that is not a URL |
+| `IMPORT_REQUEST_HOST_VARIABLE` | takes its host from a variable nothing defines, from one that is not the stack's base URL variable, or names no host in a collection that spells out several |
+| `IMPORT_REQUEST_OTHER_HOST` | spells out a host where the stack takes its base URL from a variable |
+| `IMPORT_REQUEST_SOURCE_UNSUPPORTED` | sits deeper in the collection than the importer reads |
+
+A complete request is written only when the bound environment can send it as
+the collection wrote it. Otherwise it stays in the todo file with one of
+these:
+
+| Code | Why it is not written |
+|---|---|
+| `IMPORT_REQUEST_NO_ENVIRONMENT` | no environment was named, or the import created none |
+| `IMPORT_REQUEST_REFERENCE_MISMATCH` | its own credential reference differs from the environment's; an environment holds one reference |
+| `IMPORT_REQUEST_NO_AUTH_BESIDE_REFERENCE` | it is marked "No Auth" and the environment holds a reference |
+| `IMPORT_REQUEST_OTHER_ORIGIN` | it goes to a host other than the environment's base URL |
+| `IMPORT_REQUEST_OUTSIDE_BASE_PATH` | its URL is not under the environment's base URL |
+| `IMPORT_REQUEST_HOST_UNKNOWN` | its URL names no host, or opens with a variable this import cannot tie to the environment's base URL |
+| `IMPORT_REQUEST_PATH_NOT_REPRODUCIBLE` | a literal part of its path would be encoded differently when sent |
+| `IMPORT_REQUEST_PATH_VARIABLE` | its path uses a Postman path variable (`:name`), which the importer does not convert |
+| `IMPORT_REQUEST_LISTING_LIMIT` | the saved-request listing reads at most 500 files; requests are written in the collection's order until it is full |
+| `IMPORT_REQUEST_KEPT` | a saved request no import wrote is already at its reference |
+| a `SAVED_…` code | the saved-request format refused it: `SAVED_REQUEST_LIMIT` (more than 100 inputs or 128 KiB), `SAVED_HEADER_REFUSED` (`Host`, `Connection`, `Content-Length`, `Transfer-Encoding`, `Proxy-…`), `SAVED_REQUEST_FIELD` (a field name it cannot bind), `SAVED_OPERATION_NOT_DECLARED` (the stack's contract does not declare the method and path), and the others that format has |
+
+Every document is checked by the saved-request format's own validation and
+against the stack as the import would leave it, before anything is written,
+and is then saved through the same path as `saved create`. No rule of that
+format is changed for an import. A request whose variable has a value written
+in the collection (`{{region}}` with a collection value) is a literal here,
+because the importer writes that value inline, as it does in a suite step.
+
+A complete request that carries translated tests, held back only by a
+variable with no value, keeps them in the todo file; its saved request has
+none. A request that stored a response value for later requests in Postman is
+written, and the report says that a saved request stores nothing.
+
+### The saved request
+
+- **Stack and environment.** The stack is the one the environments went to.
+  The environment is the stack's default after the import, or the one
+  `--requests-environment <name>` names among the environments the stack
+  would hold (`IMPORT_REQUESTS_ENVIRONMENT_UNKNOWN` otherwise). `credentials`
+  is that environment's reference, or empty when it has none.
+- **Reference.** `<suite>/<folders…>/<request>`, from the suite name and the
+  item's id. Each part is made to fit the saved-request name rule: other
+  characters become `-`, a part that does not start with a letter or digit
+  gets `x` in front, and a part longer than 64 characters keeps 53 and gains
+  `-` and 10 hex digits of its SHA-256. Beyond six folders the rest are joined
+  into the sixth. Two items that arrive at one reference: the later one in
+  the collection gains `-` and 8 hex digits.
+- **Id.** `req-` and 32 hex digits of a SHA-256 over the stack, the suite name
+  and the item id, so the same import writes the same bytes and a later
+  import keeps the identity.
+- **Path.** Relative to the environment's base URL, including a base URL with
+  a path of its own. A segment that is one variable is a path input of that
+  name. A literal segment that is a plain name stays. Any other literal
+  segment (`42`, `2026-01`) is a path input whose value is the literal. A
+  segment that mixes text and variables is one input with no value. With a
+  contract bound to the stack, the path is the contract's declared path and
+  each of its parameters takes what the collection wrote in that place.
+- **Inputs.** Every value is an input; the document holds none. A value that
+  is exactly one variable binds an input named after the variable, one per
+  request wherever it appears. A literal binds an input named after its
+  field: the location and the field path joined with `_` (`query_limit`,
+  `headers_Accept`, `body_customer_name`, `path_segment_2`). Text that mixes
+  in a variable binds one such input with no value. Query, header and path
+  inputs are strings. In a JSON body, objects keep their structure down to
+  their values, with keys in sorted order; a value is typed `string`,
+  `integer`, `number`, `boolean` or `null`; a list of plain scalars is one
+  `array` input and any other list keeps its structure; an object with a key
+  the format cannot bind is one `object` input.
+- **Sensitive.** A string input whose field or variable name reads like a
+  credential, or whose value has a secret's shape, is `sensitive: true`, and
+  no value for it is written. A value under a credential-named field of any
+  type is not written either.
+- **Content-Type.** The engine sends `content-type: application/json` for a
+  JSON body itself, so exactly that header is not an input. Any other
+  `Content-Type` is.
+
+### The values file
+
+`.sannr/stacks/<stack>/local/requests/<reference>.inputs.json` holds one JSON
+object, input name to value, with sorted keys. It sits under the same ignore
+rule as the environments' private files, is written with mode `0600` in
+`0700` folders, and only after Git has said the path is not tracked and is
+ignored, which are the two things `saved run --inputs-file` asks. Outside a Git work tree that command accepts no file, so the report
+prints the `--inputs-stdin < <file>` form instead.
+
+It holds the literal values the collection gave. For a variable it holds a
+value only with `--copy-plain-values`, and only when the bound environment's
+file passes the same rule as for its private file: typed `default`, not
+named like a credential, not shaped like one. It never holds a secret-shaped
+value or a value for a credential-named field. An input with no value is
+named in the report; a run without it is refused with `SAVED_INPUT_MISSING`
+and the input's name, and sends nothing. Add the value to the file and run
+again.
+
+A literal the collection wrote is also in the todo file and, for a request
+with a test, in the suite step, as it was before saved requests existed. The
+saved-request document and the report never hold one.
+
+### A collection with no test
+
+With no test anywhere there is no suite to write, and without an environment
+that is still `SUITE_EMPTY`: exit 1 and a losses file. With an environment
+named and at least one request that can be saved, the import succeeds. It
+writes the stack and its private files, the todo file, the saved requests and
+their values files, the provenance manifest and the environment record, and
+no suite file, no `import-losses.json` and no imported test knowledge.
+`import readiness --suite <name>` and `export postman --suite <name>` work on
+such an import; `suite list`, `suite run` and `verify` do not see it.
+
+### Importing again
+
+The same source and flags leave every file as it is, and the plan says
+`unchanged`. For each saved request the plan says `created`, `unchanged`,
+`updated` or left as it is:
+
+- it is updated only when the file on disk is still what the last import
+  wrote, by the digest in the manifest;
+- one a person changed, or renamed, is left as it is and named, with
+  `sannr saved show <reference>` to read it and `sannr saved delete
+  <reference>` to let the next import write it again;
+- a saved request no import wrote at that reference is somebody's, and the
+  request stays in the todo file (`IMPORT_REQUEST_KEPT`);
+- one whose request is gone from the collection, has gained a test and become
+  a step, or is now refused, is kept and named with `sannr saved delete
+  <reference>` on every later import. Import deletes no saved request.
+
+In a values file a value already there is never rewritten, a newly declared
+name that has a value is added, and a name the request no longer declares is
+removed, because a run refuses an undeclared name (`SAVED_INPUT_UNKNOWN`). A
+values file that cannot be read as a JSON object is left alone and named.
+
+### The report
+
+`report.saved_requests`, in the printed report, in `--dry-run` and in
+`--json`, is decided before the first write: `counts` (`checked`, `saved`,
+`needs_work`, `complete_unchecked`); `stack` and `environment`, or
+`environment_flags` when none is named; `items`, one per request that is not
+a step, with `id`, `outcome` (`saved` or `needs-work`), `complete`, `reasons`
+(codes), and for a saved one `reference`, `file`, `action`, `inputs_file`,
+`inputs` (`declared`, and `without_value`, names) and `stores` (the names it
+stored in Postman); `no_longer_planned`; `command`, one exact command that
+sends one; and `note`, the sentence that sending is not a test. Names, paths,
+counts and codes only.
 
 ## Converting what an import left
 
