@@ -415,6 +415,9 @@ holds in a fresh project, and when the exported file is imported over the
 original project, where the plan reports each environment as unchanged and no
 filled-in line of a private file is touched. It holds when requests use more
 than one credential and when the base URL variable is not called `baseUrl`.
+One thing about the stack differs in a fresh project: its `title` is the
+suite's name, because the exported collection is named after the suite and the
+first collection's name is not carried. An existing stack keeps its title.
 The product tests run the suite before and after against a loopback server and
 compare what was sent. Without a stack environment to name, an inherited auth
 declaration comes back on each request when the requests use different
@@ -438,7 +441,9 @@ the exporter writes:
 - A credential variable is exported under the name of its reference. Where the
   first import renamed `{{ordersKey}}` to `ORDERS_KEY`, the exported file says
   `{{ORDERS_KEY}}`, which a Postman environment that defines `ordersKey` does
-  not fill. The import of the exported file is unaffected.
+  not fill. A second import with those environment files gives the same steps
+  and environments; its plan, and a comment in a private file it creates,
+  name `ordersKey` as a variable typed secret that no request reads.
 - A request exported with no readable assertion comes back in the todo file.
 - The importer rebuilds step ids as lowercase slugs, so `Orders/Get Order`
   comes back as `orders/get-order`, and it does not know stacks: a step under

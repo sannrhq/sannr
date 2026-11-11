@@ -12,7 +12,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { LAYOUT } from '../lib/layout.mjs';
@@ -668,3 +668,23 @@ test('MIG-3-11: the base URL variable keeps the name the import recorded, and fa
   assert.ok(unrecorded.report.base_url_variable.reason.length > 0);
   assert.deepEqual(unrecorded.report.collection_losses.filter(loss => loss.what === 'recorded base URL variable name'), []);
 });
+
+test('MIG-3-11: a record reached through a symbolic link is not read, and the report says so',
+  { skip: process.platform === 'win32' && 'creating symbolic links needs a privilege the Windows test account may not hold' }, t => {
+    const team = teamExports(t, { base: 'apiRoot' }), root = gitProject(t);
+    assert.equal(cli(root, 'import', team.collection, ...team.flags).status, 0);
+    // The record is moved out of the project and a link is left in its place.
+    const factsPath = join(root, LAYOUT.suites, 'orders.environment-facts.json');
+    const outside = join(realpathSync(mkdtempSync(join(tmpdir(), 'export-postman-outside-'))), 'facts.json');
+    t.after(() => rmSync(dirname(outside), { recursive: true, force: true }));
+    writeFileSync(outside, readFileSync(factsPath, 'utf8'));
+    rmSync(factsPath);
+    symlinkSync(outside, factsPath);
+
+    const result = cli(root, 'export', 'postman', '--suite', 'orders', '--dry-run', '--json');
+    assert.equal(result.status, 0, result.stderr);
+    const { report } = JSON.parse(result.stdout);
+    assert.equal(report.base_url_variable.name, 'baseUrl');
+    assert.ok(report.variables.includes('baseUrl') && !report.variables.includes('apiRoot'));
+    assert.equal(report.collection_losses.filter(loss => loss.what === 'recorded base URL variable name').length, 1);
+  });
