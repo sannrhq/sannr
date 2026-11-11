@@ -305,8 +305,10 @@ Written as `partial`, with each loss named:
   the same name;
 - an `oauth:` reference, because the token endpoint is environment
   configuration;
-- setup and capture notes an earlier import recorded as unverified
-  prerequisites.
+- a setup note an earlier import recorded for a script it did not translate,
+  and a capture note for a stored value the step does not capture in a form
+  export could write. A capture note whose capture was written is not a loss:
+  a chained step that exports whole is `written`.
 
 `report.collection_losses` names suite-level losses such as `on_failure: stop`
 and assertions that an import had inferred from saved examples, which a
@@ -347,25 +349,34 @@ origin when the contract's paths already include the base path.
 
 A collection imported with `import`, exported with `export postman` and
 imported again gives a suite with the same steps in the same order, each with
-the same method, path, query parameters, headers, body, auth reference and
-assertions. Provenance differs and is not carried: an assertion the first
-import inferred from a saved example comes back as a translated test, an
-inherited auth declaration comes back on the request when references differ
-between requests, a base URL the first collection gave a value comes back as
-the `{{baseUrl}}` variable, and requests the first import left in the todo file
-are not in the suite, so they are not exported.
+the same method, path, query parameters, headers, body, auth reference,
+assertions and captures, within the limits below. Provenance differs and is
+not carried: an assertion the first import inferred from a saved example comes
+back as a translated test, an inherited auth declaration comes back on the
+request when references differ between requests, a base URL the first
+collection gave a value comes back as the `{{baseUrl}}` variable, and requests
+the first import left in the todo file are not in the suite, so they are not
+exported.
 
 The same does not hold for every suite, because the importer reads less than
 the exporter writes:
 
-- The importer names credential references itself (`POSTMAN_BEARER_TOKEN`,
-  `POSTMAN_API_KEY`), so `bearer:ORDERS_TOKEN` comes back as
-  `bearer:POSTMAN_BEARER_TOKEN`.
 - A `basic:` reference, a form body and a string body that is not JSON are
   written for Postman, and the importer puts each of those requests in the todo
   file.
-- A capture is written, and comes back as a quarantined script with a named,
-  unverified capture prerequisite, not as `capture`.
+- A capture comes back as `capture` only under the importer's own conditions
+  for a [chained request](#chained-requests), above all that a later request
+  uses the variable. A capture nothing uses is written, and comes back as a
+  quarantined script with a named, unverified capture prerequisite.
+- An emptiness or length check that an import translated into one typed clause
+  does not come back whole. `type` with `not_equals: []` or `{}`, and `type`
+  with `length`, are reported instead of written. `type: "string"` with
+  `not_equals: ""` is written as two statements and comes back as two clauses
+  that assert the same.
+- A credential variable is exported under the name of its reference. Where the
+  first import renamed `{{ordersKey}}` to `ORDERS_KEY`, the exported file says
+  `{{ORDERS_KEY}}`, which a Postman environment that defines `ordersKey` does
+  not fill. The import of the exported file is unaffected.
 - A request exported with no readable assertion comes back in the todo file.
 - The importer rebuilds step ids as lowercase slugs, so `Orders/Get Order`
   comes back as `orders/get-order`, and it does not know stacks: a step under

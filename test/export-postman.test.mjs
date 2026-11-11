@@ -1,16 +1,20 @@
 // `export postman` — a suite back out as a Postman Collection v2.1 file.
 //
 // One test per acceptance scenario, each through the real CLI in a temporary
-// project. Nothing here sends a request: export reads committed files only.
+// project. Export itself sends nothing: it reads committed files only. The
+// round trips with environment files also run the imported suites, against a
+// server in this process on the loopback address.
 //
 //   node --test --test-timeout=60000 test/export-postman.test.mjs
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
+import { promisify } from 'node:util';
 import { LAYOUT } from '../lib/layout.mjs';
 import { secretIn } from '../lib/verdicts.mjs';
 
@@ -199,7 +203,7 @@ test('MIG-3-02: an imported collection, exported and imported again, gives an eq
   assert.deepEqual(before[0].params, { expand: '{expand}', region: 'north' });
   assert.equal(before[0].expect.length, 10);
   assert.deepEqual(before[1].body, { title: '{title}', quantity: 2, options: { gift: true, tags: ['a', 'b'] } });
-  assert.deepEqual(before.map(step => step.auth), ['bearer:POSTMAN_BEARER_TOKEN', 'bearer:POSTMAN_BEARER_TOKEN', 'none', 'header:X-Metrics-Key:POSTMAN_API_KEY']);
+  assert.deepEqual(before.map(step => step.auth), ['bearer:ACCESS_TOKEN', 'bearer:ACCESS_TOKEN', 'none', 'header:X-Metrics-Key:METRICS_KEY']);
   assert.deepEqual(before[3].expect, [{ status: 200 }]);
   // Nothing was dropped on the way out: every step and assertion was written.
   const { counts } = JSON.parse(exported.stdout).report;
@@ -425,3 +429,146 @@ test('MIG-3-06: a destination through a symbolic link is refused by name, with o
     assert.equal(existsSync(join(parent, 'elsewhere', 'new.json')), false);
     assert.equal(readFileSync(join(parent, 'elsewhere', 'target.json'), 'utf8'), 'target bytes\n');
   });
+
+// --- with environment files -----------------------------------------------------
+//
+// A team's Postman material: one collection and one environment export per
+// deployment. Everything is synthetic and built here; the exports live outside
+// the project, as a download would.
+
+const execFileAsync = promisify(execFile);
+const teamEnv = () => ({ ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('API_') && !/^ORDERS_/.test(key))),
+  NO_COLOR: '1', API_USAGE_LOG: '/dev/null', API_CONTEXT_OFF: '1' });
+const cli = (root, ...args) => spawnSync(process.execPath, [CLI, ...args], { cwd: root, encoding: 'utf8', timeout: 30000, env: teamEnv() });
+// A run talks to a server in this process, so the command must not block it.
+async function cliAsync(root, ...args) {
+  try {
+    const { stdout, stderr } = await execFileAsync(process.execPath, [CLI, ...args], { cwd: root, encoding: 'utf8', timeout: 30000, env: teamEnv() });
+    return { status: 0, stdout, stderr };
+  } catch (error) { return { status: error.code ?? 1, stdout: error.stdout ?? '', stderr: error.stderr ?? '' }; }
+}
+function gitProject(t) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'export-postman-team-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  execFileSync('git', ['init', '-q'], { cwd: root });
+  return root;
+}
+// The Orders API on the loopback address, recording what it is sent. Staging is
+// the same server under a path prefix, so both environments have a base URL.
+async function ordersApi(t) {
+  const seen = [];
+  const server = createServer((request, response) => {
+    let body = '';
+    request.on('data', chunk => { body += chunk; });
+    request.on('end', () => {
+      const url = decodeURIComponent(request.url), path = url.replace(/^\/staging/, '').split('?')[0];
+      seen.push({ method: request.method, url, authorization: request.headers.authorization ?? null, key: request.headers['x-orders-key'] ?? null,
+        region: request.headers['x-region'] ?? null, body: body || null });
+      const send = (status, value) => { response.writeHead(status, { 'content-type': 'application/json' }); response.end(JSON.stringify(value)); };
+      if (request.method === 'POST' && path === '/orders') return send(201, { id: 'ord-123' });
+      if (path.startsWith('/orders/')) return send(200, { id: 'ord-123', status: 'open' });
+      if (path === '/admin/keys') return send(200, { keys: [] });
+      return send(200, { ok: true });
+    });
+  });
+  await new Promise(done => server.listen(0, '127.0.0.1', done));
+  t.after(() => new Promise(done => server.close(done)));
+  return { seen, origin: `http://127.0.0.1:${server.address().port}` };
+}
+// One collection-level bearer credential, a chained request, placeholders in a
+// path, a query, a header and a body. With `ownCredential`, one request brings
+// its own API key and one says it takes no credential at all.
+function teamExports(t, { base = 'baseUrl', ownCredential = false, origin = 'http://127.0.0.1:4010' } = {}) {
+  const folder = realpathSync(mkdtempSync(join(tmpdir(), 'export-postman-downloads-')));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const tests = (...lines) => [{ listen: 'test', script: { type: 'text/javascript', exec: lines } }];
+  const url = raw => ({ raw: `{{${base}}}${raw}` });
+  const collection = { info: { name: 'Orders', schema: SCHEMA },
+    auth: { type: 'bearer', bearer: [{ key: 'token', value: '{{ORDERS_TOKEN}}', type: 'string' }] },
+    item: [
+      { name: 'Health', request: { method: 'GET', header: [], url: url('/health'), ...(ownCredential ? { auth: { type: 'noauth' } } : {}) },
+        event: tests('pm.test("ok", function () { pm.response.to.have.status(200); });') },
+      { name: 'Create Order', request: { method: 'POST', header: [{ key: 'Content-Type', value: 'application/json' }], url: url('/orders'),
+        body: { mode: 'raw', raw: JSON.stringify({ sku: 'abc', tenant: '{{tenantId}}' }), options: { raw: { language: 'json' } } } },
+        event: tests('pm.test("created", function () { pm.response.to.have.status(201); });', 'pm.collectionVariables.set("orderId", pm.response.json().id);') },
+      { name: 'Get Order', request: { method: 'GET', header: [{ key: 'X-Region', value: '{{region}}' }], url: url('/orders/{{orderId}}?tenant={{tenantId}}') },
+        event: tests('pm.test("got", function () {', '  pm.response.to.have.status(200);', '  pm.expect(pm.response.json().status).to.eql("open");', '});') },
+      { name: 'Admin', item: [
+        { name: 'List Keys', request: { method: 'GET', header: [], url: url('/admin/keys'),
+          ...(ownCredential ? { auth: { type: 'apikey', apikey: [{ key: 'key', value: 'X-Orders-Key', type: 'string' }, { key: 'value', value: '{{ORDERS_KEY}}', type: 'string' }, { key: 'in', value: 'header', type: 'string' }] } } : {}) },
+          event: tests('pm.test("keys", function () {', '  pm.response.to.have.status(200);', '  pm.expect(pm.response.json().keys).to.be.an("array");', '});') }] },
+    ] };
+  const variable = (key, value, type = 'default') => ({ key, value, type, enabled: true });
+  const environment = (name, baseUrl) => ({ name, _postman_variable_scope: 'environment',
+    values: [variable(base, baseUrl), variable('ORDERS_TOKEN', 'x', 'secret'), variable('ORDERS_KEY', 'x', 'secret'), variable('tenantId', 'x'), variable('region', 'x')] });
+  const write = (name, value) => { const file = join(folder, name); writeFileSync(file, JSON.stringify(value, null, 2)); return file; };
+  return { collection: write('orders.postman_collection.json', collection),
+    flags: ['--environment-file', write('dev.postman_environment.json', environment('Dev', origin)),
+      '--environment-file', write('staging.postman_environment.json', environment('Staging', `${origin}/staging`))] };
+}
+const stackFile = root => join(root, LAYOUT.collection, 'orders', 'stack.json');
+const environmentsOf = root => JSON.parse(readFileSync(stackFile(root), 'utf8')).environments;
+const stepsOf = (root, name = 'orders') => JSON.parse(readFileSync(join(root, LAYOUT.suites, `${name}.json`), 'utf8')).requests
+  .map(({ id, method, path, params, headers, body, auth, expect, capture }) => ({ id, method, path, params, headers, body, auth, expect, capture }));
+
+// Import with two environment files, run, export, import the exported file
+// into a fresh project, run again, then import it over the first project.
+// Returns what each scenario asserts on.
+async function roundTripWithEnvironments(t, { ownCredential }) {
+  const api = await ordersApi(t), team = teamExports(t, { ownCredential, origin: api.origin });
+  const values = { token: 'token-value-5c1e77a9', key: 'key-value-90b3d2f4', tenant: 'tenant-value-3e8a', region: 'region-value-71cd' };
+  const fill = root => { for (const name of ['dev', 'staging']) writeFileSync(join(root, LAYOUT.collection, 'orders', 'local', `${name}.env`),
+    `ORDERS_TOKEN=${values.token}\nORDERS_KEY=${values.key}\ntenantId=${values.tenant}-${name}\nregion=${values.region}-${name}\n`, { mode: 0o600 }); };
+  const sent = async (root, environment) => { const from = api.seen.length; await cliAsync(root, 'suite', 'run', 'orders', '--env', environment, '--json'); return api.seen.slice(from); };
+  const output = [];
+  const must = result => { assert.equal(result.status, 0, result.stderr); output.push(result.stdout, result.stderr); return result; };
+
+  const one = gitProject(t), two = gitProject(t);
+  must(cli(one, 'import', team.collection, ...team.flags));
+  fill(one);
+  const first = { environments: environmentsOf(one), steps: stepsOf(one), dev: await sent(one, 'dev'), staging: await sent(one, 'staging') };
+  const exportedPath = join(one, 'orders.exported.json');
+  const { report } = JSON.parse(must(cli(one, 'export', 'postman', '--suite', 'orders', '--out', exportedPath, '--json')).stdout);
+  const exportedText = readFileSync(exportedPath, 'utf8'), collection = JSON.parse(exportedText);
+
+  must(cli(two, 'import', exportedPath, ...team.flags, '--suite', 'orders'));
+  fill(two);
+  const second = { environments: environmentsOf(two), steps: stepsOf(two), dev: await sent(two, 'dev'), staging: await sent(two, 'staging') };
+
+  const before = { stack: readFileSync(stackFile(one), 'utf8'), local: readFileSync(join(one, LAYOUT.collection, 'orders', 'local', 'dev.env'), 'utf8') };
+  must(cli(one, 'import', exportedPath, ...team.flags, '--suite', 'orders'));
+  const over = { stackUnchanged: readFileSync(stackFile(one), 'utf8') === before.stack, steps: stepsOf(one),
+    localUnchanged: readFileSync(join(one, LAYOUT.collection, 'orders', 'local', 'dev.env'), 'utf8') === before.local };
+
+  // No filled-in value and no base URL is in the exported file or in anything a command printed.
+  for (const value of [...Object.values(values), api.origin]) {
+    assert.ok(!exportedText.includes(value), 'the exported file holds no value');
+    if (value !== api.origin) assert.ok(!output.join('\n').includes(value), 'no command printed a value');
+  }
+  return { one, first, second, over, report, collection };
+}
+
+test('MIG-3-09 and MIG-3-13: one credential with environment files comes back with the same steps and environments, sends the same requests, and reports no loss for a capture it wrote', async t => {
+  const { first, second, over, report, collection } = await roundTripWithEnvironments(t, { ownCredential: false });
+
+  // The first import carried the material this comparison is about.
+  assert.deepEqual(first.steps.map(step => [step.id, step.auth]), [['health', 'bearer:ORDERS_TOKEN'], ['create-order', 'bearer:ORDERS_TOKEN'], ['get-order', 'bearer:ORDERS_TOKEN'], ['admin/list-keys', 'bearer:ORDERS_TOKEN']]);
+  assert.deepEqual(first.steps[1].capture, { orderId: 'id' });
+  assert.deepEqual(Object.entries(first.environments).map(([name, environment]) => [name, environment.auth, environment.localVariables]),
+    [['dev', 'bearer:ORDERS_TOKEN', ['region', 'tenantId']], ['staging', 'bearer:ORDERS_TOKEN', ['region', 'tenantId']]]);
+  assert.equal(first.dev.length, 4, 'the first suite sent every request');
+  assert.ok(first.dev.every(request => request.authorization === 'Bearer token-value-5c1e77a9'));
+  assert.equal(first.dev[2].url, '/orders/ord-123?tenant=tenant-value-3e8a-dev', 'the chained value and the environment\'s variable were sent');
+
+  assert.deepEqual(second.steps, first.steps);
+  assert.deepEqual(second.environments, first.environments);
+  assert.deepEqual(second.dev, first.dev);
+  assert.deepEqual(second.staging, first.staging);
+  assert.ok(over.stackUnchanged && over.localUnchanged, 'imported over the first project, the environments and the filled-in private file are untouched');
+  assert.deepEqual(over.steps, first.steps);
+
+  // MIG-3-13: the chained step's capture is in the file, so nothing is lost.
+  assert.ok(requestsIn(collection.item)[1].event[0].script.exec.includes('pm.collectionVariables.set("orderId", pm.response.json().id);'));
+  assert.deepEqual(report.items.map(item => [item.id, item.status, item.losses]), [['health', 'written', []], ['create-order', 'written', []], ['get-order', 'written', []], ['admin/list-keys', 'written', []]]);
+  assert.equal(report.counts.captures_written, 1);
+});
