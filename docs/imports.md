@@ -300,6 +300,34 @@ in every report what a collection never receives: API context notes and
 observations, request evidence and recorded responses, and credential and
 environment values.
 
+### Round trip
+
+A collection imported with `import`, exported with `export postman` and
+imported again gives a suite with the same steps in the same order, each with
+the same method, path, query parameters, headers, body, auth reference and
+assertions. Provenance differs and is not carried: an assertion the first
+import inferred from a saved example comes back as a translated test, an
+inherited auth declaration comes back on the request when references differ
+between requests, a base URL the first collection gave a value comes back as
+the `{{baseUrl}}` variable, and requests the first import left in the todo file
+are not in the suite, so they are not exported.
+
+The same does not hold for every suite, because the importer reads less than
+the exporter writes:
+
+- The importer names credential references itself (`POSTMAN_BEARER_TOKEN`,
+  `POSTMAN_API_KEY`), so `bearer:ORDERS_TOKEN` comes back as
+  `bearer:POSTMAN_BEARER_TOKEN`.
+- A `basic:` reference, a form body and a string body that is not JSON are
+  written for Postman, and the importer puts each of those requests in the todo
+  file.
+- A capture is written, and comes back as a quarantined script with a named,
+  unverified capture prerequisite, not as `capture`.
+- A request exported with no readable assertion comes back in the todo file.
+- The importer rebuilds step ids as lowercase slugs, so `Orders/Get Order`
+  comes back as `orders/get-order`, and it does not know stacks: a step under
+  `{{baseUrl_<stack>}}` comes back as an ordinary relative path.
+
 ## Capture directly from Postman
 
 Importing a local export is offline. The separate, explicit

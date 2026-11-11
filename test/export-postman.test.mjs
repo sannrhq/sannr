@@ -127,6 +127,82 @@ test('MIG-3-01: a suite with path and query inputs, a JSON body, a form body and
   assert.deepEqual(printed.report.credential_variables, ['ORDERS_TOKEN']);
 });
 
+// A collection as Postman writes one: folders, a base-URL variable with a value,
+// declared and constant variables, inherited and per-request auth, the
+// assertion forms the importer translates, a saved example and one request
+// with nothing to assert.
+const sourceCollection = () => {
+  const test = (...lines) => [{ listen: 'test', script: { type: 'text/javascript', exec: lines } }];
+  const url = (path, query) => ({ raw: `{{baseUrl}}${path}${query ? `?${query.map(entry => `${entry.key}=${entry.value}`).join('&')}` : ''}`,
+    host: ['{{baseUrl}}'], path: path.split('/').slice(1), ...(query ? { query } : {}) });
+  return {
+    info: { name: 'Round Trip', schema: SCHEMA },
+    auth: { type: 'bearer', bearer: [{ key: 'token', value: '{{accessToken}}', type: 'string' }] },
+    variable: [{ key: 'baseUrl', value: 'https://orders.example.test' }, { key: 'orderId', value: '' }, { key: 'expand', value: '' },
+      { key: 'title', value: '' }, { key: 'region', value: 'north' }],
+    item: [
+      { name: 'Orders', item: [
+        { name: 'Get order', request: { method: 'GET', header: [{ key: 'Accept', value: 'application/json' }],
+          url: url('/orders/{{orderId}}', [{ key: 'expand', value: '{{expand}}' }, { key: 'region', value: '{{region}}' }]) },
+          event: test('pm.test("status", function () { pm.response.to.have.status(200); });',
+            'pm.test("shape", function () {', '  const body = pm.response.json();', '  pm.expect(body.data.id).to.exist;',
+            '  pm.expect(body.data.items[0].sku).to.be.a("string");', '  pm.expect(body.data.state).to.eql("open");',
+            '  pm.expect(body.data.archived).to.not.eql(true);', '  pm.expect(body.data.deleted_at).to.not.exist;',
+            '  pm.expect(body.data).to.have.property("total-cents");', '});',
+            'pm.test("headers", function () {', '  pm.response.to.have.header("Content-Type");',
+            '  pm.expect(pm.response.headers.get("Content-Type")).to.include("application/json");',
+            '  pm.expect(pm.response.headers.get("X-Region")).to.eql("north");', '});') },
+        { name: 'Create order', request: { method: 'POST', header: [{ key: 'Content-Type', value: 'application/json' }],
+          body: { mode: 'raw', raw: JSON.stringify({ title: '{{title}}', quantity: 2, options: { gift: true, tags: ['a', 'b'] } }), options: { raw: { language: 'json' } } },
+          url: url('/orders') },
+          event: test('pm.test("created", function () {', '  pm.expect(pm.response.code).to.be.above(199);', '  pm.expect(pm.response.code).to.be.below(300);',
+            '  pm.expect(pm.response.json().data.quantity).to.eql(2);', '});') },
+      ] },
+      { name: 'Status', item: [
+        { name: 'Health', request: { method: 'GET', auth: { type: 'noauth' }, header: [], url: url('/health') },
+          event: test('pm.test("up", function () { pm.expect(pm.response.code).to.eql(200); });') },
+        { name: 'Metrics', request: { method: 'GET', header: [], url: url('/metrics'),
+          auth: { type: 'apikey', apikey: [{ key: 'key', value: 'X-Metrics-Key', type: 'string' }, { key: 'value', value: '{{metricsKey}}', type: 'string' }, { key: 'in', value: 'header', type: 'string' }] } },
+          response: [{ name: 'ok', code: 200, status: 'OK', body: '{"synthetic":"example"}' }] },
+        { name: 'Unchecked', request: { method: 'GET', header: [], url: url('/unchecked') } },
+      ] },
+    ],
+  };
+};
+
+test('MIG-3-02: an imported collection, exported and imported again, gives an equivalent suite', t => {
+  const { root } = project(t);
+  const suitesIn = name => JSON.parse(readFileSync(join(root, LAYOUT.suites, `${name}.json`), 'utf8')).requests;
+  // What "equivalent" means here: the same steps in the same order, each with
+  // the same request and the same assertions. Provenance notes may differ.
+  const comparable = steps => steps.map(({ id, method, path, params, headers, body, auth, expect }) => ({ id, method, path, params, headers, body, auth, expect }));
+
+  writeFileSync(join(root, 'source.postman_collection.json'), JSON.stringify(sourceCollection()));
+  const first = run(root, 'import', 'source.postman_collection.json', '--suite', 'first');
+  assert.equal(first.status, 0, first.stderr);
+  const exported = run(root, 'export', 'postman', '--suite', 'first', '--out', 'exported.postman_collection.json', '--json');
+  assert.equal(exported.status, 0, exported.stderr);
+  const second = run(root, 'import', 'exported.postman_collection.json', '--suite', 'second');
+  assert.equal(second.status, 0, second.stderr);
+
+  const before = suitesIn('first'), after = suitesIn('second');
+  assert.deepEqual(comparable(after), comparable(before));
+
+  // The comparison is only worth something if the first import carried the
+  // material: every runnable request, its inputs, its auth and its assertions.
+  assert.deepEqual(before.map(step => step.id), ['orders/get-order', 'orders/create-order', 'status/health', 'status/metrics']);
+  assert.equal(before[0].path, '/orders/{orderId}');
+  assert.deepEqual(before[0].params, { expand: '{expand}', region: 'north' });
+  assert.equal(before[0].expect.length, 10);
+  assert.deepEqual(before[1].body, { title: '{title}', quantity: 2, options: { gift: true, tags: ['a', 'b'] } });
+  assert.deepEqual(before.map(step => step.auth), ['bearer:POSTMAN_BEARER_TOKEN', 'bearer:POSTMAN_BEARER_TOKEN', 'none', 'header:X-Metrics-Key:POSTMAN_API_KEY']);
+  assert.deepEqual(before[3].expect, [{ status: 200 }]);
+  // Nothing was dropped on the way out: every step and assertion was written.
+  const { counts } = JSON.parse(exported.stdout).report;
+  assert.deepEqual({ written: counts.written, left_out: counts.left_out, assertions_left_out: counts.assertions_left_out }, { written: 4, left_out: 0, assertions_left_out: 0 });
+  assert.equal(counts.assertions_written, before.reduce((sum, step) => sum + step.expect.length, 0));
+});
+
 test('MIG-3-04: a non-HTTP step and an assertion the importer cannot read back are reported with reasons, and the rest is written', t => {
   const { root } = project(t);
   saveSuite(root, 'mixed', [
