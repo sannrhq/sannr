@@ -10,6 +10,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
 
 ## [Unreleased]
 
+- A Postman path variable (`/orders/:orderId` with a value under the URL's
+  `variable` list) is now imported as Postman sends it. Before, the importer
+  did not read it: a step kept `:orderId` in its path, a run sent that text,
+  and the step passed when the server answered 200. Now the value takes the
+  segment's place; a value that is one `{{variable}}` makes the segment that
+  variable; with no value the request is not a step and waits for a value. A
+  value that would have to be encoded is not guessed at, and the request
+  stays in the todo file. A collection with no such segment imports to the
+  same bytes as before.
 - A Postman request with no test can now be sent after an import. When the
   import names an environment, each complete request of the todo file (one
   that lacks only a check, or the value of a variable) is also written as a

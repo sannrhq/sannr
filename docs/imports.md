@@ -87,6 +87,7 @@ manual work, never approximated.
 | collection | one suite (name from `info.name` or `--suite`) | preserved |
 | folder nesting | flattened step ids `folder/request-name` | transformed |
 | `url` with declared base variables or an absolute host | one origin keeps relative paths; several origins keep absolute paths and need explicit runtime bindings | transformed |
+| a path variable (`/orders/:orderId` with a value under the URL's `variable` list) | the value takes the segment's place (`/orders/1042`); a value that is one `{{variable}}` makes the segment that variable; with no value the segment is a variable with no value, named after the path variable, so the request is not a step; a value that would have to be encoded, or a name that cannot be a variable's, makes the request needs-work | transformed / needs-work |
 | headers and query parameters | safe literals kept; an omitted credential or unresolved value makes the request needs-work | preserved / needs-work |
 | raw JSON body | `body` object | preserved |
 | urlencoded / formdata | `body` where expressible | transformed |
@@ -485,6 +486,10 @@ the exporter writes:
   and environments; its plan, and a comment in a private file it creates,
   name `ordersKey` as a variable typed secret that no request reads.
 - A request exported with no readable assertion comes back in the todo file.
+- A Postman path variable does not come back as one. The import writes its
+  value into the path, or makes it a variable, and export writes what the
+  suite holds: `/orders/1042` or `/orders/{{orderId}}`, never `/orders/:orderId`
+  with a `variable` list.
 - A request with no check that had an auth block of its own in the first
   collection comes back under the collection's block when its reference is the
   environment's, so the inherited-authentication note on its todo entry
@@ -1017,7 +1022,6 @@ these:
 | `IMPORT_REQUEST_OUTSIDE_BASE_PATH` | its URL is not under the environment's base URL |
 | `IMPORT_REQUEST_HOST_UNKNOWN` | its URL names no host, or opens with a variable this import cannot tie to the environment's base URL |
 | `IMPORT_REQUEST_PATH_NOT_REPRODUCIBLE` | a literal part of its path would be encoded differently when sent |
-| `IMPORT_REQUEST_PATH_VARIABLE` | its path uses a Postman path variable (`:name`), which the importer does not convert |
 | `IMPORT_REQUEST_LISTING_LIMIT` | the saved-request listing reads at most 500 files; requests are written in the collection's order until it is full |
 | `IMPORT_REQUEST_KEPT` | a saved request no import wrote is already at its reference |
 | a `SAVED_…` code | the saved-request format refused it: `SAVED_REQUEST_LIMIT` (more than 100 inputs or 128 KiB), `SAVED_HEADER_REFUSED` (`Host`, `Connection`, `Content-Length`, `Transfer-Encoding`, `Proxy-…`), `SAVED_REQUEST_FIELD` (a field name it cannot bind), `SAVED_OPERATION_NOT_DECLARED` (the stack's contract does not declare the method and path), `SAVED_BINDING_TYPE` (the contract types a parameter as something other than text; an imported path, query or header value is a string), and the others that format has |

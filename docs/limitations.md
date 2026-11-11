@@ -85,15 +85,18 @@ see [SUPPORT.md](../SUPPORT.md).
   environment (`--environment-file` or `--environment-name`) and the request
   is complete: it is then also a saved request. Form data, urlencoded and raw
   bodies that are not JSON, Basic authentication, credential headers, a
-  Postman path variable (`:name`), a request to a second host and a request
+  request to a second host and a request
   under a second credential are not written; each stays in the todo file with
   a code. Sending a saved request runs no assertion. See
   [requests without a test](imports.md#requests-without-a-test).
-- The importer does not read Postman path variables (`/orders/:orderId` with
-  a value under the URL's `variable` list). A request with a test that uses
-  one becomes a step whose path keeps `:orderId` as written, and a run sends
-  that text. A request with no test that uses one is not written as a saved
-  request (`IMPORT_REQUEST_PATH_VARIABLE`).
+- A Postman path variable (`/orders/:orderId`) is imported as its value, not
+  as a path variable: the value under the URL's `variable` list takes the
+  segment's place, a value that is one `{{variable}}` makes the segment that
+  variable, and with no value the request waits for one (it is not a step; with
+  an environment named it is a saved request with a path input of that name).
+  A value that would have to be encoded to stand in a path is not guessed at:
+  the request stays in the todo file. No request is sent with `:orderId` in
+  its path. Export writes the value or the variable, never the `:name` form.
 - A saved request names one environment, so an imported one is bound to the
   one the import chose. An environment holds one credential reference: a
   request with another reference, or marked "No Auth" beside one, is not

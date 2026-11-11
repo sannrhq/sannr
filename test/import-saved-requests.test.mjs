@@ -339,7 +339,7 @@ test("MIG-4-07: a request that cannot be a saved request stays in the todo file 
   const report = savedReport(root, flags);
   const expected = { "other-key": "IMPORT_REQUEST_REFERENCE_MISMATCH", public: "IMPORT_REQUEST_NO_AUTH_BESIDE_REFERENCE", "text-body": "IMPORT_REQUEST_BODY_UNSUPPORTED",
     "transport-header": "SAVED_HEADER_REFUSED", "many-fields": "SAVED_REQUEST_LIMIT", "odd-segment": "IMPORT_REQUEST_PATH_NOT_REPRODUCIBLE",
-    "path-variable": "IMPORT_REQUEST_PATH_VARIABLE", "no-host": "IMPORT_REQUEST_HOST_UNKNOWN" };
+    "no-host": "IMPORT_REQUEST_HOST_UNKNOWN" };
   const todo = json(root, ".sannr/stacks/suites/orders.todo.json").map((entry) => entry.id);
   for (const [id, code] of Object.entries(expected)) {
     assert.deepEqual(reasonOf(report, id), [code]);
@@ -348,7 +348,9 @@ test("MIG-4-07: a request that cannot be a saved request stays in the todo file 
     assert.ok(imported.stdout.includes(`(${code})`), "the printed report gives the reason");
   }
   assert.match(imported.stdout, /an environment holds one reference/);
-  assert.deepEqual(report.counts, { checked: 1, saved: 1, needs_work: 8, complete_unchecked: 8 });
+  assert.deepEqual(report.counts, { checked: 1, saved: 2, needs_work: 7, complete_unchecked: 8 });
+  // A Postman path variable with no value is a path input of that name.
+  assert.equal(json(root, ".sannr/requests/orders/path-variable.json").request.path, "/orders/{orderId}");
   const shown = JSON.parse(cli(root, ["saved", "show", "orders/fine"]).stdout);
   assert.equal(shown.readiness.state, "inputs_required", "the written request is one the product reads as valid");
 
@@ -383,6 +385,42 @@ test("MIG-4-07: a request that cannot be a saved request stays in the todo file 
   const pair = write(folder, "pair.postman_collection.json", { info: { name: "Pair", schema: SCHEMA }, item: [item("First", "GET", `${server.origin}/first`), item("Second", "GET", `${server.origin}/second`)] });
   const limited = savedReport(full, ["import", pair, "--environment-name", "dev"]);
   assert.deepEqual(limited.items.map((entry) => [entry.id, entry.outcome, entry.reasons]), [["first", "saved", []], ["second", "needs-work", ["IMPORT_REQUEST_LISTING_LIMIT"]]]);
+});
+
+test("MIG-5-00: a Postman path variable is sent as its value, as the variable it names, or not at all until it has a value; never as :name", async (t) => {
+  const root = project(t), folder = downloads(t), server = await api(t);
+  const pathVariable = (name, raw, value) => checked({ name, request: { method: "GET", url: { raw, ...(value === undefined ? {} : { variable: [{ key: "orderId", value }] }) } } });
+  const source = write(folder, "orders.postman_collection.json", { info: { name: "Orders", schema: SCHEMA }, item: [
+    pathVariable("Literal", "{{baseUrl}}/orders/:orderId", "o-17"),
+    pathVariable("By variable", "{{baseUrl}}/orders/:orderId/items?expand=1", "{{orderRef}}"),
+    pathVariable("No value", "{{baseUrl}}/orders/:orderId/notes"),
+    pathVariable("Odd value", "{{baseUrl}}/orders/:orderId/audit", "a b"),
+  ] });
+  const environmentFile = write(folder, "dev.postman_environment.json", environment("Dev", [variable("baseUrl", server.origin), variable("orderRef", "")]));
+  const flags = ["import", source, "--environment-file", environmentFile];
+  const imported = cli(root, flags);
+  assert.equal(imported.status, 0, imported.stderr);
+
+  const steps = json(root, ".sannr/stacks/suites/orders.json").requests;
+  assert.deepEqual(steps.map((step) => [step.id, step.path]), [["literal", "/orders/o-17"], ["by-variable", "/orders/{orderRef}/items"]]);
+  // With no value the request waits for one: it is not a step, and it is a saved request with a path input of that name.
+  const report = savedReport(root, flags);
+  assert.equal(report.items.find((entry) => entry.id === "no-value").outcome, "saved");
+  assert.deepEqual(json(root, ".sannr/requests/orders/no-value.json").request.bindings.path, { orderId: { $input: "orderId" } });
+  // A value that would have to be encoded is not guessed at.
+  assert.deepEqual(reasonOf(report, "odd-value"), ["IMPORT_REQUEST_URL_UNSUPPORTED"]);
+
+  const local = join(root, ".sannr/stacks/orders/local/dev.env");
+  writeFileSync(local, readFileSync(local, "utf8").replace(/^orderRef=$/m, "orderRef=ref-9"));
+  const run = await cliAsync(root, ["suite", "run", "orders", "--env", "dev"]);
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  const refused = await savedRun(root, "orders", "orders/no-value");
+  assert.equal(refused.body.error.code, "SAVED_INPUT_MISSING");
+  write(root, valuesPath("orders", "orders/no-value"), JSON.stringify({ orderId: "o-42" }));
+  assert.equal((await savedRun(root, "orders", "orders/no-value")).status, 0);
+  assert.deepEqual(server.seen.map((entry) => entry.path), ["/orders/o-17", "/orders/ref-9/items", "/orders/o-42/notes"]);
+  // Nothing written and nothing sent holds the `:name` form.
+  for (const file of committable(root)) assert.ok(!text(root, file).includes(":orderId"), `${file} holds no path variable`);
 });
 
 test("MIG-4-08: importing again changes nothing, keeps a saved request a person edited, and in a values file keeps an edited value, adds a new name and drops one no longer declared", (t) => {
