@@ -81,6 +81,11 @@ see [SUPPORT.md](../SUPPORT.md).
   everything else is quarantined by name in the loss report, and requests
   without a usable assertion stay in the todo file. A successful import is not
   evidence that the API passed anything. Details in [imports](imports.md).
+- Postman test statements translate only in the forms listed under
+  [Postman assertion coverage](imports.md#postman-assertion-coverage). Checks
+  inside a loop or a condition, inclusive comparisons (`at.least`, `at.most`,
+  `within`), emptiness with no known type, response time, raw body text and
+  schema validators have no exact suite clause and are reported, not converted.
 - Bruno pre-request and post-response scripts, settings and unsupported
   assertion forms are reported, not converted.
 

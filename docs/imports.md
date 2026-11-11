@@ -205,6 +205,63 @@ with a named reason. This includes unsupported own authentication; a no-auth
 request instead carries the explicit absence requirement described above.
 Requests without a usable assertion also remain todo.
 
+## Postman assertion coverage
+
+A Postman test script is read one statement at a time and never run. A
+statement becomes a clause only when the clause is red and green on the same
+responses as the statement. Everything else is quarantined by name under the
+`pm.test` it came from.
+
+| statement | clause |
+|---|---|
+| `pm.response.to.have.status(200)`, `pm.expect(pm.response.code).to.eql(200)` | `{"status": 200}` |
+| `pm.expect(pm.response.code).to.be.above(199)`, `.below(300)` | `{"status": true, "gt": 199}` / `{"status": true, "lt": 300}` |
+| `pm.response.to.have.header("X")`, `pm.expect(pm.response.headers.get("X")).to.exist` | `{"header": "X", "exists": true}` |
+| `pm.expect(pm.response.headers.get("X")).to.eql("v")`, `.to.include("v")` | `{"header": "X", "equals": "v"}` / `{"header": "X", "matches": …}` (literal escaped) |
+| on a response field: `to.exist`, `to.not.exist` | `{"json": …, "exists": true}` / `false` |
+| `to.eql(x)`, `to.equal(x)`, `to.not.eql(x)` with a string, number, boolean or `null` | `{"json": …, "equals": x}` / `"not_equals"` |
+| `to.be.a("type")`, `to.be.an("type")` | `{"json": …, "type": …}` |
+| `to.have.property("key")` | `{"json": "….key", "exists": true}` |
+| a type, then `not.empty` | `{"json": …, "type": "array", "not_equals": []}`; `""` for a string, `{}` for an object |
+| a type, then `lengthOf.at.least(1)` | the same clause as `not.empty`, for an array or a string |
+| a type, then `lengthOf(n)` | `{"json": …, "type": …, "length": n}`, for an array or a string |
+| a type, then `lengthOf.at.least(0)` | the type clause alone |
+
+A response field is `pm.response.json()` followed by property names and
+numeric indexes, or a variable declared from one (`const body =
+pm.response.json()`). Parts of one chain are joined by `.and`; the typed rows
+also accept `to.exist` in front, `to.have.property("key")` in front (the check
+then applies to that key), Chai's linking words (`that`, `is`, `with`, `which`)
+and a trailing message argument. The legacy forms `tests["name"] =
+responseCode.code === 200` and `responseHeaders` comparisons translate as
+before.
+
+The typed rows put the type and the check in one clause on purpose. Emptiness
+and length mean different things for a string, an array and an object, so
+`not.empty` alone has no clause; `{"type": "array", "not_equals": []}` is "an
+array, and not the empty one", which is what the chain asserts. The same check
+with no type in its own chain translates only when an earlier statement of the
+same `pm.test` function, or of the script's top level before it, asserted that
+field's type as an array, string or object and no unrecognized statement ran in
+between. A failed Chai assertion throws, so the later statement only ever runs
+on a value of that type; the clause still carries the type.
+
+Recognized assertions with no exact clause are quarantined with a reason that
+names the form and never its arguments:
+
+- `at.least`, `at.most` and `within` on a number: the suite has `gt` and `lt`
+  and no inclusive comparison, and `gt` is not substituted.
+- emptiness or length with no known array, string or object type.
+- `lengthOf.at.least(n)` for `n` above 1.
+- a response-time comparison: the suite has no timing target.
+
+Such a statement only reads the response and compares it with literals, so the
+statements after it still translate. Any other unrecognized statement, a loop
+or a condition included, ends translation for later statements in that function
+that read the response through a variable, because it may have reassigned it;
+those are quarantined too. Loops over response arrays, conditions, raw body
+text checks and schema validators have no suite equivalent.
+
 ## Bruno assertion coverage
 
 A Chai chain in a `tests` block asserts something about one target. A suite

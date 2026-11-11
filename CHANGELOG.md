@@ -10,6 +10,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
 
 ## [Unreleased]
 
+- `import` translates more of a Postman test script, only where the suite
+  clause is exactly the statement: a type followed by `not.empty`,
+  `lengthOf.at.least(1)` or `lengthOf(n)` becomes one clause that carries the
+  type and the check together (`{"type": "array", "not_equals": []}`), also
+  when an earlier statement of the same test asserted the type. Inclusive
+  comparisons, emptiness with no known type and response-time checks are now
+  quarantined with a reason that names the form, and a refused assertion no
+  longer stops the statements after it from translating. See "Postman
+  assertion coverage" in `docs/imports.md`.
 - `view --open` on Windows hands the written page to PowerShell's `Start-Process`,
   the opener the Workbench already used (now shared in `lib/os-open.mjs`), instead
   of explorer.exe, which exits 1 after a successful open and so made every
