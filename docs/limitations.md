@@ -142,12 +142,12 @@ see [SUPPORT.md](../SUPPORT.md).
   a release that does not know the key.
 - Bruno pre-request and post-response scripts, settings and unsupported
   assertion forms are reported, not converted.
-- Export writes Postman Collection v2.1 only, from one suite at a time, and
-  HTTP requests only. Non-HTTP steps, multipart and file bodies and `finally`
+- Export writes Postman Collection v2.1 only, from one suite or one stack's
+  saved requests at a time, and HTTP requests only. Non-HTTP steps, multipart and file bodies and `finally`
   cleanup steps are left out; assertions the importer could not read back,
   polling and pagination are reported, not written. The product tests check
   the written structure, not how the file behaves inside the Postman app. See
-  [export a suite to Postman](imports.md#export-a-suite-to-postman).
+  [export to Postman](imports.md#export-to-postman).
 
 ## Discovery and maps
 

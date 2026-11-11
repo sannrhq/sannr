@@ -307,6 +307,72 @@ test('MIG-3-04: a non-HTTP step and an assertion the importer cannot read back a
   assert.equal(existsSync(join(root, 'empty.json')), false);
 });
 
+test('MIG-3-05: the saved requests of one stack export as items with variables for their typed inputs', t => {
+  const { root } = project(t);
+  const stack = (name, document, contract) => {
+    const folder = join(root, LAYOUT.collection, name);
+    mkdirSync(folder, { recursive: true });
+    if (contract) writeFileSync(join(folder, 'openapi.json'), JSON.stringify(contract));
+    writeFileSync(join(folder, 'stack.json'), JSON.stringify({ v: 1, name, default_environment: 'local', ...(contract ? { contract: 'openapi.json' } : {}), environments: { local: document } }));
+  };
+  stack('orders', { baseUrl: 'https://orders.example.test', auth: 'bearer:ORDERS_TOKEN' }, { openapi: '3.0.3', info: { title: 'Orders', version: '1' }, paths: {
+    '/orders/{id}': { get: { parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } },
+      { name: 'detail', in: 'query', schema: { type: 'string', enum: ['compact', 'full'] } }, { name: 'limit', in: 'query', schema: { type: 'integer' } },
+      { name: 'x-request-note', in: 'header', schema: { type: 'string' } }], responses: { 200: { description: 'ok' } } } },
+    '/orders': { post: { requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['title'], properties: {
+      title: { type: 'string' }, quantity: { type: 'integer' }, gift: { type: 'boolean' }, tags: { type: 'array', items: { type: 'string' } } } } } } }, responses: { 201: { description: 'created' } } } },
+    '/sessions': { post: { requestBody: { required: true, content: { 'application/x-www-form-urlencoded': { schema: { type: 'object', required: ['device'], properties: { device: { type: 'string' } } } } } }, responses: { 200: { description: 'ok' } } } },
+  } });
+  stack('billing', { baseUrl: 'https://billing.example.test' });
+  const create = document => {
+    writeFileSync(join(root, 'saved-input.json'), JSON.stringify(document));
+    const result = run(root, 'saved', 'create', '--file', 'saved-input.json');
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    rmSync(join(root, 'saved-input.json'));
+  };
+  create({ folder: 'orders', name: 'lookup', stack: 'orders', environment: 'local', credentials: ['bearer:ORDERS_TOKEN'],
+    request: { method: 'GET', path: '/orders/{id}', bindings: { path: { id: { $input: 'order_id' } },
+      query: { detail: { $enum: 'compact' }, limit: { $input: 'page_size' } }, headers: { 'x-request-note': { $input: 'private_note' } } } },
+    inputs: { order_id: { type: 'string' }, page_size: { type: 'integer' }, private_note: { type: 'string', sensitive: true, source: { env: 'ORDER_NOTE' } } } });
+  create({ folder: 'orders', name: 'create', stack: 'orders', environment: 'local', credentials: ['bearer:ORDERS_TOKEN'],
+    request: { method: 'POST', path: '/orders', body_type: 'json', bindings: { body: { title: { $input: 'title' }, quantity: { $input: 'quantity' }, gift: { $input: 'gift' }, tags: { $input: 'tags' } } } },
+    inputs: { title: { type: 'string' }, quantity: { type: 'integer' }, gift: { type: 'boolean' }, tags: { type: 'array' } } });
+  create({ folder: 'sessions', name: 'open', stack: 'orders', environment: 'local', credentials: ['bearer:ORDERS_TOKEN'],
+    request: { method: 'POST', path: '/sessions', body_type: 'form', bindings: { body: { device: { $input: 'device_id' } } } }, inputs: { device_id: { type: 'string' } } });
+  create({ folder: 'invoices', name: 'show', stack: 'billing', environment: 'local',
+    request: { method: 'GET', path: '/invoices/{id}', bindings: { path: { id: { $input: 'invoice_id' } } } }, inputs: { invoice_id: { type: 'string' } } });
+
+  const result = runWith({ ORDER_NOTE: 'note-value-2c61' }, root, 'export', 'postman', '--saved', 'orders', '--out', 'orders-saved.json', '--json');
+  assert.equal(result.status, 0, result.stderr);
+  const { report } = JSON.parse(result.stdout);
+  assert.deepEqual(report.source, { kind: 'saved-requests', stack: 'orders' });
+  assert.deepEqual(report.items.map(item => [item.id, item.status]), [['orders/create', 'written'], ['orders/lookup', 'written'], ['sessions/open', 'written']]);
+  const text = readFileSync(join(root, 'orders-saved.json'), 'utf8'), collection = JSON.parse(text);
+  assertCollectionStructure(collection);
+  assert.ok(!text.includes('note-value-2c61') && !text.includes('orders.example.test'), 'no input value and no base URL');
+  assert.deepEqual(collection.item.map(folder => [folder.name, folder.item.map(item => item.name)]), [['orders', ['create', 'lookup']], ['sessions', ['open']]]);
+  const [created, lookup, open] = requestsIn(collection.item);
+
+  // Path, query and header inputs are variables; a contract enum is the literal.
+  assert.equal(lookup.request.url.raw, '{{baseUrl}}/orders/{{order_id}}?detail=compact&limit={{page_size}}');
+  assert.deepEqual(lookup.request.header, [{ key: 'x-request-note', value: '{{private_note}}' }]);
+  // In a JSON body a string input is quoted and every other type is bare, so
+  // the body is valid JSON once values are substituted.
+  const filled = created.request.body.raw.replace('{{title}}', 'A title').replace('{{quantity}}', '2').replace('{{gift}}', 'true').replace('{{tags}}', '["a"]');
+  assert.deepEqual(JSON.parse(filled), { title: 'A title', quantity: 2, gift: true, tags: ['a'] });
+  assert.deepEqual(open.request.body, { mode: 'urlencoded', urlencoded: [{ key: 'device', value: '{{device_id}}' }] });
+
+  // Each input is a declared variable with its type and no value.
+  const variables = Object.fromEntries(collection.variable.map(variable => [variable.key, variable]));
+  assert.deepEqual(Object.keys(variables).sort(), ['baseUrl', 'device_id', 'gift', 'order_id', 'page_size', 'private_note', 'quantity', 'tags', 'title']);
+  assert.ok(collection.variable.every(variable => variable.value === ''));
+  assert.deepEqual(['order_id', 'page_size', 'quantity', 'gift', 'tags'].map(key => variables[key].type), ['string', 'number', 'number', 'boolean', 'any']);
+  // The stack's credential reference is one collection auth block; a saved
+  // request has no assertions, so no test script is invented for it.
+  assert.deepEqual(collection.auth, { type: 'bearer', bearer: [{ key: 'token', value: '{{ORDERS_TOKEN}}', type: 'string' }] });
+  assert.ok(requestsIn(collection.item).every(item => item.event === undefined && item.request.auth === undefined));
+});
+
 test('MIG-3-06: an existing file, a destination outside the project and one inside the managed directory are refused by name', t => {
   const { parent, root } = project(t);
   saveSuite(root, 'smoke', [{ id: 'health', method: 'GET', path: '/health', expect: [{ status: 200 }] }]);

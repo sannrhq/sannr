@@ -29,7 +29,7 @@ remembered command.
   save; [saved requests](saved-requests.md) for reuse with the browser closed.
 - [Imports and loss reports](imports.md): Postman, Insomnia, Bruno, Kong, curl
   and OpenAPI into runnable suites, the suite envelope format, and
-  [exporting a suite to Postman](imports.md#export-a-suite-to-postman).
+  [exporting to Postman](imports.md#export-to-postman).
 - [CI setup](ci.md): the optional review-only workflow.
 
 ## Reference

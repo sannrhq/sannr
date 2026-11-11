@@ -71,6 +71,11 @@ missing contract basis. Missing bindings report the required contract field,
 including a body field such as `body.session_token`, instead of only a generic
 binding failure.
 
+`sannr export postman --saved orders --out orders.postman_collection.json`
+writes a stack's saved requests as a Postman Collection v2.1 file, with each
+typed input as a collection variable that has no value. It sends nothing and
+reads no input value; see [export to Postman](imports.md#saved-requests).
+
 ## Format version 1
 
 This is a separate format, not envelope v1. Its fixed

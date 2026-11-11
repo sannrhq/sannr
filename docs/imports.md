@@ -181,27 +181,29 @@ other relationship is made executable. The importer does not reproduce a
 foreign runner, execute scripts, or synthesize credential-carrying chains.
 Newman/Postman CLI run-report ingestion is outside this implementation.
 
-## Export a suite to Postman
+## Export to Postman
 
-Import is not one way. `export postman` writes one saved suite as a Postman
-Collection v2.1 file, for a colleague or customer who stays on that client, and
-reports what the format could not carry:
+Import is not one way. `export postman` writes one saved suite, or the saved
+requests of one stack, as a Postman Collection v2.1 file, for a colleague or
+customer who stays on that client, and reports what the format could not carry:
 
 ```sh
 ./node_modules/.bin/sannr export postman --suite smoke --dry-run
 ./node_modules/.bin/sannr export postman --suite smoke --out smoke.postman_collection.json
+./node_modules/.bin/sannr export postman --saved orders --out orders.postman_collection.json
 ```
 
-The first command prints the report and writes nothing. The second writes the
-one file. Export sends no request. It reads the suite file and, for a
-credential reference only, the committed `stack.json` files: no evidence, no
-environment file, no process variable, and no base URL, static header or
-variable value of an environment. The same input produces the same bytes; the
-file carries no generated id or timestamp.
+The first command prints the report and writes nothing. The others write one
+file each. Export sends no request. It reads the suite file or the saved
+request documents and, for a suite's credential reference only, the committed
+`stack.json` files: no evidence, no environment file, no process variable, and
+no base URL, static header or variable value of an environment. The same input
+produces the same bytes; the file carries no generated id or timestamp.
 
 | Flag | Meaning |
 |---|---|
 | `--suite <name>` | the saved suite to export |
+| `--saved <stack>` | every [saved request](saved-requests.md) of one stack, instead of a suite; exactly one of the two is required |
 | `--out <file>` | the one file to write; its directory must already exist |
 | `--overwrite` | replace an existing file, which is otherwise refused with `EXPORT_FILE_EXISTS` |
 | `--allow-outside-project` | allow a destination outside the project, otherwise refused with `OUTPUT_OUTSIDE_PROJECT` |
@@ -310,6 +312,34 @@ collection can only hold as ordinary tests. `report.withheld_by_design` states
 in every report what a collection never receives: API context notes and
 observations, request evidence and recorded responses, and credential and
 environment values.
+
+### Saved requests
+
+`--saved <stack>` exports every saved request bound to that stack, whatever its
+environment, as a collection named `<stack> saved requests`. Folders come from
+each request's `folder`, in the order `saved list` gives.
+
+| Saved request | Collection v2.1 |
+|---|---|
+| canonical `path` | `{{baseUrl}}` followed by the path |
+| `{"$input": "name"}` in a path, query, header or form field | `{{name}}` |
+| `{"$input": "name"}` in a JSON body | `"{{name}}"` for a string input; bare `{{name}}` for a number, integer, boolean, object, array or null input, so the body is valid JSON once values are substituted |
+| `{"$enum": value}` | the literal, which the contract declares |
+| each declared input | a collection variable with no value, a `type` (`string`, `number`, `boolean`, or `any` for object, array and null) and a description giving the declared type, whether it is sensitive, and the environment variable a `source` names |
+| `credentials` | an auth block that names the variable, as for a suite |
+
+Inputs with the same name in different requests share one collection variable;
+if their types differ its type is `any`. A saved request has no assertions, so
+its item has no test script. A form body that binds a nested field is left out
+with a reason. Files under `.sannr/requests/` that cannot be read as saved
+requests are counted in `report.collection_losses`. No input value is read:
+not from an input file, not from stdin, not from the environment variable a
+`source` names.
+
+A run joins the stack's base URL and the contract path with knowledge of how
+the contract is mounted. Export reads neither, so `baseUrl` is yours to set:
+the stack's base URL when the contract's paths sit below it, or only its
+origin when the contract's paths already include the base path.
 
 ### Round trip
 

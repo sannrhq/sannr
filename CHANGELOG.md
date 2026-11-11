@@ -10,15 +10,17 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
 
 ## [Unreleased]
 
-- `export postman --suite <name> --out <file>` writes a saved suite as a
-  Postman Collection v2.1 file: requests on a `{{baseUrl}}` variable,
-  placeholders as collection variables with no value, credential references
-  (a step's own, else its stack environment's from committed `stack.json`) as
-  variable names inside an auth block, and assertions as `pm.test` scripts in
-  the forms the importer reads back. Its report names every step left out or
-  written with a loss, with the reason. It sends nothing, reads no evidence or
-  environment value, refuses to replace a file without `--overwrite`, and
-  refuses destinations through a link, outside the project or inside `.sannr/`.
+- `export postman` writes a Postman Collection v2.1 file from a saved suite
+  (`--suite <name>`) or from one stack's saved requests (`--saved <stack>`),
+  to `--out <file>`. Requests sit on a `{{baseUrl}}` variable; placeholders and
+  typed inputs become collection variables with no value; a credential
+  reference (a step's own, else its stack environment's from committed
+  `stack.json`) becomes a variable name inside an auth block; assertions become
+  `pm.test` scripts in the forms the importer reads back. The report names
+  every item left out or written with a loss, with the reason. The command
+  sends nothing, reads no evidence or environment value, refuses to replace a
+  file without `--overwrite`, and refuses destinations through a link, outside
+  the project or inside `.sannr/`.
 - `import --environment-file <postman-environment.json>` (repeatable) turns a
   team's Postman environment exports into the stack's environments. The base
   URL and the credential reference go to `stack.json`. A variable Postman
