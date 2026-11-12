@@ -348,7 +348,9 @@ test("MIG-4-07: a request that cannot be a saved request stays in the todo file 
     assert.ok(imported.stdout.includes(`(${code})`), "the printed report gives the reason");
   }
   assert.match(imported.stdout, /an environment holds one reference/);
-  assert.deepEqual(report.counts, { checked: 1, saved: 2, needs_work: 7, complete_unchecked: 8 });
+  // "No host" is not a complete request: the collection does not tie it to
+  // the base URL, so more than a check or a value is missing.
+  assert.deepEqual(report.counts, { checked: 1, saved: 2, needs_work: 7, complete_unchecked: 7 });
   // A Postman path variable with no value is a path input of that name.
   assert.equal(json(root, ".sannr/requests/orders/path-variable.json").request.path, "/orders/{orderId}");
   const shown = JSON.parse(cli(root, ["saved", "show", "orders/fine"]).stdout);

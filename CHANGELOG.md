@@ -24,17 +24,20 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
   reason. A request the collection gave no host is never written under a
   variable that carries one: it is left out and named. `export postman
   --saved` is unchanged.
-- An import with `--environment-name`, or with environment files that define
-  no variable a URL opens with, takes the host the collection spells out as
-  the environment's base URL. Only the requests that name that host are now
-  attached to it. A request the collection gives no host (its URL opens with
-  a variable nothing gives a value, is empty, or is a bare word) stays in
-  the todo file with `IMPORT_REQUEST_HOST_UNKNOWN`, with a test or without,
-  and is neither a suite step nor a saved request. Before, such a request
-  with a test became a step, and `suite run` sent it to the spelled-out host
-  with the environment's credential. Pass an environment file that defines
-  the variable to give those requests a host. An import with no environment
-  and a request that names another host are unchanged.
+- An import with environments (`--environment-file` or `--environment-name`)
+  attaches a request to an environment's base URL only where the collection
+  ties it there: its URL names the host that became the base URL, or opens
+  with the base URL variable. A request with no host of its own (a path
+  only, a bare word, an empty URL, or, beside a spelled-out host, a variable
+  nothing gives a value) stays in the todo file with
+  `IMPORT_REQUEST_HOST_UNKNOWN`, with a test or without, and is neither a
+  suite step nor a saved request. Before, such a request with a test became
+  a step, and `suite run` sent it to the environment's base URL with the
+  environment's credential. Give its URL a host, or open it with a variable
+  an environment file defines, to make it runnable. The import report no
+  longer tells a person to add a check to such an entry. An import with no
+  environment, a request that names another host and one that opens with
+  another variable are unchanged.
 - An import with environments records, for each environment, where its base
   URL came from (`collection`, `environment` or `globals`) and a SHA-256 of
   it, as `base_url` in `<suite>.environment-facts.json`, and under

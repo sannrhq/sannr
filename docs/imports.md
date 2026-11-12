@@ -317,14 +317,13 @@ A request the import recorded as having no host of its own (`host_unknown` in
 the record: its URL named no host, or opened with a variable that is not the
 base URL variable) is never written under a variable that carries the host,
 because one value on the variable would send it to a host the collection
-never gave it. An import with `--environment-name` already leaves such a
-request in the todo file, and the export names it there among the requests it
-does not write. Where an import still made it a step or a complete request
-(the base URL comes from a variable an environment file defines, and one
-environment takes the collection's value for it), the export leaves it out
-when it writes the host, lists it as `left-out` with the reason, and says how
-many in `report.base_url_variable.value.requests_left_out`. A step a person
-added to the suite is not on the import's list and is written as it stands.
+never gave it. An import with environments leaves such a request in the todo
+file, and the export names it there among the requests it does not write. If
+a person moves one into the suite by hand it is theirs to run, and it is
+still on the import's list: the export leaves that step out when it writes
+the host, lists it as `left-out` with the reason, and says how many in
+`report.base_url_variable.value.requests_left_out`. A step a person added
+that the import never saw is not on the list and is written as it stands.
 
 In every other case the variable is written with no value, as before, and the
 export still succeeds. `report.base_url_variable.value` says which:
@@ -850,19 +849,32 @@ host are left as the importer leaves them without environments, with that
 host in their path, and none of them is written as a saved request. When the
 collection spells out no host either, the environment is not created.
 
-That host belongs to the requests that name it. A request the collection
-gives no host is not attached to it: one whose URL opens with a variable
-nothing gives a value (`{{baseUrl}}/orders` in a collection whose login
-request spells out another host), an empty URL, or a bare word. With a test
-or without, such a request stays in the todo file with
-`IMPORT_REQUEST_HOST_UNKNOWN`, is not a suite step and not a saved request,
-is named in the import report, and nothing sends it. Before, a request like
-that with a test became a step and was sent to the spelled-out host with the
-environment's credential. To give those requests a host, pass an environment
-file that defines the variable their URL opens with: the base URL then comes
-from that variable, and every request under it is a step or a saved request
-as before. An import with no environment is unchanged, and so is a request
-that names another host.
+#### A request the collection gives no host
+
+An import with environments attaches a request to an environment's base URL
+only where the collection ties it there: its URL names the host that became
+the base URL, or it opens with the base URL variable. Any other request with
+no host of its own is not attached:
+
+- a URL that is a path only (`/status`), a bare word, or empty;
+- where the base URL is a host the collection spells out, also a URL that
+  opens with a variable nothing gives a value (`{{baseUrl}}/orders` in a
+  collection whose login request spells out another host).
+
+With a test or without, such a request stays in the todo file with
+`IMPORT_REQUEST_HOST_UNKNOWN`. It is not a suite step and not a saved
+request, the import report names it and counts it, and nothing sends it. The
+report's line about the todo file then says that a check does not make those
+entries runnable, and each entry's own `todo` text says what does. Before,
+such a request with a test became a step and was sent to the environment's
+base URL with its credential.
+
+To give those requests a host, give their URL one, or open it with the
+variable an environment file defines: the base URL then comes from that
+variable for every request under it. A request that names another host, or
+opens with another variable, keeps the reason it had. An import with no
+environment is unchanged, and so is one that takes no base URL at all (no
+host spelled out, and no file defines the variable the URLs open with).
 
 An environment supplies the base URL when it defines that variable, enabled,
 as an absolute `http` or `https` URL without user information, query or
@@ -1134,7 +1146,7 @@ leaves the request in the todo file only:
 | `IMPORT_REQUEST_URL_UNSUPPORTED` | has user information in its URL, or a host that is not a URL |
 | `IMPORT_REQUEST_HOST_VARIABLE` | takes its host from a variable nothing defines, from one that is not the stack's base URL variable, or names no host in a collection that spells out several |
 | `IMPORT_REQUEST_OTHER_HOST` | spells out a host where the stack takes its base URL from a variable |
-| `IMPORT_REQUEST_HOST_UNKNOWN` | names no host of its own (its URL opens with a variable nothing gives a value, is empty, or is a bare word) where the environment's base URL is a host other requests spell out; with a test or without, it is not sent there |
+| `IMPORT_REQUEST_HOST_UNKNOWN` | names no host of its own and is not tied to the environment's base URL: its URL is a path only, a bare word or empty, or, where the base URL is a host other requests spell out, opens with a variable nothing gives a value. With a test or without, it is not sent there (see [a request the collection gives no host](#a-request-the-collection-gives-no-host)) |
 | `IMPORT_REQUEST_SOURCE_UNSUPPORTED` | sits deeper in the collection than the importer reads |
 
 A complete request is written only when the bound environment can send it as

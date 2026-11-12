@@ -161,13 +161,17 @@ see [SUPPORT.md](../SUPPORT.md).
   out a host: the host most requests name becomes its base URL. It supplies
   no variable, so a collection whose requests open with an undefined
   `{{baseUrl}}` needs an environment file.
-- Where the base URL is a host the collection spells out, only the requests
-  that name that host are attached to it. A request with no host of its own
-  (its URL opens with a variable nothing gives a value, is empty, or is a
-  bare word) stays in the todo file with `IMPORT_REQUEST_HOST_UNKNOWN`,
-  with a test or without, until an environment file defines the variable it
-  opens with or a person gives it a host. A URL with a host and no scheme
-  (`api.example.test/v1/orders`) is read as a path, not as that host.
+- An import with environments attaches a request to an environment's base
+  URL only where the collection ties it there: its URL names the host that
+  became the base URL, or opens with the base URL variable. A request with
+  no host of its own (a path only, a bare word, an empty URL, or a variable
+  nothing gives a value) stays in the todo file with
+  `IMPORT_REQUEST_HOST_UNKNOWN`, with a test or without, until its URL has
+  a host or opens with a variable an environment file defines. A URL with a
+  host and no scheme (`api.example.test/v1/orders`) is read as a path, not
+  as that host. An import that takes no base URL at all is not covered: if
+  the stack already has that environment, a request with a path only and a
+  test is still a step there.
 - A stack environment has one base URL. With `--environment-file`, a request
   that takes its host from a second variable, or spells out a host, goes to
   the todo file instead of being sent to the base URL.
