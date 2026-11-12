@@ -66,9 +66,10 @@ for the assertion rules imported suites run under.
   `saved_requests` (for each, its reference, its id and the digest of the
   document as written) and the `stack` the environments went to.
 - **With `--environment-file` or `--environment-name` only**: the stack's environments in `stack.json`,
-  one private file per environment, and a names-only record
-  (`<name>.environment-facts.json`). See
-  [Postman environments](#postman-environments).
+  one private file per environment, and a record of what each environment
+  file defined and where each environment's base URL came from
+  (`<name>.environment-facts.json`: names and a digest, no value and no URL).
+  See [Postman environments](#postman-environments).
 
 The importer never modifies the source file, and the same source with the same
 flags produces byte-identical output. Values matching credential shapes are
@@ -210,16 +211,19 @@ customer who stays on that client, and reports what the format could not carry:
 The first command prints the report and writes nothing. The others write one
 file each. Export sends no request. Its input is committed structure: the suite
 file or the saved request documents; the stack files (`stack.json` for a
-suite's credential reference; `stack.json` and the bound contract when saved
-requests are validated as they are read); and, for a suite, what an import
-left beside it: the names-only record (`<suite>.environment-facts.json`),
-from which export takes one thing, the name of the base URL variable; the
+suite's credential reference and its environment's base URL; `stack.json` and
+the bound contract when saved requests are validated as they are read); and,
+for a suite, what an import left beside it: the record of its environments
+(`<suite>.environment-facts.json`), from which export takes the name of the
+base URL variable and where each environment's base URL came from; the
 todo file (`<suite>.todo.json`); and the provenance manifest
 (`<suite>.provenance.json`), which says which requests of the todo file are
 complete and in what order the collection had them. Evidence, an environment's private file and
-input files are never opened, and no credential value, input value, base URL,
-static header or environment variable value is written. The same input
-produces the same bytes; the file carries no generated id or timestamp.
+input files are never opened, and no credential value, input value, static
+header or environment variable value is written. A base URL is written in one
+case only: [a host the imported collection itself held](#the-host-a-collection-spelled-out).
+The same input produces the same bytes; the file carries no generated id or
+timestamp.
 
 | Flag | Meaning |
 |---|---|
@@ -245,7 +249,7 @@ no file and exits 1 with `EXPORT_EMPTY`.
 |---|---|
 | suite name, `description` | `info.name`, `info.description`; `info.schema` is the v2.1.0 schema URL |
 | step id `folder/request-name` | folders and a request named `request-name`, in the suite's order |
-| relative `path` | the base URL variable followed by the path: `{{baseUrl}}`, or the name an import recorded (below); a step that names a different stack than its suite uses `{{baseUrl_<stack>}}` |
+| relative `path` | the base URL variable followed by the path: `{{baseUrl}}`, or the name an import recorded (below); a step that names a different stack than its suite uses `{{baseUrl_<stack>}}`. The variable has a value only for [a host the collection itself held](#the-host-a-collection-spelled-out) |
 | absolute `path` | kept as written, origin included |
 | `{name}` placeholder in a path, query value, header value or body | `{{name}}`, declared as a collection variable with an empty value |
 | `params`, `headers` | `url.query` and `header` entries |
@@ -275,8 +279,64 @@ Neither fallback is silent. `report.base_url_variable` gives the `name`, the
 `basis` (`recorded` or `default`) and, for `default`, the `reason`; the printed
 report says the same in one line; and a refused name is also listed under
 `report.collection_losses`. A recorded value that is not a variable name is
-never repeated. Export reads no other field of the record. Saved requests
-always use `{{baseUrl}}`.
+never repeated. Saved requests always use `{{baseUrl}}`, with no value.
+
+#### The host a collection spelled out
+
+A collection that holds its own host, written out in its request URLs or as
+the value of a collection variable, is imported with relative paths and the
+host as the environment's `baseUrl`. `export postman --suite` gives that host
+back as the value of the base URL variable, so the exported file can be
+imported again, or opened in Postman, without an environment that defines it.
+Requests are written as `{{baseUrl}}<path>` either way; no request URL gains
+a host, and a Postman environment that defines the variable overrides the
+value.
+
+The value is the `baseUrl` of the stack environment the suite runs against
+(the one it names, else the stack's default), exactly as `stack.json` holds
+it, and it is written only when all of this holds:
+
+- the suite names a stack (for an import that left no suite file, its
+  manifest does), and that stack and environment are configured;
+- the import's record beside the suite is for this suite and this stack, and
+  says that environment's base URL came from the collection (`base_url.source`
+  is `collection`);
+- that environment's `baseUrl` still has the digest the import recorded
+  (`base_url.sha256`), so a stack pointed elsewhere by hand gives nothing back;
+- the URL is an absolute `http` or `https` URL with no user information,
+  query or fragment, and the credential guard does not object to the finished
+  file with the value in it;
+- the variable's name is used for nothing else in the export: no placeholder,
+  credential variable or other stack's base URL variable has it, and no
+  request carries it as text in double braces.
+
+In every other case the variable is written with no value, as before, and the
+export still succeeds. `report.base_url_variable.value` says which:
+`{"written": true, "stack", "environment"}`, or `{"written": false, "code",
+"reason"}` with the stack and environment where they are known. The printed
+report says the same in one line, and its list of variables written with no
+value leaves out a variable that has one. A reason names stacks, environments
+and variables, never a URL.
+
+| `code` | No value is written because |
+|---|---|
+| `not-used` | no request is written under the base URL variable, so the file has no such variable (a collection with several hosts keeps them in its request URLs) |
+| `no-stack` | the suite names no stack, as after an import with no environment |
+| `not-configured` | that stack, or the environment the suite runs against, is not configured in the project, or the stack's configuration cannot be read |
+| `no-record` | no import left a record beside the suite |
+| `record-unreadable` | the record cannot be read as an import writes it, or is for another stack |
+| `record-predates` | the record was written before imports recorded where a base URL came from; import the collection again |
+| `environment-not-recorded` | the record has no entry for that environment |
+| `no-base-url-resolved` | the last import resolved no base URL for that environment |
+| `from-environment-file`, `from-globals-file` | the base URL came from an environment file or a globals file, which never leaves the project |
+| `stack-moved` | the environment no longer holds the URL the import resolved |
+| `url-not-written` | the URL is not one this rule writes |
+| `name-shared` | the variable's name is used for something else in the export |
+
+The host comes back under the base URL variable, not in the first
+collection's own spelling: a host written out in every URL, or held in a
+variable called `apiRoot`, is exported as `{{baseUrl}}` with that value.
+`export postman --saved` writes no base URL.
 
 **Credentials are names, never values.** `bearer:VAR` becomes a bearer token of
 `{{VAR}}`; `header:Name:VAR` and `query:name:VAR` become an API key whose value
@@ -402,7 +462,9 @@ assertions that an import had inferred from saved examples, which a
 collection can only hold as ordinary tests. `report.withheld_by_design` states
 in every report what a collection never receives: API context notes and
 observations, request evidence and recorded responses, and credential and
-environment values.
+environment values. For a suite it also says when a base URL is written:
+only when the imported collection itself held it and the stack environment
+still points there.
 
 ### Saved requests
 
@@ -439,8 +501,11 @@ imported again gives a suite with the same steps in the same order, each with
 the same method, path, query parameters, headers, body, auth reference,
 assertions and captures, within the limits below. Provenance differs and is
 not carried: an assertion the first import inferred from a saved example comes
-back as a translated test, and a base URL the first collection gave a value
-comes back as the base URL variable.
+back as a translated test, and a host the first collection held, in its URLs
+or in a variable of any name, comes back as the value of the base URL
+variable when it was imported with an environment
+([the host a collection spelled out](#the-host-a-collection-spelled-out)),
+and as a base URL variable with no value otherwise.
 
 The requests the first import left in the todo file come back too, when they
 are complete: the same todo entries, and with an environment named the same
@@ -496,12 +561,15 @@ the exporter writes:
   differs. What is sent is the same.
 - An import with `--environment-name` of a collection that spells out one
   host writes relative paths, which export gives back under `{{baseUrl}}`
-  with no value. Imported over the original project the environment stays
-  and the saved requests are unchanged; imported into a fresh project with
-  `--environment-name` there is no host to read, so no environment and no
-  saved request is created, and the plan says so. Pass an environment file
-  that defines `baseUrl` there. A collection that spells out several hosts
-  keeps them, and comes back whole.
+  with that host as the variable's value. Imported into a fresh project with
+  `--environment-name` it gives the same environment, steps, saved requests
+  and todo entries, and exported again from there the same bytes; imported
+  over the original project nothing changes but the manifest's source digest.
+  The host comes back under `{{baseUrl}}` whatever the first collection
+  called it. Once the environment's `baseUrl` is changed by hand the export
+  writes no value again, and a fresh project then needs an environment file
+  that defines `baseUrl`. A collection that spells out several hosts keeps
+  them, and comes back whole.
 - A saved request's `stack` and id depend on the stack's name. In a fresh
   project that name comes from the exported collection's name, which is the
   suite's; where the first collection's name gave another stack name, pass
@@ -723,7 +791,7 @@ environments are not read by this flag.
 | the credential the collection's auth block names | `auth`, a reference such as `bearer:ORDERS_TOKEN`; never the value | yes |
 | a variable Postman types `default` | its name on that environment's `localVariables` in `stack.json`, and one `NAME=` line in `.sannr/stacks/<stack>/local/<environment>.env`, which `envFile` points at | the name, yes; the line, no |
 | any other variable (typed secret, no type, disabled) | a comment in that private file with the reason; it is not listed, so no request reads it | no |
-| what each file defined | `.sannr/stacks/suites/<suite>.environment-facts.json`: names, Postman types and enabled flags, no values | yes |
+| what each file defined, and where each environment's base URL came from | `.sannr/stacks/suites/<suite>.environment-facts.json`: names, Postman types and enabled flags; per environment `base_url`, the source (`collection`, `environment` or `globals`) and a SHA-256 of the URL; no values and no URL | yes |
 
 The suite gains `"stack": "<stack>"`, so `sannr suite run <suite> --env
 staging` reaches the stack the environments went to. `--stack <name>` chooses
@@ -758,6 +826,15 @@ collection's own constant is used, then a supplied globals file. An
 environment with no usable base URL is reported and not created. A base URL
 variable typed secret, defined twice, or shaped like a credential is refused
 for that environment and never copied.
+
+Which of these it was is recorded per environment in
+`<suite>.environment-facts.json`: `base_url` holds the `source` (`collection`
+for a host the requests spell out or a collection variable holds,
+`environment` for the environment's file, `globals` for a globals file) and
+`sha256`, a digest of the URL as resolved; it is `null` when the import
+resolved none. The URL is not in the record. `export postman` reads this to
+decide whether [the host goes back into the collection](#the-host-a-collection-spelled-out):
+only a `collection` host does.
 
 ### The private file
 

@@ -10,6 +10,23 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
 
 ## [Unreleased]
 
+- `export postman --suite` gives back the host a collection itself held. A
+  collection that spells out one host, in its request URLs or in a collection
+  variable, and is imported with `--environment-name` or `--environment-file`
+  was exported with its requests under `{{baseUrl}}` and no value, so the
+  same file imported into a fresh project found no host. The base URL
+  variable now has that host as its value when the import recorded that the
+  environment's base URL came from the collection and the environment in
+  `stack.json` still holds it. Requests stay `{{baseUrl}}<path>`. A host that
+  came from an environment file or a globals file is never written, and
+  neither is one the stack was pointed at by hand; in every such case the
+  file is what it was before and `report.base_url_variable.value` gives the
+  reason. `export postman --saved` is unchanged.
+- An import with environments records, for each environment, where its base
+  URL came from (`collection`, `environment` or `globals`) and a SHA-256 of
+  it, as `base_url` in `<suite>.environment-facts.json`. The URL is not
+  added to the record. A record from an earlier version has no such field;
+  import the collection again to get the host back on export.
 - `import capture --suite <name>` turns an imported request that has no test
   into a checked suite step, on the operator's word, in two steps. Observing
   sends one named request once (or every read with `--reads`; a write only by
