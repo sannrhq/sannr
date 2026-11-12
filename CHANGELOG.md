@@ -38,6 +38,19 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
   longer tells a person to add a check to such an entry. An import with no
   environment, a request that names another host and one that opens with
   another variable are unchanged.
+- The same rule where an import with environments takes no base URL (no URL
+  names a host, and no supplied file defines a variable the URLs open with):
+  a request is tied to the stack's base URL only when its URL opens with the
+  one variable the collection's URLs open with. A path only, a bare word and
+  a request with no URL stay in the todo file with
+  `IMPORT_REQUEST_HOST_UNKNOWN`; where the URLs open with no variable, or
+  with more than one, no request is tied and an import with nothing runnable
+  is refused with `SUITE_EMPTY`. Before, each such request with a test
+  became a step, and in a project whose stack already had an environment
+  `suite run` sent it to that base URL with the environment's credential.
+  The rule reads the collection and the flags, so the import gives the same
+  steps whatever stack the project has. `host_unknown` in the record lists
+  the requests given the code, and no longer the tied ones.
 - An import with environments records, for each environment, where its base
   URL came from (`collection`, `environment` or `globals`) and a SHA-256 of
   it, as `base_url` in `<suite>.environment-facts.json`, and under

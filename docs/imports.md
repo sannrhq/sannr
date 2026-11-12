@@ -873,8 +873,31 @@ To give those requests a host, give their URL one, or open it with the
 variable an environment file defines: the base URL then comes from that
 variable for every request under it. A request that names another host, or
 opens with another variable, keeps the reason it had. An import with no
-environment is unchanged, and so is one that takes no base URL at all (no
-host spelled out, and no file defines the variable the URLs open with).
+environment is unchanged.
+
+The same holds where the import takes no base URL at all: no URL names a
+host, and no supplied file defines a variable the URLs open with. Such an
+import creates no environment and changes none, so the base URL its
+requests would run against is one the stack already has, from an earlier
+import or a person. The collection ties a request to it in one way only: its
+URL opens with the one variable the collection's URLs open with
+(`{{baseUrl}}/orders` where no URL opens with any other variable). Every
+other request with no host of its own stays in the todo file with
+`IMPORT_REQUEST_HOST_UNKNOWN` and the check it had. Where the collection's
+URLs open with no variable, or with more than one, none is tied: an import
+of a collection of paths only then has no runnable request and is refused
+(`SUITE_EMPTY`, exit 1, a losses file that holds the entries). A name
+nothing declares counts as an opening variable too, and its own request
+keeps `IMPORT_REQUEST_HOST_VARIABLE`.
+
+That rule reads the collection and the flags and never the project. The same
+import gives the same steps and todo entries in a fresh project, in one
+whose stack has the named environment, and in one whose stack lacks it;
+what differs is whether an environment exists for the steps and saved
+requests to run against. Each entry's `todo` text says what would tie it:
+a host in its URL, or the one opening variable. Before, every such request
+with a test became a step, and where the stack had the environment
+`suite run` sent it to that base URL with its credential.
 
 An environment supplies the base URL when it defines that variable, enabled,
 as an absolute `http` or `https` URL without user information, query or
@@ -893,7 +916,10 @@ for a host the requests spell out or a collection variable holds,
 resolved none. The URL is not in the record. Beside it, `host_unknown` lists
 the ids of the requests, with a test or without, whose URL names no host or
 opens with a variable that is not the base URL variable: the base URL is
-not the collection's word for where those go. `export postman` reads both to
+not the collection's word for where those go. Where the import resolved no
+base URL, it lists the requests the import gave
+`IMPORT_REQUEST_HOST_UNKNOWN`, and not the ones it tied by the collection's
+one opening variable. `export postman` reads both to
 decide whether [the host goes back into the collection](#the-host-a-collection-spelled-out):
 only a `collection` host does, and only while none of those requests is in
 the export.
@@ -1146,7 +1172,7 @@ leaves the request in the todo file only:
 | `IMPORT_REQUEST_URL_UNSUPPORTED` | has user information in its URL, or a host that is not a URL |
 | `IMPORT_REQUEST_HOST_VARIABLE` | takes its host from a variable nothing defines, from one that is not the stack's base URL variable, or names no host in a collection that spells out several |
 | `IMPORT_REQUEST_OTHER_HOST` | spells out a host where the stack takes its base URL from a variable |
-| `IMPORT_REQUEST_HOST_UNKNOWN` | names no host of its own and is not tied to the environment's base URL: its URL is a path only, a bare word or empty, or, where the base URL is a host other requests spell out, opens with a variable nothing gives a value. With a test or without, it is not sent there (see [a request the collection gives no host](#a-request-the-collection-gives-no-host)) |
+| `IMPORT_REQUEST_HOST_UNKNOWN` | names no host of its own and is not tied to the environment's base URL: its URL is a path only, a bare word or empty, or, where the base URL is a host other requests spell out, opens with a variable nothing gives a value; in an import that takes no base URL, every request but those that open with the collection's one opening variable. With a test or without, it is not sent there (see [a request the collection gives no host](#a-request-the-collection-gives-no-host)) |
 | `IMPORT_REQUEST_SOURCE_UNSUPPORTED` | sits deeper in the collection than the importer reads |
 
 A complete request is written only when the bound environment can send it as

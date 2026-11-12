@@ -169,9 +169,18 @@ see [SUPPORT.md](../SUPPORT.md).
   `IMPORT_REQUEST_HOST_UNKNOWN`, with a test or without, until its URL has
   a host or opens with a variable an environment file defines. A URL with a
   host and no scheme (`api.example.test/v1/orders`) is read as a path, not
-  as that host. An import that takes no base URL at all is not covered: if
-  the stack already has that environment, a request with a path only and a
-  test is still a step there.
+  as that host.
+- An import with environments that takes no base URL (no URL names a host,
+  and no file defines a variable the URLs open with) ties a request to the
+  stack's base URL only when its URL opens with the one variable the
+  collection's URLs open with. A collection of paths only, or one whose URLs
+  open with two variables, then has no runnable request, and the import is
+  refused with `SUITE_EMPTY`; the same collection imports with no
+  environment flag, where every path is relative to the configured base URL.
+- An import that names an environment the stack does not have, and cannot
+  create it for want of a base URL, still writes its suite for that stack:
+  the steps run against the stack's default environment, and saved requests
+  are written for it.
 - A stack environment has one base URL. With `--environment-file`, a request
   that takes its host from a second variable, or spells out a host, goes to
   the todo file instead of being sent to the base URL.
