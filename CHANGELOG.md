@@ -19,11 +19,22 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
   environment's base URL came from the collection and the environment in
   `stack.json` still holds it. Requests stay `{{baseUrl}}<path>`. A host that
   came from an environment file or a globals file is never written, and
-  neither is one the stack was pointed at by hand, nor any host while the
-  export holds an imported request the collection gave none (a URL with no
-  host, or one that opens with a variable nothing defines); in every such
-  case the file is what it was before and `report.base_url_variable.value`
-  gives the reason. `export postman --saved` is unchanged.
+  neither is one the stack was pointed at by hand; in every such case the
+  file is what it was before and `report.base_url_variable.value` gives the
+  reason. A request the collection gave no host is never written under a
+  variable that carries one: it is left out and named. `export postman
+  --saved` is unchanged.
+- An import with `--environment-name`, or with environment files that define
+  no variable a URL opens with, takes the host the collection spells out as
+  the environment's base URL. Only the requests that name that host are now
+  attached to it. A request the collection gives no host (its URL opens with
+  a variable nothing gives a value, is empty, or is a bare word) stays in
+  the todo file with `IMPORT_REQUEST_HOST_UNKNOWN`, with a test or without,
+  and is neither a suite step nor a saved request. Before, such a request
+  with a test became a step, and `suite run` sent it to the spelled-out host
+  with the environment's credential. Pass an environment file that defines
+  the variable to give those requests a host. An import with no environment
+  and a request that names another host are unchanged.
 - An import with environments records, for each environment, where its base
   URL came from (`collection`, `environment` or `globals`) and a SHA-256 of
   it, as `base_url` in `<suite>.environment-facts.json`, and under

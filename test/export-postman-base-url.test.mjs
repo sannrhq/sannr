@@ -6,18 +6,21 @@
 //   node --test --test-timeout=60000 test/export-postman-base-url.test.mjs
 //
 // Every collection, environment and host here is synthetic and built in this
-// file. The hosts are loopback addresses nothing listens on: import and export
-// send nothing, and each test drives the installed command because each claim
-// is about what lands on disk, what the exported file holds and what a person
-// is told.
+// file. The hosts are loopback addresses: import and export send nothing, and
+// where a test asks what a run sends, the host is a server in this process
+// that counts what arrives. Each test drives the installed command because
+// each claim is about what lands on disk, what the exported file holds, what
+// goes on the wire and what a person is told.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
+import { createServer } from "node:http";
 import { createHash, randomUUID } from "node:crypto";
+import { promisify } from "node:util";
 
 const CLI = resolve("bin/cli.mjs");
 const SCHEMA = "https://schema.getpostman.com/json/collection/v2.1.0/collection.json";
@@ -350,56 +353,154 @@ test("MIG-6-08 and MIG-6-09: a base URL variable whose name the export uses for 
   forged(`${ORIGIN}/v1~${["bearer", "ORDERS_TOKEN"].join(":")}`);
 });
 
-// Found by Friday's check of this build: a value on the variable reaches every
-// request written under it, also one the collection never gave that host.
-test("MIG-6-11: while the export holds a request the collection gave no host, the host is not written, and the exported file gives that request none on the way back", (t) => {
-  const folder = downloads(t);
-  const committed = (root) => everyFile(root, ".sannr").filter((file) => !file.includes("/local/"));
+// --- a request the collection gave no host ---------------------------------------
+//
+// A value on the base URL variable reaches every request written under it,
+// and an environment's base URL reaches every step with a relative path. A
+// request whose URL opens with a variable nothing gives a value, is empty or
+// is a bare word has a relative path too, and the collection never said where
+// it goes. These tests ask what an import makes of it, what a run sends, and
+// what the way back gives it.
 
-  // No test anywhere. One request spells out the host; the other opens with a
-  // variable nothing defines, so the import cannot say where it goes.
-  const one = project(t), fresh = project(t);
-  ok(cli(one, ["import", write(folder, "untested.json", collection([item("Ping", "GET", `${ORIGIN}/ping`), item("Remove other", "DELETE", "{{baseUrl}}/other/7")])), "--environment-name", "dev"]));
-  assert.deepEqual(json(one, RECORD).host_unknown, ["remove-other"]);
-  assert.deepEqual(everyFile(one, ".sannr/requests").map((file) => file.split("/").pop()), ["ping.json"], "only the request with a host is a saved request");
+const execFileAsync = promisify(execFile);
+// A run talks to a server in this process, so the command must not block it.
+async function cliAsync(root, args) {
+  try {
+    const { stdout, stderr } = await execFileAsync(process.execPath, [CLI, ...args], { cwd: root, encoding: "utf8", timeout: 40000, env: cleanEnv() });
+    return { status: 0, stdout, stderr };
+  } catch (error) { return { status: error.code ?? 1, stdout: error.stdout ?? "", stderr: error.stderr ?? "" }; }
+}
+// A loopback API that answers every request and remembers each one it was sent.
+async function api(t) {
+  const seen = [];
+  const server = createServer((request, response) => {
+    request.resume();
+    request.on("end", () => { seen.push(`${request.method} ${request.url.split("?")[0]}`); response.writeHead(200, { "content-type": "application/json" }); response.end('{"ok":true}'); });
+  });
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  t.after(() => new Promise((done) => server.close(done)));
+  return { seen, origin: `http://127.0.0.1:${server.address().port}` };
+}
+const stepIds = (root) => existsSync(join(root, SUITES, "orders.json")) ? json(root, `${SUITES}/orders.json`).requests.map((step) => step.id) : [];
+const savedReferences = (root) => everyFile(root, ".sannr/requests").map((file) => file.slice(".sannr/requests/".length, -".json".length)).sort();
+/** Everything the project can send: the suite, and each saved request. Returns what arrived. */
+async function sendEverything(root, server) {
+  const from = server.seen.length;
+  if (stepIds(root).length) await cliAsync(root, ["suite", "run", "orders", "--json"]);
+  for (const reference of savedReferences(root)) {
+    const inputs = `.sannr/stacks/orders/local/requests/${reference}.inputs.json`;
+    await cliAsync(root, ["saved", "run", reference, ...(existsSync(join(root, inputs)) ? ["--inputs-file", inputs] : [])]);
+  }
+  return server.seen.slice(from).sort();
+}
+/**
+ * One collection: two requests on the host it spells out (Ping, and List
+ * regions, which never has a test) and one, Loose, that it gives no host.
+ * Imported with an environment, run, exported, imported into a fresh project
+ * and run again.
+ */
+async function looseRequest(t, { url, method = "GET", tested, flags }) {
+  const server = await api(t), folder = downloads(t), one = project(t), two = project(t);
+  const source = write(folder, "orders.postman_collection.json", collection([
+    item("Ping", "GET", `${server.origin}/ping`, tested ? passes : undefined), item("List regions", "GET", `${server.origin}/regions?page=2`),
+    { name: "Loose", request: { method, header: [], url }, ...(tested ? { event: passes } : {}) }]));
+  const environmentArguments = flags(folder);
+
+  // Not a step and not a saved request. It is in the todo file, and the
+  // import report names it with its code.
+  const imported = ok(cli(one, ["import", source, ...environmentArguments]));
+  const first = { steps: stepIds(one), saved: savedReferences(one) };
+  assert.deepEqual(first, tested ? { steps: ["ping"], saved: ["orders/list-regions"] } : { steps: [], saved: ["orders/list-regions", "orders/ping"] });
+  assert.ok(json(one, `${SUITES}/orders.todo.json`).some((entry) => entry.id === "loose"));
+  assert.ok(imported.stdout.split("\n").some((line) => line.includes("loose") && line.includes("IMPORT_REQUEST_HOST_UNKNOWN")), "the import report names it with its code");
+  assert.deepEqual(json(one, RECORD).host_unknown, ["loose"]);
+  assert.deepEqual(baseUrls(one), { dev: server.origin });
+
+  // Nothing sends it: what arrives is the two requests that have the host.
+  assert.deepEqual(await sendEverything(one, server), ["GET /ping", "GET /regions"]);
+
+  // The export writes the host, leaves the request out and names it.
   const made = exported(one);
-  withheld(made, "request-host-unknown");
-  assert.equal(made.report.base_url_variable.value.requests, 1);
-  assert.equal(requestsIn(made.collection.item).length, 2, "both requests are still written, under the variable");
-  // The way back: no environment, no saved request, and the host nowhere.
-  cli(fresh, ["import", join(one, "orders.exported.json"), "--environment-name", "dev"]);
-  assert.deepEqual(everyFile(fresh, ".sannr/requests"), []);
-  assert.ok(!existsSync(join(fresh, STACK)));
-  for (const file of committed(fresh)) assert.ok(!text(fresh, file).includes("127.0.0.1"), `${file} holds no host`);
+  assert.deepEqual(baseVariable(made), { key: "baseUrl", value: server.origin });
+  assert.deepEqual(requestsIn(made.collection.item).map((entry) => entry.name).sort(), ["list-regions", "ping"]);
+  assert.ok(made.report.collection_losses.some((loss) => loss.reason.includes("loose")), "the export report names the request it leaves out");
 
-  // Every request has a test. Beside the one with a host: a URL that names no
-  // host at all, and one that opens with a variable declared with no value.
-  const two = project(t), again = project(t);
-  ok(cli(two, ["import", write(folder, "tested.json", collection([item("Ping", "GET", `${ORIGIN}/ping`, passes), item("Status", "GET", "/status", passes), item("Remove other", "DELETE", "{{gateway}}/other/7", passes)],
-    { variable: [{ key: "gateway", value: "" }] })), "--environment-name", "dev"]));
-  assert.deepEqual(json(two, RECORD).host_unknown, ["status", "remove-other"]);
-  const tested = exported(two);
-  withheld(tested, "request-host-unknown");
-  assert.equal(tested.report.base_url_variable.value.requests, 2);
-  ok(cli(again, ["import", join(two, "orders.exported.json"), "--environment-name", "dev"]));
-  assert.equal(json(again, `${SUITES}/orders.json`).stack, undefined, "the steps come back with no stack to run against");
-  assert.ok(!existsSync(join(again, STACK)));
-  for (const file of committed(again)) assert.ok(!text(again, file).includes("127.0.0.1"), `${file} holds no host`);
+  // The way back: the same steps and saved requests, and the same on the wire.
+  ok(cli(two, ["import", join(one, "orders.exported.json"), ...environmentArguments]));
+  assert.deepEqual({ steps: stepIds(two), saved: savedReferences(two) }, first);
+  assert.deepEqual(await sendEverything(two, server), ["GET /ping", "GET /regions"]);
+  return { source };
+}
+const named = () => ["--environment-name", "dev"];
+// An environment export that defines a variable, and not the one any URL opens with.
+const fileWithoutBaseUrl = (folder) => ["--environment-file", write(folder, "dev.postman_environment.json", environment("Dev", [variable("tenant", "t-1")]))];
 
-  // The rule is about requests written under the variable. Once a person has
-  // said where those two go (an absolute URL; another stack), the host is
-  // written again, and a step they add by hand with a relative path does not
-  // stand in its way.
-  const suite = json(two, `${SUITES}/orders.json`), [ping, status, remove] = suite.requests;
-  const save = (requests) => ok(cli(two, ["suite", "save", "orders", write(two, "orders.input.json", { ...suite, requests })]));
-  const placed = [ping, { ...status, path: `${OTHER}/status` }, { ...remove, stack: "billing" }, { id: "by-hand", method: "GET", path: "/health", expect: [{ status: 200 }] }];
-  save(placed);
-  assert.deepEqual(baseVariable(exported(two)), { key: "baseUrl", value: ORIGIN });
-  // Either of them back under the variable withholds it again.
-  save([ping, status, placed[2]]);
-  assert.equal(exported(two).report.base_url_variable.value.requests, 1);
-  save([ping, placed[1], remove]);
-  assert.equal(exported(two).report.base_url_variable.value.requests, 1);
+test("MIG-6-11: a request under {{baseUrl}}, which nothing gives a value, beside a spelled-out host is not a step and not a saved request, nothing sends it, and the exported file with the host written leaves it out", async (t) => {
+  const url = { raw: "{{baseUrl}}/other/7" }, sources = [];
+  for (const tested of [true, false]) for (const flags of [named, fileWithoutBaseUrl]) sources.push((await looseRequest(t, { url, method: "DELETE", tested, flags })).source);
+
+  // With no environment an import is what it was: the request with a test is
+  // a step, and no host is attached to anything.
+  const plain = project(t);
+  ok(cli(plain, ["import", sources[0], "--suite", "orders"]));
+  assert.deepEqual(stepIds(plain), ["ping", "loose"]);
+});
+
+test("MIG-6-12: a request whose URL names no host at all, an empty URL or a bare word, beside a spelled-out host is treated the same", async (t) => {
+  for (const url of [{ raw: "" }, "status"]) for (const tested of [true, false]) await looseRequest(t, { url, tested, flags: named });
+});
+
+test("MIG-6 export, a request with no host of its own: where the import still attaches one, the export leaves it out when it writes the host, writes it as before when it writes none, and a person's own steps are theirs", (t) => {
+  const folder = downloads(t), root = project(t);
+  // One variable opens most URLs. Alpha's file defines it, Beta's does not and
+  // takes the collection's value, so the import has a base URL variable and
+  // attaches requests as it did. Two requests name no host; one names another.
+  const source = write(folder, "orders.json", collection([item("Ping", "GET", "{{host}}/ping", passes), item("Status", "GET", "/status", passes), item("Health", "GET", "health"),
+    item("List", "GET", "{{host}}/orders"), item("Elsewhere", "GET", `${OTHER}/elsewhere`, passes)], { variable: [{ key: "host", value: ORIGIN }] }));
+  ok(cli(root, ["import", source, ...environmentFlags(folder, { "alpha.json": environment("Alpha", [variable("host", `${OTHER}/alpha`)]), "beta.json": environment("Beta", [variable("tenant", "t-1")]) })]));
+  assert.deepEqual(stepIds(root), ["ping", "status"], "with a base URL variable the import attaches requests as before");
+  assert.deepEqual(json(root, RECORD).host_unknown, ["status", "health"]);
+  const suite = json(root, `${SUITES}/orders.json`), [ping, status] = suite.requests;
+  const save = (document) => ok(cli(root, ["suite", "save", "orders", write(root, "orders.input.json", document)]));
+  const written = (made) => requestsIn(made.collection.item).map((entry) => entry.name);
+  const leftOut = (made) => made.report.items.filter((entry) => entry.status === "left-out").map((entry) => entry.id);
+
+  // Against alpha, whose host came from its file: no value, and every request
+  // is written as before.
+  const againstAlpha = exported(root);
+  withheld(againstAlpha, "from-environment-file", "host");
+  assert.deepEqual(written(againstAlpha), ["ping", "status", "health", "list"]);
+
+  // Against beta the host is the collection's and is written. The two
+  // requests the collection gave no host are left out, named and counted.
+  save({ ...suite, environment: "beta" });
+  const againstBeta = exported(root);
+  assert.deepEqual(baseVariable(againstBeta), { key: "host", value: ORIGIN });
+  assert.deepEqual(againstBeta.report.base_url_variable.value, { written: true, stack: "orders", environment: "beta", requests_left_out: 2 });
+  assert.deepEqual(written(againstBeta), ["ping", "list"]);
+  assert.deepEqual(leftOut(againstBeta), ["status", "health"]);
+  assert.equal(againstBeta.report.counts.left_out, 2);
+  assert.ok(againstBeta.report.items.filter((entry) => entry.status === "left-out").every((entry) => entry.losses[0].reason.length > 0));
+
+  // A step a person adds with a relative path is not on the import's list, and
+  // a listed step they give an absolute URL or another stack is no longer
+  // under the variable: all three are written, beside the value.
+  save({ ...suite, environment: "beta", requests: [ping, { ...status, path: `${OTHER}/status` }, { id: "by-hand", method: "GET", path: "/mine", expect: [{ status: 200 }] }] });
+  const placed = exported(root);
+  assert.deepEqual(written(placed), ["ping", "status", "by-hand", "list"]);
+  assert.deepEqual(leftOut(placed), ["health"]);
+  save({ ...suite, environment: "beta", requests: [ping, { ...status, stack: "billing" }] });
+  assert.deepEqual(leftOut(exported(root)), ["health"]);
+
+  // When nothing else is under the variable there is no request to write the
+  // host for: the requests are written as before, with no value, and the
+  // reason counts them.
+  save({ ...suite, environment: "beta", requests: [status] });
+  write(root, `${SUITES}/orders.todo.json`, JSON.stringify(json(root, `${SUITES}/orders.todo.json`).filter((entry) => entry.id === "health")));
+  const alone = exported(root);
+  withheld(alone, "request-host-unknown", "host");
+  assert.equal(alone.report.base_url_variable.value.requests, 2);
+  assert.deepEqual(written(alone), ["status", "health"]);
 });
 
 test("MIG-6-10: a collection with two hosts keeps its hosts in the request URLs and has no base URL variable to give a value to", (t) => {
@@ -410,4 +511,11 @@ test("MIG-6-10: a collection with two hosts keeps its hosts in the request URLs 
   assert.deepEqual(requestsIn(made.collection.item).map((entry) => entry.request.url.raw), [`${ORIGIN}/ping`, `${OTHER}/status`, `${ORIGIN}/regions`]);
   assert.equal(made.report.base_url_variable.value.written, false);
   assert.equal(made.report.base_url_variable.value.code, "not-used");
+
+  // A request with no host in such a collection was already left in the todo
+  // file, and keeps the one reason it had.
+  const withLoose = JSON.parse(ok(cli(project(t), ["import", write(folder, "loose.json", collection([item("Ping", "GET", `${ORIGIN}/ping`, passes), item("Status", "GET", `${OTHER}/status`, passes), item("Loose", "GET", "/loose", passes)])),
+    "--environment-name", "dev", "--json"])).stdout);
+  assert.deepEqual(withLoose.suite.requests.map((step) => step.id), ["ping", "status"]);
+  assert.deepEqual(withLoose.report.saved_requests.items.find((entry) => entry.id === "loose").reasons, ["IMPORT_REQUEST_HOST_VARIABLE"]);
 });

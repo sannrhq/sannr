@@ -4871,7 +4871,9 @@ async function cmdImportInput(argv) {
     for (const file of environmentInput.files) for (const variable of file.variables) if (variable.enabled && !Object.hasOwn(values, variable.key)) values[variable.key] = "";
     environmentInput.collection = document;
     const base = baseUrlVariable(document, environmentInput.files).variable;
-    return { values, ...(base ? { baseUrlVariable: base } : {}) };
+    // `environmentHost`: these environments get a base URL from this import,
+    // so a request the collection gives no host is not attached to one.
+    return { values, ...(base ? { baseUrlVariable: base } : {}), environmentHost: true };
   };
   try {
     const sourceIsDirectory = statSync(source).isDirectory();

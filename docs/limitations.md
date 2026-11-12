@@ -161,6 +161,13 @@ see [SUPPORT.md](../SUPPORT.md).
   out a host: the host most requests name becomes its base URL. It supplies
   no variable, so a collection whose requests open with an undefined
   `{{baseUrl}}` needs an environment file.
+- Where the base URL is a host the collection spells out, only the requests
+  that name that host are attached to it. A request with no host of its own
+  (its URL opens with a variable nothing gives a value, is empty, or is a
+  bare word) stays in the todo file with `IMPORT_REQUEST_HOST_UNKNOWN`,
+  with a test or without, until an environment file defines the variable it
+  opens with or a person gives it a host. A URL with a host and no scheme
+  (`api.example.test/v1/orders`) is read as a path, not as that host.
 - A stack environment has one base URL. With `--environment-file`, a request
   that takes its host from a second variable, or spells out a host, goes to
   the todo file instead of being sent to the base URL.
@@ -207,10 +214,10 @@ see [SUPPORT.md](../SUPPORT.md).
   environment defines. A suite export gives a host back only as the value of
   the base URL variable, and only when the imported collection itself held
   it and the stack environment still does: not a host from an environment
-  file or a globals file, not while the export holds an imported request
-  the collection gave no host, not for a project last imported before
-  imports recorded these things, not for saved requests, and not in the
-  first collection's own spelling. The product tests check the written structure and what
+  file or a globals file, not for a project last imported before imports
+  recorded these things, not for saved requests, and not in the first
+  collection's own spelling. A request the collection gave no host is left
+  out of an export that writes the host, and named. The product tests check the written structure and what
   an imported suite sends to a loopback server, not how the file behaves
   inside the Postman app. See [export to Postman](imports.md#export-to-postman).
 
