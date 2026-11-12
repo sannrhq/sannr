@@ -4203,7 +4203,7 @@ async function cmdImportConversions(argv) {
 // prints no value; this part reads the files, asks Git whether the private
 // file would really be private, and writes in an order that leaves nothing
 // half-described: the ignore rule first, then stack.json, then the private
-// files, then the suite and, last, the names-only record.
+// files, then the suite and, last, the record of the environments.
 const ENVIRONMENT_VALUE_FLAGS = ["--environment-file", "--environment-name", "--stack", "--production", "--not-production", "--replace-edited", "--requests-environment"];
 const flagValues = (argv, name) => argv.flatMap((value, index) => {
   if (value !== name) return [];
@@ -4502,7 +4502,7 @@ async function cmdImportReadiness(argv) {
   if (!name) {
     const suites = listSuites(root), withFacts = suites.filter((suite) => factsFor(suite));
     name = withFacts.length === 1 ? withFacts[0] : suites.length === 1 ? suites[0] : null;
-    // An import with no check has no suite file; its names-only record is how it is found.
+    // An import with no check has no suite file; its record of the environments is how it is found.
     if (!name && !suites.length) {
       let recorded = [];
       try { recorded = readdirSync(join(root, SUITE_DIR)).filter((file) => file.endsWith(ENVIRONMENT_FACTS_SUFFIX)).map((file) => file.slice(0, -ENVIRONMENT_FACTS_SUFFIX.length)).filter((candidate) => factsFor(candidate)); } catch { recorded = []; }
@@ -5055,7 +5055,7 @@ async function cmdImportInput(argv) {
       "This is an importer bug — please report it with the collection (secrets are omitted before this point).");
   // Order: the ignore rule and the two Git questions for every private file,
   // then stack.json and the environments' private files, the suite, the
-  // names-only record, the sidecar, the saved requests and their values
+  // record of the environments, the sidecar, the saved requests and their values
   // files, and last the manifest that says what was written.
   const valuesFiles = (savedPlan?.writes ?? []).filter((write) => write.values_action === "create" || write.values_action === "update").map((write) => write.inputs_file);
   if (environmentPlan) { await prepareEnvironmentWrites(root, environmentPlan, valuesFiles); writeEnvironmentFiles(root, environmentPlan); }
@@ -5113,24 +5113,31 @@ async function cmdImportInput(argv) {
 
 const EXPORT_USAGE = `${CLI_NAME} export postman (--suite <name> | --saved <stack>) --out <file> [--overwrite] [--allow-outside-project] [--dry-run] [--json]`;
 
-// The names-only record an import with environment files leaves beside a
-// suite. Export takes one thing from it: the NAME of the base URL variable.
-// It is read like any managed file, never through a link and never past a
-// bound, and a file that is not what an import writes is "unreadable", which
-// the export report then says. No other field of it is looked at.
+// The record an import with environments leaves beside a suite. Export takes
+// two things from it: the NAME of the base URL variable, and for each
+// environment where its base URL came from, with the digest the import took
+// of it (`record`). It is read like any managed file, never through a link
+// and never past a bound, and a file that is not what an import writes is
+// "unreadable", which the export report then says. No other field of it is
+// looked at, and it holds no URL.
 const ENVIRONMENT_FACTS_BYTES = 16 * 1024 * 1024;
 function recordedBaseVariable(path, suiteName) {
+  const none = { state: "none", record: { state: "none" } }, unreadable = { state: "unreadable", record: { state: "unreadable" } };
   try {
     inspectOutputPath(path);
     const stat = lstatSync(path);
-    if (!stat.isFile() || stat.size > ENVIRONMENT_FACTS_BYTES) return { state: "unreadable" };
+    if (!stat.isFile() || stat.size > ENVIRONMENT_FACTS_BYTES) return unreadable;
     const facts = JSON.parse(readFileSync(path, "utf8"));
-    if (facts === null || typeof facts !== "object" || Array.isArray(facts) || typeof facts.source_kind !== "string") return { state: "unreadable" };
+    if (facts === null || typeof facts !== "object" || Array.isArray(facts) || typeof facts.source_kind !== "string") return unreadable;
     // Another importer's facts file of the same name records no such variable.
-    if (facts.source_kind !== "postman-environment") return { state: "none" };
-    if (facts.v !== 1 || facts.suite !== suiteName) return { state: "unreadable" };
-    return facts.base_url_variable === null || facts.base_url_variable === undefined ? { state: "none" } : { state: "recorded", name: facts.base_url_variable };
-  } catch (error) { return { state: error?.code === "ENOENT" ? "none" : "unreadable" }; }
+    if (facts.source_kind !== "postman-environment") return none;
+    if (facts.v !== 1 || facts.suite !== suiteName) return unreadable;
+    // An entry with no `base_url` field was written before import recorded it.
+    const record = { state: "read", stack: typeof facts.stack === "string" ? facts.stack : null,
+      environments: (Array.isArray(facts.environments) ? facts.environments : []).filter((entry) => entry !== null && typeof entry === "object" && typeof entry.name === "string")
+        .map((entry) => ({ name: entry.name, recorded: Object.hasOwn(entry, "base_url"), base_url: entry.base_url ?? null })) };
+    return facts.base_url_variable === null || facts.base_url_variable === undefined ? { state: "none", record } : { state: "recorded", name: facts.base_url_variable, record };
+  } catch (error) { return error?.code === "ENOENT" ? none : unreadable; }
 }
 
 // A managed file read whole, with its digest: `null` when it is not there, and
@@ -5223,8 +5230,8 @@ async function cmdExport(argv) {
       die("EXPORT_FILE_EXISTS", `${values["--out"]} already exists.`, "Choose another file, or pass --overwrite to replace it.");
   }
 
-  const { exportSuiteToPostman, exportSavedRequestsToPostman, stackAuthResolver, serializePostmanCollection, renderPostmanExportReport } = await import("../lib/export-postman.mjs");
-  let suite, saved, unchecked = null;
+  const { exportSuiteToPostman, exportSavedRequestsToPostman, stackAuthResolver, stackBaseUrlResolver, serializePostmanCollection, renderPostmanExportReport } = await import("../lib/export-postman.mjs");
+  let suite, saved, unchecked = null, suiteless = false;
   if (values["--saved"] !== null) {
     // Listing and reading validate each document and send nothing. A file
     // that cannot be read as a saved request is counted, never guessed at.
@@ -5244,19 +5251,23 @@ async function cmdExport(argv) {
       ? (error.available.length ? `Saved suites: ${error.available.join(", ")}.` : "No suites saved yet.")
       : /^SUITE_NAME_/.test(error.code ?? "") ? "Use the name shown by suite list." : "Fix or re-save the file.");
     suite = { requests: [], ...(unchecked.stack ? { stack: unchecked.stack } : {}) };
+    suiteless = true;
   }
   let out;
   // stackCatalog reads committed stack.json documents and nothing else: the
   // credential REFERENCE comes from there, never a value, an environment file
   // or a process variable. The base URL variable's NAME comes from the record
-  // an import left beside the suite, when there is one.
+  // an import left beside the suite, when there is one. Its VALUE is the
+  // stack environment's base URL from stack.json, and only when that record
+  // says the imported collection itself held it and the digest still matches.
   try {
     if (saved) out = exportSavedRequestsToPostman(saved.documents, { stack: values["--saved"], unreadable: saved.unreadable });
     else {
       const { SUITE_DIR } = await import("../lib/suites.mjs");
       const { ENVIRONMENT_FACTS_SUFFIX } = await import("../lib/import-environments.mjs");
       unchecked ??= await uncheckedForExport(root, values["--suite"], new Set(suite.requests.map((step) => step?.id).filter((id) => typeof id === "string")));
-      out = exportSuiteToPostman({ ...suite, name: values["--suite"] }, { authFor: stackAuthResolver(stackCatalog(root)),
+      const catalog = stackCatalog(root);
+      out = exportSuiteToPostman({ ...suite, name: values["--suite"] }, { authFor: stackAuthResolver(catalog), baseUrlFor: stackBaseUrlResolver(catalog), suiteless,
         baseVariable: recordedBaseVariable(join(root, SUITE_DIR, `${values["--suite"]}${ENVIRONMENT_FACTS_SUFFIX}`), values["--suite"]), unchecked });
     }
   }

@@ -645,7 +645,11 @@ test('MIG-3-11: the base URL variable keeps the name the import recorded, and fa
   assert.deepEqual(hosts(recorded.collection), ['{{apiRoot}}']);
   assert.ok(recorded.collection.variable.some(variable => variable.key === 'apiRoot' && variable.value === ''));
   assert.ok(!recorded.collection.variable.some(variable => variable.key === 'baseUrl'));
-  assert.deepEqual(recorded.report.base_url_variable, { name: 'apiRoot', basis: 'recorded' });
+  // The name is the recorded one. The host came from the environment files, so
+  // the variable is written with no value (test/export-postman-base-url.test.mjs).
+  const { value: baseValue, ...baseName } = recorded.report.base_url_variable;
+  assert.deepEqual(baseName, { name: 'apiRoot', basis: 'recorded' });
+  assert.equal(baseValue.written, false);
   // A second import into a fresh project finds its host and creates the same environments.
   assert.equal(cli(two, 'import', join(one, 'orders.exported.json'), ...team.flags, '--suite', 'orders').status, 0);
   assert.deepEqual(environmentsOf(two), environmentsOf(one));
