@@ -157,6 +157,14 @@ for (const [shape, build] of Object.entries(SHAPES)) {
     assert.ok(printed.some((line) => line.includes("'dev'") && line.includes("'orders'")), "the report names the stack environment the value is from");
     assert.ok(!printed.join("\n").includes("127.0.0.1"), "the report repeats no URL");
 
+    // An export of the stack's saved requests is not part of this: its
+    // variable has no value, and its report still says no base URL is written.
+    const saved = ok(cli(one, ["export", "postman", "--saved", "orders", "--out", "saved.json", "--json"]));
+    assert.deepEqual(json(one, "saved.json").variable.find((entry) => entry.key === "baseUrl"), { key: "baseUrl", value: "" });
+    assert.ok(!text(one, "saved.json").includes("127.0.0.1"));
+    assert.equal(JSON.parse(saved.stdout).report.base_url_variable.value, undefined);
+    assert.notDeepEqual(JSON.parse(saved.stdout).report.withheld_by_design, made.report.withheld_by_design, "the suite's report does not say a base URL is never written");
+
     // Into a fresh project: the same environment, steps, saved requests and
     // todo entries, and from there the same bytes again.
     const back = join(one, "orders.exported.json");
@@ -194,7 +202,7 @@ function withheld(made, code, name = "baseUrl") {
   assert.ok(!made.file.includes("127.0.0.1"), "no host is in the exported file");
 }
 
-test("MIG-6-04, MIG-6-05 and MIG-6-06: a host from an environment file or a globals file, a stack pointed elsewhere since the import, a plain import and a record from before this version each export with no value and say why", (t) => {
+test("MIG-6-04, MIG-6-05 and MIG-6-06: a host from an environment file or a globals file, a stack pointed elsewhere since the import, a suite with no stack or an unknown environment, a plain import, and a record that is missing, older, unreadable or about something else each export with no value and say why", (t) => {
   const folder = downloads(t);
   const viaVariable = write(folder, "variable.json", collection([item("Ping", "GET", "{{host}}/ping", passes)]));
   const spelled = write(folder, "spelled.json", collection([item("Ping", "GET", `${ORIGIN}/ping`, passes)]));
@@ -227,10 +235,28 @@ test("MIG-6-04, MIG-6-05 and MIG-6-06: a host from an environment file or a glob
   write(moved, STACK, stack);
   assert.deepEqual(baseVariable(exported(moved)), { key: "baseUrl", value: ORIGIN });
 
+  // A suite saved to run against an environment the stack does not have, or
+  // with no stack named, although the project has that stack and its record.
+  const suite = json(moved, `${SUITES}/orders.json`), { stack: _named, ...stackless } = suite;
+  const save = (document) => ok(cli(moved, ["suite", "save", "orders", write(moved, "orders.input.json", document)]));
+  save({ ...suite, environment: "nowhere" });
+  withheld(exported(moved), "not-configured");
+  save(stackless);
+  withheld(exported(moved), "no-stack");
+  save(suite);
+  assert.equal(exported(moved).report.base_url_variable.value.written, true);
+
   // MIG-6-06: a record written before import recorded the source.
-  const record = json(moved, RECORD);
-  write(moved, RECORD, { ...record, environments: record.environments.map(({ base_url: _since, ...entry }) => entry) });
-  withheld(exported(moved), "record-predates");
+  const record = json(moved, RECORD), entry = record.environments[0];
+  const withRecord = (value) => { write(moved, RECORD, value); return exported(moved); };
+  withheld(withRecord({ ...record, environments: record.environments.map(({ base_url: _since, ...rest }) => rest) }), "record-predates");
+  // A record that is not what an import writes, or not about this stack or
+  // this environment, gives nothing back either.
+  withheld(withRecord("{"), "record-unreadable");
+  withheld(withRecord({ ...record, stack: "billing" }), "record-unreadable");
+  withheld(withRecord({ ...record, environments: [{ ...entry, base_url: { source: entry.base_url.source } }] }), "record-unreadable");
+  withheld(withRecord({ ...record, environments: [{ ...entry, name: "staging" }] }), "environment-not-recorded");
+  assert.deepEqual(baseVariable(withRecord(record)), { key: "baseUrl", value: ORIGIN }, "the record as the import wrote it gives the value back");
   // No record at all.
   rmSync(join(moved, RECORD));
   withheld(exported(moved), "no-record");
@@ -242,7 +268,7 @@ test("MIG-6-04, MIG-6-05 and MIG-6-06: a host from an environment file or a glob
   withheld(exported(plain), "no-stack");
 });
 
-test("MIG-6-07: where one environment's base URL came from its file and another's from the collection, a suite that runs against the first exports no value and one that runs against the second exports that environment's", (t) => {
+test("MIG-6-07: where one environment's base URL came from its file and another's from the collection, a suite that runs against the first exports no value and one that runs against the second exports that environment's; once a later import resolves none for it, no value again", (t) => {
   const folder = downloads(t), root = project(t);
   const source = write(folder, "orders.json", collection([item("Ping", "GET", "{{host}}/ping", passes)], { variable: [{ key: "host", value: `${ORIGIN}/api` }] }));
   ok(cli(root, ["import", source, ...environmentFlags(folder, { "alpha.json": environment("Alpha", [variable("host", OTHER)]), "beta.json": environment("Beta", [variable("tenant", "t-1")]) })]));
@@ -261,6 +287,16 @@ test("MIG-6-07: where one environment's base URL came from its file and another'
   assert.deepEqual(baseVariable(againstBeta), { key: "host", value: `${ORIGIN}/api` });
   assert.deepEqual(requestsIn(againstBeta.collection.item).map((entry) => entry.request.url.raw), ["{{host}}/ping"]);
   assert.ok(!againstBeta.file.includes("4011"), "the other environment's host, which came from its file, is not in the file");
+
+  // A later import in which Beta's file defines the variable as a secret
+  // resolves no base URL for beta and leaves the environment as it is. The
+  // record then says so, and the host the earlier import took from the
+  // collection is not given back on its word.
+  ok(cli(root, ["import", source, ...environmentFlags(folder, { "alpha.json": environment("Alpha", [variable("host", OTHER)]), "beta.json": environment("Beta", [variable("host", `${OTHER}/beta`, "secret")]) })]));
+  assert.deepEqual(baseUrls(root), { alpha: OTHER, beta: `${ORIGIN}/api` });
+  assert.equal(recorded(root).beta, null);
+  ok(cli(root, ["suite", "save", "orders", write(root, "orders.input.json", { ...json(root, `${SUITES}/orders.json`), environment: "beta" })]));
+  withheld(exported(root), "no-base-url-resolved", "host");
 });
 
 test("MIG-6-08 and MIG-6-09: a base URL variable whose name the export uses for something else gets no value, and neither does a URL this rule does not write or one the credential guard objects to; the export still succeeds", (t) => {
