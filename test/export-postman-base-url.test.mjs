@@ -670,6 +670,15 @@ test("MIG-6-19: where the collection's URLs open with no variable, or with more 
     assert.deepEqual(server.seen, [], name);
   }
 
+  // Two names are two variables also where a report shows both alike: names
+  // shaped like a credential are withheld from every text, and still none of
+  // their requests is tied.
+  const [first, second] = ["a", "b"].map((letter) => `ghp_${letter.repeat(36)}`);
+  const alike = JSON.parse(cli(stackWith(t, server), ["import", write(folder, "alike.json", collection([item("One", "GET", `{{${first}}}/one`, passes), item("Two", "GET", `{{${second}}}/two`, passes)],
+    { variable: [{ key: first, value: "" }, { key: second, value: "" }] })), "--suite", "orders", ...named(), "--json"]).stdout);
+  assert.deepEqual(alike.suite.requests, []);
+  assert.deepEqual(Object.fromEntries(alike.report.saved_requests.items.map((entry) => [entry.id, entry.reasons])), { one: HOST_UNKNOWN, two: HOST_UNKNOWN });
+
   // Where the one opening variable is a name nothing declares, the importer
   // does not read it as a base URL variable, and the text of a request beside
   // it does not offer it as the way to a host.
