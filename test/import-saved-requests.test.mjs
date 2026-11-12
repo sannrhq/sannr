@@ -389,6 +389,35 @@ test("MIG-4-07: a request that cannot be a saved request stays in the todo file 
   assert.deepEqual(limited.items.map((entry) => [entry.id, entry.outcome, entry.reasons]), [["first", "saved", []], ["second", "needs-work", ["IMPORT_REQUEST_LISTING_LIMIT"]]]);
 });
 
+test("a request whose raw body is empty has no body: it is a step or a saved request like one written without a body, and it is sent with none; a raw body of white space or of words is still left for a person", async (t) => {
+  const root = project(t), folder = downloads(t), server = await api(t);
+  // What Postman writes for a request that sends no body, with and without
+  // the JSON language option, and a raw body with no text field at all.
+  const empty = { mode: "raw", raw: "" };
+  const source = write(folder, "orders.postman_collection.json", { info: { name: "Orders", schema: SCHEMA }, item: [
+    checked(item("Health", "GET", `${server.origin}/health`, { body: empty })),
+    item("List", "GET", `${server.origin}/orders`, { body: { ...empty, options: { raw: { language: "json" } } } }),
+    item("Close", "POST", `${server.origin}/orders/close`, { body: { mode: "raw" } }),
+    item("Plain", "GET", `${server.origin}/plain`),
+    item("White space", "POST", `${server.origin}/notes`, { body: { mode: "raw", raw: " \n" } }),
+    item("Words", "POST", `${server.origin}/notes`, { body: { mode: "raw", raw: "plain words, not JSON" } }),
+  ] });
+  const flags = ["import", source, "--environment-name", "dev"];
+  assert.equal(cli(root, flags).status, 0);
+  const report = savedReport(root, flags);
+  assert.deepEqual(json(root, ".sannr/stacks/suites/orders.json").requests.map((step) => [step.id, Object.hasOwn(step, "body")]), [["health", false]]);
+  assert.deepEqual(report.items.map((entry) => [entry.id, entry.outcome, entry.reasons]), [["list", "saved", []], ["close", "saved", []], ["plain", "saved", []],
+    ["white-space", "needs-work", ["IMPORT_REQUEST_BODY_UNSUPPORTED"]], ["words", "needs-work", ["IMPORT_REQUEST_BODY_UNSUPPORTED"]]]);
+  // The saved request is the one a request written without a body gives.
+  const shape = (reference) => { const { request } = json(root, `.sannr/requests/orders/${reference}.json`); return Object.keys(request).filter((key) => key !== "method" && key !== "path").sort(); };
+  assert.deepEqual(shape("list"), shape("plain"));
+
+  // Each is sent as written, with no body.
+  assert.equal((await cliAsync(root, ["suite", "run", "orders", "--json"])).status, 0);
+  for (const reference of ["orders/list", "orders/close"]) assert.equal((await savedRun(root, "orders", reference)).status, 0);
+  assert.deepEqual(server.seen.map((request) => [request.method, request.path, request.body]), [["GET", "/health", ""], ["GET", "/orders", ""], ["POST", "/orders/close", ""]]);
+});
+
 test("MIG-5-00: a Postman path variable is sent as its value, as the variable it names, or not at all until it has a value; never as :name", async (t) => {
   const root = project(t), folder = downloads(t), server = await api(t);
   const pathVariable = (name, raw, value) => checked({ name, request: { method: "GET", url: { raw, ...(value === undefined ? {} : { variable: [{ key: "orderId", value }] }) } } });

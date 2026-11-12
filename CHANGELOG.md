@@ -10,6 +10,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
 
 ## [Unreleased]
 
+- An imported request whose raw body is empty is a request with no body.
+  Postman writes `"body": {"mode": "raw", "raw": ""}` for a request that
+  sends none, and the importer refused it as an unsupported body
+  (`IMPORT_REQUEST_BODY_UNSUPPORTED`), so it was neither a suite step nor a
+  saved request. It is now what the same request without the field is, and
+  is sent with no body. A raw body of white space or of text that is not
+  JSON is still left for a person. The same holds for an empty body block in
+  a Bruno source.
 - `export postman --suite` gives back the host a collection itself held. A
   collection that spells out one host, in its request URLs or in a collection
   variable, and is imported with `--environment-name` or `--environment-file`

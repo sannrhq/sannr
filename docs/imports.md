@@ -93,6 +93,7 @@ manual work, never approximated.
 | a path variable (`/orders/:orderId` with a value under the URL's `variable` list) | the value takes the segment's place (`/orders/1042`); a value that is one `{{variable}}` makes the segment that variable; with no value the segment is a variable with no value, named after the path variable, so the request is not a step; a value that would have to be encoded, or a name that cannot be a variable's, makes the request needs-work | transformed / needs-work |
 | headers and query parameters | safe literals kept; an omitted credential or unresolved value makes the request needs-work | preserved / needs-work |
 | raw JSON body | `body` object | preserved |
+| a raw body with no text (`"raw": ""`, which Postman writes for a request that sends none) | no `body` | preserved |
 | urlencoded / formdata | `body` where expressible | transformed |
 | recognized `pm.test` patterns | `expect` clauses | translated |
 | a test statement that stores one response field in a variable a later request uses | `capture` on that step, `{name}` in the later steps (see [chained requests](#chained-requests)) | translated |

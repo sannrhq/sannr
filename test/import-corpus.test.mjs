@@ -29,14 +29,15 @@ const walk = (root, predicate) => {
 
 test("R1-E pins every real importer coverage and loss shape", { skip: corpusSkip }, () => {
   const postman = walk(join(corpus, "postman"), (name) => name.endsWith(".json"));
-  // The AWS signature fixture now names unsupported own auth and raw body;
-  // both fixtures remain manual and assertionless.
+  // The AWS signature fixture names its unsupported own auth. Its raw body
+  // is empty, which is no body and so no loss. Both fixtures remain manual
+  // and assertionless.
   assert.deepEqual(postman.map((path) => {
     const text = readFileSync(path, "utf8");
     const out = importPostman(JSON.parse(text), { sourceText: text });
     return [out.report.counts.items, out.report.counts.imported, out.report.counts.todo,
       out.report.counts.assertions_translated, out.report.counts.scripts_quarantined.length];
-  }), [[1, 0, 1, 0, 2], [1, 0, 1, 0, 0]]);
+  }), [[1, 0, 1, 0, 1], [1, 0, 1, 0, 0]]);
 
   const ownerLegacy = join(postmanCorpus, "legacy", "legacy-claims.collection.json");
   const legacyText = readFileSync(ownerLegacy, "utf8");
