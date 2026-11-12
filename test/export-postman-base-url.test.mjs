@@ -192,7 +192,7 @@ for (const [shape, build] of Object.entries(SHAPES)) {
 
 // The cases below each end with no value. `withheld` checks what they share:
 // the export still succeeds, the variable is written empty, no loopback host
-// is anywhere in the file, and the report gives the reason in both forms.
+// is anywhere in the file, and the report gives the reason with its code.
 function withheld(made, code, name = "baseUrl") {
   const { value } = made.report.base_url_variable;
   assert.equal(value.written, false);
@@ -211,9 +211,13 @@ test("MIG-6-04, MIG-6-05 and MIG-6-06: a host from an environment file or a glob
   const fromFile = project(t);
   ok(cli(fromFile, ["import", viaVariable, ...environmentFlags(folder, { "dev.json": environment("Dev", [variable("host", ORIGIN)]) })]));
   assert.deepEqual(baseUrls(fromFile), { dev: ORIGIN });
-  withheld(exported(fromFile), "from-environment-file", "host");
+  const withFile = exported(fromFile);
+  withheld(withFile, "from-environment-file", "host");
+  // The printed report lists the variable among those with no value, and
+  // gives the same reason as the JSON one.
   const printed = ok(cli(fromFile, ["export", "postman", "--suite", "orders", "--dry-run"])).stdout.split("\n");
   assert.ok(printed.some((line) => line.includes("host") && !line.includes("{{host}}")), "the variable is listed among those with no value");
+  assert.ok(printed.some((line) => line.includes(withFile.report.base_url_variable.value.reason)), "the printed report gives the reason");
 
   // MIG-6-04: a globals file held it.
   const fromGlobals = project(t);

@@ -204,7 +204,12 @@ see [SUPPORT.md](../SUPPORT.md).
   request uses, and a typed emptiness or length check on an array or object do
   not come back as they were. Credential variables are exported under their
   reference names (`{{ORDERS_KEY}}`), which may not be the names a Postman
-  environment defines. The product tests check the written structure and what
+  environment defines. A suite export gives a host back only as the value of
+  the base URL variable, and only when the imported collection itself held
+  it and the stack environment still does: not a host from an environment
+  file or a globals file, not for a project last imported before imports
+  recorded where a base URL came from, not for saved requests, and not in
+  the first collection's own spelling. The product tests check the written structure and what
   an imported suite sends to a loopback server, not how the file behaves
   inside the Postman app. See [export to Postman](imports.md#export-to-postman).
 
