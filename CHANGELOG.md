@@ -19,13 +19,16 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
   environment's base URL came from the collection and the environment in
   `stack.json` still holds it. Requests stay `{{baseUrl}}<path>`. A host that
   came from an environment file or a globals file is never written, and
-  neither is one the stack was pointed at by hand; in every such case the
-  file is what it was before and `report.base_url_variable.value` gives the
-  reason. `export postman --saved` is unchanged.
+  neither is one the stack was pointed at by hand, nor any host while the
+  export holds an imported request the collection gave none (a URL with no
+  host, or one that opens with a variable nothing defines); in every such
+  case the file is what it was before and `report.base_url_variable.value`
+  gives the reason. `export postman --saved` is unchanged.
 - An import with environments records, for each environment, where its base
   URL came from (`collection`, `environment` or `globals`) and a SHA-256 of
-  it, as `base_url` in `<suite>.environment-facts.json`. The URL is not
-  added to the record. A record from an earlier version has no such field;
+  it, as `base_url` in `<suite>.environment-facts.json`, and under
+  `host_unknown` the ids of the requests that have no host from it. The URL
+  is not added to the record. A record from an earlier version has neither;
   import the collection again to get the host back on export.
 - `import capture --suite <name>` turns an imported request that has no test
   into a checked suite step, on the operator's word, in two steps. Observing

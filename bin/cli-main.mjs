@@ -4283,7 +4283,8 @@ async function planEnvironmentImport(root, out, input) {
       credentials: [...new Set(references.flatMap(referenceVariables))],
       credentialSources: new Map((out.report.credential_references ?? []).filter((entry) => entry.env).map((entry) => [entry.variable, entry.env])),
       stated: input.stated, replaceEdited: input.replaceEdited, copyPlainValues: input.copyPlainValues, localFiles,
-      stepReferences: out.suite.requests.map((step) => typeof step.auth === "string" ? step.auth : null) });
+      stepReferences: out.suite.requests.map((step) => typeof step.auth === "string" ? step.auth : null),
+      withoutOrigin: out.requests?.without_origin ?? null });
   } catch (error) { die(error.code ?? "IMPORT_ENVIRONMENT_PLAN_FAILED", error.message, error.next ?? "Correct the environment files or flags, then import again."); }
   // A new stack with no environment that could be created is not written.
   plan.usable = Object.keys(plan.document.environments).length > 0;
@@ -5114,9 +5115,10 @@ async function cmdImportInput(argv) {
 const EXPORT_USAGE = `${CLI_NAME} export postman (--suite <name> | --saved <stack>) --out <file> [--overwrite] [--allow-outside-project] [--dry-run] [--json]`;
 
 // The record an import with environments leaves beside a suite. Export takes
-// two things from it: the NAME of the base URL variable, and for each
+// three things from it: the NAME of the base URL variable; for each
 // environment where its base URL came from, with the digest the import took
-// of it (`record`). It is read like any managed file, never through a link
+// of it; and the ids of the requests the import could not tie to that base
+// URL (`record`). It is read like any managed file, never through a link
 // and never past a bound, and a file that is not what an import writes is
 // "unreadable", which the export report then says. No other field of it is
 // looked at, and it holds no URL.
@@ -5134,6 +5136,7 @@ function recordedBaseVariable(path, suiteName) {
     if (facts.v !== 1 || facts.suite !== suiteName) return unreadable;
     // An entry with no `base_url` field was written before import recorded it.
     const record = { state: "read", stack: typeof facts.stack === "string" ? facts.stack : null,
+      hostUnknown: Array.isArray(facts.host_unknown) && facts.host_unknown.every((id) => typeof id === "string") ? facts.host_unknown : null,
       environments: (Array.isArray(facts.environments) ? facts.environments : []).filter((entry) => entry !== null && typeof entry === "object" && typeof entry.name === "string")
         .map((entry) => ({ name: entry.name, recorded: Object.hasOwn(entry, "base_url"), base_url: entry.base_url ?? null })) };
     return facts.base_url_variable === null || facts.base_url_variable === undefined ? { state: "none", record } : { state: "recorded", name: facts.base_url_variable, record };

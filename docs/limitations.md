@@ -207,9 +207,10 @@ see [SUPPORT.md](../SUPPORT.md).
   environment defines. A suite export gives a host back only as the value of
   the base URL variable, and only when the imported collection itself held
   it and the stack environment still does: not a host from an environment
-  file or a globals file, not for a project last imported before imports
-  recorded where a base URL came from, not for saved requests, and not in
-  the first collection's own spelling. The product tests check the written structure and what
+  file or a globals file, not while the export holds an imported request
+  the collection gave no host, not for a project last imported before
+  imports recorded these things, not for saved requests, and not in the
+  first collection's own spelling. The product tests check the written structure and what
   an imported suite sends to a loopback server, not how the file behaves
   inside the Postman app. See [export to Postman](imports.md#export-to-postman).
 
