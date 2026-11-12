@@ -584,11 +584,12 @@ const nothingSpelledOut = (extra = []) => collection([item("List", "GET", "{{bas
   item("Status", "GET", "/status", passes), { name: "Remove", request: { method: "DELETE", header: [], url: { raw: "orders", host: ["orders"] } }, event: passes }, withoutUrl("Blank", passes),
   item("Status untested", "GET", "/status/untested"), { name: "Refresh untested", request: { method: "POST", header: [], url: "refresh" } }, withoutUrl("Blank untested"), ...extra]);
 const todoOf = (root) => json(root, `${SUITES}/orders.todo.json`);
-/** What such an import leaves, whatever project it meets: the tied request with a test is the one step, and the six are in the todo file with the code and the check they had. */
-function leftUntied(root) {
+/** What such an import leaves, whatever project it meets: the tied request with a test is the one step, and the six are in the todo file with the code and the check they had. `beside`: other todo entries the collection has, with a reason of their own. */
+function leftUntied(root, beside = []) {
   assert.deepEqual(stepIds(root), ["list"]);
   const todo = Object.fromEntries(todoOf(root).map((entry) => [entry.id, entry]));
-  assert.deepEqual(Object.keys(todo), ["list-untested", ...UNTIED]);
+  assert.deepEqual(Object.keys(todo), ["list-untested", ...UNTIED, ...beside]);
+  for (const id of beside) assert.ok(!todo[id].todo.includes("IMPORT_REQUEST_HOST_UNKNOWN"));
   for (const id of UNTIED) {
     assert.ok(todo[id].todo.includes("IMPORT_REQUEST_HOST_UNKNOWN"), "the entry's own text gives the reason by code");
     assert.ok(!todo[id].todo.includes("environment file"), "no file defines a variable here, and the text does not point to one");
@@ -629,6 +630,19 @@ test("MIG-6-18: in an import that takes no base URL, into a stack that has the e
     assert.deepEqual(await sendEverything(root, server), ["GET /orders", "GET /orders/untested"]);
   }
 
+  // A URL that opens with a variable nothing declares keeps the reason it
+  // has and is not an opening variable: beside it, the requests under
+  // `{{baseUrl}}` are tied as before, with a test and without, and the six
+  // are still left out.
+  const beside = write(folder, "beside-undeclared.json", nothingSpelledOut([item("Login", "POST", "{{authUrl}}/login", passes)]));
+  assert.deepEqual(reasonsOf(t, beside, named()), { ...Object.fromEntries(UNTIED.map((id) => [id, ["IMPORT_REQUEST_HOST_UNKNOWN"]])), "list-untested": ["IMPORT_REQUEST_NO_ENVIRONMENT"], login: ["IMPORT_REQUEST_HOST_VARIABLE"] });
+  const withLogin = stackWith(t, server);
+  ok(cli(withLogin, ["import", beside, "--stack", "orders", ...named()]));
+  leftUntied(withLogin, ["login"]);
+  assert.deepEqual(savedReferences(withLogin), ["orders/list-untested"]);
+  assert.deepEqual(json(withLogin, RECORD).host_unknown, UNTIED);
+  assert.deepEqual(await sendEverything(withLogin, server), ["GET /orders", "GET /orders/untested"]);
+
   // A request with a host reason of its own keeps that one reason, and the
   // record does not list it among the requests left for want of a host.
   const own = write(folder, "own-reason.json", collection([item("Ping", "GET", "{{baseUrl}}/ping", passes), item("Status", "GET", "/status", passes), item("With a user", "GET", "http://someone@127.0.0.1:4010/x", passes)]));
@@ -642,19 +656,17 @@ test("MIG-6-18: in an import that takes no base URL, into a stack that has the e
   assert.deepEqual(JSON.parse(ok(cli(stackWith(t, server), ["import", source, "--json"])).stdout).suite.requests.map((step) => step.id), ["list", "status", "remove", "blank"]);
 });
 
-test("MIG-6-19: where the collection's URLs open with no variable, or with more than one, an import that takes no base URL ties no request: none is a step or a saved request, and nothing arrives", async (t) => {
+test("MIG-6-19: where the collection's URLs open with no variable the importer reads as a base URL variable, or with more than one, an import that takes no base URL ties no request: none is a step or a saved request, and nothing arrives", async (t) => {
   const server = await api(t), folder = downloads(t);
   const HOST_UNKNOWN = ["IMPORT_REQUEST_HOST_UNKNOWN"];
   const cases = {
     // Paths and a bare word only.
     "paths-only": { source: collection([item("Status", "GET", "/status", passes), item("Health", "GET", "/health"), { name: "Remove", request: { method: "DELETE", header: [], url: { raw: "orders", host: ["orders"] } }, event: passes }]),
       reasons: { status: HOST_UNKNOWN, health: HOST_UNKNOWN, remove: HOST_UNKNOWN } },
-    // Two opening variables, the second one nothing declares: it keeps its own reason.
-    "two-variables": { source: nothingSpelledOut([item("Login", "POST", "{{authUrl}}/login", passes)]),
-      reasons: { ...Object.fromEntries([...TIED, ...UNTIED].map((id) => [id, HOST_UNKNOWN])), login: ["IMPORT_REQUEST_HOST_VARIABLE"] } },
-    // Two opening variables, the second declared by the collection with no value.
-    "two-declared": { source: { ...nothingSpelledOut([item("Login", "POST", "{{authUrl}}/login", passes)]), variable: [{ key: "authUrl", value: "" }] },
-      reasons: Object.fromEntries([...TIED, ...UNTIED, "login"].map((id) => [id, HOST_UNKNOWN])) },
+    // Two opening variables: `{{baseUrl}}`, and one the collection declares
+    // with no value. With a test or without, no request under either is tied.
+    "two-declared": { source: { ...nothingSpelledOut([item("Login", "POST", "{{authUrl}}/login", passes), item("Token", "GET", "{{authUrl}}/token")]), variable: [{ key: "authUrl", value: "" }] },
+      reasons: Object.fromEntries([...TIED, ...UNTIED, "login", "token"].map((id) => [id, HOST_UNKNOWN])) },
   };
   for (const [name, { source, reasons }] of Object.entries(cases)) for (const flags of [() => ["--stack", "orders", "--environment-name", "dev"], () => ["--stack", "orders", ...fileWithoutBaseUrl(folder)]]) {
     const root = stackWith(t, server), file = write(folder, `${name}.json`, source);
@@ -679,9 +691,9 @@ test("MIG-6-19: where the collection's URLs open with no variable, or with more 
   assert.deepEqual(alike.suite.requests, []);
   assert.deepEqual(Object.fromEntries(alike.report.saved_requests.items.map((entry) => [entry.id, entry.reasons])), { one: HOST_UNKNOWN, two: HOST_UNKNOWN });
 
-  // Where the one opening variable is a name nothing declares, the importer
-  // does not read it as a base URL variable, and the text of a request beside
-  // it does not offer it as the way to a host.
+  // Where the only variable a URL opens with is a name nothing declares, the
+  // importer does not read it as a base URL variable: no request is tied, and
+  // the text of a request beside it does not offer it as the way to a host.
   const undeclared = JSON.parse(cli(stackWith(t, server), ["import", write(folder, "undeclared.json", collection([item("Ping", "GET", "{{apiHost}}/ping", passes), item("Status", "GET", "/status", passes)])), "--suite", "orders", ...named(), "--json"]).stdout);
   assert.deepEqual(undeclared.suite.requests, []);
   assert.deepEqual(Object.fromEntries(undeclared.report.saved_requests.items.map((entry) => [entry.id, entry.reasons])), { ping: ["IMPORT_REQUEST_HOST_VARIABLE"], status: HOST_UNKNOWN });

@@ -41,7 +41,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
 - The same rule where an import with environments takes no base URL (no URL
   names a host, and no supplied file defines a variable the URLs open with):
   a request is tied to the stack's base URL only when its URL opens with the
-  one variable the collection's URLs open with. A path only, a bare word and
+  one variable the collection's URLs open with (`{{baseUrl}}`, or a name the
+  collection or a supplied file declares). A path only, a bare word and
   a request with no URL stay in the todo file with
   `IMPORT_REQUEST_HOST_UNKNOWN`; where the URLs open with no variable, or
   with more than one, no request is tied and an import with nothing runnable

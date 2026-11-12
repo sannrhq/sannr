@@ -881,14 +881,18 @@ import creates no environment and changes none, so the base URL its
 requests would run against is one the stack already has, from an earlier
 import or a person. The collection ties a request to it in one way only: its
 URL opens with the one variable the collection's URLs open with
-(`{{baseUrl}}/orders` where no URL opens with any other variable). Every
+(`{{baseUrl}}/orders` where no URL opens with another one). A variable
+counts here when the importer reads it as a base URL variable: `{{baseUrl}}`,
+or a name the collection or a supplied file declares. Every
 other request with no host of its own stays in the todo file with
 `IMPORT_REQUEST_HOST_UNKNOWN` and the check it had. Where the collection's
 URLs open with no variable, or with more than one, none is tied: an import
 of a collection of paths only then has no runnable request and is refused
-(`SUITE_EMPTY`, exit 1, a losses file that holds the entries). A name
-nothing declares counts as an opening variable too, and its own request
-keeps `IMPORT_REQUEST_HOST_VARIABLE`.
+(`SUITE_EMPTY`, exit 1, a losses file that holds the entries). A URL that
+opens with a name nothing declares is not counted: that request keeps
+`IMPORT_REQUEST_HOST_VARIABLE`, and the requests under the one variable
+that does count are tied as if it were not there. A request with a test and
+the same request without one get the same answer.
 
 That rule reads the collection and the flags and never the project. The same
 import gives the same steps and todo entries in a fresh project, in one

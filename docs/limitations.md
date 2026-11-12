@@ -173,8 +173,9 @@ see [SUPPORT.md](../SUPPORT.md).
 - An import with environments that takes no base URL (no URL names a host,
   and no file defines a variable the URLs open with) ties a request to the
   stack's base URL only when its URL opens with the one variable the
-  collection's URLs open with. A collection of paths only, or one whose URLs
-  open with two variables, then has no runnable request, and the import is
+  collection's URLs open with (`{{baseUrl}}`, or a name the collection or a
+  supplied file declares). A collection of paths only, or one whose URLs
+  open with two such variables, then has no runnable request, and the import is
   refused with `SUITE_EMPTY`; the same collection imports with no
   environment flag, where every path is relative to the configured base URL.
 - An import that names an environment the stack does not have, and cannot
