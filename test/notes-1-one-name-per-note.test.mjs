@@ -157,32 +157,64 @@ test('N1-06 an existing store reads as one note with two revisions, and the firs
   assert.deepEqual(p.stored(), before, 'reading wrote nothing');
   p.json(['note', '--stack', 'orders', 'GET /orders', 'Orders are immutable after payment.', '--json']);
   const after = p.stored();
-  for (const [op, entry] of Object.entries(before.operations)) {
-    assert.equal(recorded(after.operations[op]), recorded(entry), `${op}: notes, stamps, links and reviews keep their bytes`);
-    const { note_identifiers: rows, ...rest } = after.operations[op];
-    assert.deepEqual(rest, entry, `${op}: nothing else in the entry changed`);
-    assert.equal(rows.length, 1);
-  }
+  for (const [op, entry] of Object.entries(before.operations))
+    assert.deepEqual(after.operations[op], entry, `${op}: an entry the write did not change keeps every byte`);
+  p.json(['note', '--stack', 'orders', 'GET /items', 'Pages hold 50 items at most.', '--alongside', '--json']);
+  const written = p.stored().operations['GET /items'];
+  for (const field of ['notes', 'notes_provenance', 'notes_superseded', 'note_replacements', 'note_reviews'])
+    assert.deepEqual(written[field].slice(0, (before.operations['GET /items'][field] ?? []).length), before.operations['GET /items'][field] ?? [], `${field} keeps its existing bytes`);
   const shown = p.show('orders', 'GET /items');
   assert.equal(shown.note_history.state, 'healthy'); assert.deepEqual(shown.note_history.issues, []);
-  assert.deepEqual(shown.note_history.records.map(row => [row.identifier, row.identifier_stored]), read.map(row => [row.identifier, true]));
+  assert.deepEqual(shown.note_history.records.slice(0, 2).map(row => [row.identifier, row.identifier_stored]), read.map(row => [row.identifier, true]));
   assert.equal(byText(shown.note_projection.records, 'Pages hold 50 items.').review.state, 'trusted');
   assert.equal(p.show('orders', 'GET /users').note_history.state, 'healthy');
 });
 
-test('N1-07 two copies of an existing store, each upgraded by its own first write, store the same identifiers', t => {
+test('N1-07 two copies of an existing store, each upgraded by its own first write, store the same identifiers, and a lost row derives the same one again', t => {
   const p = project(t);
-  const before = olderStore(p);
+  olderStore(p);
   const copies = ['a', 'b'].map(name => { const dir = join(p.root, `copy-${name}`); cpSync(p.repo, dir, { recursive: true }); return dir; });
-  p.json(['note', '--stack', 'orders', 'GET /a', 'Copy A was here.', '--json'], copies[0]);
-  p.json(['note', '--stack', 'orders', 'POST /b', 'Copy B was here.', '--json'], copies[1]);
-  const [a, b] = copies.map(dir => p.stored('orders', dir));
-  for (const op of Object.keys(before.operations)) {
-    assert.ok(a.operations[op].note_identifiers?.length, `${op} stored in copy A`);
-    assert.deepEqual(a.operations[op].note_identifiers, b.operations[op].note_identifiers, op);
+  p.json(['note', '--stack', 'orders', 'GET /items', 'Copy A was here.', '--alongside', '--json'], copies[0]);
+  p.json(['note', '--stack', 'orders', 'GET /items', 'Copy B was here.', '--alongside', '--json'], copies[1]);
+  const [a, b] = copies.map(dir => p.stored('orders', dir).operations['GET /items'].note_identifiers);
+  const before = p.records('orders', 'GET /items').filter(row => row.revision === 1).map(row => row.id);
+  assert.deepEqual(a.filter(row => before.includes(row.first)), b.filter(row => before.includes(row.first)));
+  assert.equal(a.filter(row => before.includes(row.first)).length, 1, 'the corrected note has one row');
+  // A row lost (a hand edit, a one-sided merge) reads back with the value it held.
+  const ctx = p.stored('orders', copies[0]), entry = ctx.operations['GET /items'];
+  const held = new Map(entry.note_identifiers.map(row => [row.first, row.identifier]));
+  delete entry.note_identifiers;
+  writeFileSync(p.file('orders', copies[0]), `${JSON.stringify(ctx, null, 2)}\n`);
+  for (const row of p.records('orders', 'GET /items', copies[0]))
+    assert.deepEqual([row.identifier, row.identifier_stored], [held.get(row.first_revision), false], row.text);
+});
+
+test('N1-07 a write stores a row for every note in the entry it changes and in no other entry', t => {
+  const p = project(t);
+  olderStore(p);
+  const base = join(p.root, 'base');
+  cpSync(p.repo, base, { recursive: true });
+  const latest = (dir, op) => p.records('orders', op, dir).find(row => !row.superseded).id;
+  // Each write on a copy of a store written without rows: the entry it
+  // changes, the command, and an entry it does not change.
+  const writes = [
+    ['correction', 'GET /items', dir => ['note', '--stack', 'orders', 'GET /items', 'Pages hold 100 items.', '--supersedes', latest(dir, 'GET /items'), '--evidence', 'run-none', '--json'], 'GET /users'],
+    ['retirement', 'GET /users', dir => ['note', '--stack', 'orders', 'GET /users', 'The users listing was removed.', '--retires', latest(dir, 'GET /users'), '--reason', 'removed', '--json'], 'GET /items'],
+    ['review', 'GET /items', dir => ['review', '--stack', 'orders', 'GET /items', '--note', latest(dir, 'GET /items'), '--decision', 'run-requested', '--by', 'Alex', '--actor', 'person', '--reason', 'Check the page size.', '--json'], 'GET /users'],
+    ['alongside', 'GET /items', () => ['note', '--stack', 'orders', 'GET /items', 'Items are sorted by id.', '--alongside', '--json'], 'GET /users'],
+  ];
+  for (const [name, op, args, other] of writes) {
+    const dir = join(p.root, name);
+    cpSync(base, dir, { recursive: true });
+    const before = new Map(p.records('orders', op, dir).map(row => [row.first_revision, row.identifier]));
+    const r = p.cli(args(dir), dir);
+    assert.equal(r.code, 0, `${name}: ${r.stdout}${r.stderr}`);
+    const ctx = p.stored('orders', dir), notes = [...new Set(p.records('orders', op, dir).map(row => row.first_revision))];
+    assert.deepEqual(ctx.operations[op].note_identifiers.map(row => row.first).sort(), notes.sort(), `${name}: one row for each note in ${op}`);
+    for (const row of ctx.operations[op].note_identifiers) if (before.has(row.first))
+      assert.equal(row.identifier, before.get(row.first), `${name}: the row holds what reads showed before it was stored`);
+    assert.equal(ctx.operations[other].note_identifiers, undefined, `${name}: ${other} holds no rows`);
   }
-  const ids = dir => p.records('orders', 'GET /items', dir).map(row => [row.text, row.identifier, row.revision]);
-  assert.deepEqual(ids(copies[0]), ids(copies[1]));
 });
 
 test('N1-10 --by and --actor are accepted on every note kind, and each new note records a precise time', t => {

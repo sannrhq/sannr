@@ -50,14 +50,19 @@ Identifiers are stored in the target's `note_identifiers` list, beside
 `note_replacements`, one row per note: `identifier` (a UUID) and `first` (the
 `sha256:` identity of the note's first revision). A correction adds no row; its
 revision number, identifier and last change are read from the replacement
-links the history already keeps, and the old revisions stay in the file. A new
-note gets a random identifier. A note saved before identifiers existed gets one
-derived from the stack's name, where the note sits (its operation, `stack` or
-account key) and its first revision's hash; it is stored by the first note
-write (or `stack move`) of this version, for every note in that knowledge file
-that has none, and is never computed again, so a later move or rename does not
-change it, and two clones that upgrade separately store the same values. Until
-then `show` gives the derived value with `identifier_stored: false`. The list
+links the history already keeps, and the old revisions stay in the file. Every
+identifier, a new note's included, is derived from the stack's name, where the
+note sits (its operation, `stack` or account key) and its first revision's
+hash. A write stores a row for every note in the entry it changes (the
+operation, the stack facts or the account fact it writes to) that has none;
+`stack move` stores them for the moved operation, from where it sat before the
+move. No other entry is touched, so two clones that wrote to different entries
+merge without a conflict, and two that wrote to the same entry store the same
+rows for its existing notes. A stored identifier is never computed again, so a
+later move or rename does not change it, and a moved or imported note keeps the
+identifier its row carries. A row that is lost derives the same value again
+for a note that was never moved or imported. Until its row is stored, `show`
+gives the derived value with `identifier_stored: false`. The list
 is outside both history digests: storing it changes no note's hash, no notes
 digest and no history check. It is append-only for this version's writers and
 validated on read; a malformed row is reported as a `NOTE_IDENTIFIER_*` warning

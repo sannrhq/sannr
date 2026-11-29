@@ -16,11 +16,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
   same note, and `show` gives each record its `identifier`, `revision`,
   `revisions` and `last_changed_at`. `show --history` shows what changed from
   each revision to the one before, by word, in JSON (`changes`) and human form.
-  `sha256:` values still work everywhere and now name one revision. Notes saved
-  before this version get an identifier derived from their stack, place and
-  first text, stored by the first note write or `stack move`, so clones that
-  upgrade separately agree; nothing existing is rewritten and the history check
-  stays clean. Note receipts, `api_note_context`, `api_note_review` and
+  `sha256:` values still work everywhere and now name one revision. Every
+  identifier is derived from the note's stack, place and first revision, and is
+  stored by the next write to that note's entry (or by `stack move` for the
+  moved operation); no other entry is touched, so clones that upgrade
+  separately agree and merge cleanly. Nothing existing is rewritten and the
+  history check stays clean. Note receipts, `api_note_context`, `api_note_review` and
   `api_note_retire` return the identifier and revision beside each hash.
 - `--by` and `--actor` are accepted on stack facts and account facts, and every
   new note of the three kinds records a precise `recorded_at` time.
