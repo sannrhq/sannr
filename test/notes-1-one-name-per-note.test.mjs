@@ -259,6 +259,12 @@ test('N1-13 the note tools return the identifier and revision wherever they retu
   const context = await call('api_note_context', { operation: 'GET /items', stack: 'orders' });
   const record = context.note_context.records.find(row => row.id === two.id);
   assert.equal(record.identifier, one.identifier); assert.equal(record.revision, 2);
+  p.json(['note', '--stack', 'orders', '--scope', 'stack', 'Pages are numbered from one.', '--json']);
+  const found = await call('api_note_context', { search: 'pages' });
+  const match = kind => found.matches.find(row => row.kind === kind);
+  assert.deepEqual([match('operation-note').note_id, match('operation-note').identifier, match('operation-note').revision], [two.id, one.identifier, 2]);
+  const [fact] = p.show('orders').stack_facts.note_history.records;
+  assert.deepEqual([match('stack-fact').note_id, match('stack-fact').identifier, match('stack-fact').revision], [fact.id, fact.identifier, 1]);
   const review = await call('api_note_review', { operation: 'GET /items', stack: 'orders', notes: [two.id], decision: 'run-requested', reason: 'Check the page size.', by: 'Alex', actor: 'person' });
   assert.deepEqual([review.reviews[0].note_id, review.reviews[0].identifier, review.reviews[0].revision], [two.id, one.identifier, 2]);
   const retired = await call('api_note_retire', { operation: 'GET /items', stack: 'orders', retires: two.id, reason: 'removed', text: 'The listing was removed.', by: 'Alex', actor: 'person', evidence: [] });
