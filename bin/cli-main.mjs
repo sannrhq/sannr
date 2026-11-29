@@ -3530,7 +3530,7 @@ function noteProjection(entry, operation, options = {}) {
 // One line naming the note a record is a revision of.
 function noteNameLine(record) {
   if (!record?.identifier) return "";
-  return `note ${record.identifier}${record.identifier_stored ? "" : " (not yet stored; saved at the next note write)"}; revision ${record.revision} of ${record.revisions}${record.last_changed_at ? `; last changed ${record.last_changed_at}` : ""}`;
+  return `note ${record.identifier}${record.identifier_stored ? " (kept from a move or an import)" : ""}; revision ${record.revision} of ${record.revisions}${record.last_changed_at ? `; last changed ${record.last_changed_at}` : ""}`;
 }
 // What a revision changed from the one before: [-removed-] and {+added+} words.
 function changesLine(record) {

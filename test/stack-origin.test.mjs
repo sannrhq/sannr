@@ -133,6 +133,35 @@ test('N1-09 an imported stack keeps its source origin and note identifiers; a re
   assert.equal(current[0].text, 'Pages hold 50 users.');
   assert.deepEqual(after.find(row => row.id === local.note_id), localBefore, 'the local note is untouched');
   assert.equal((await origins(s, here)).billing, sourceOrigin);
+  // Only the imported note has a row, holding the source's identifier; the
+  // local note has none and keeps one computed identifier through any number
+  // of imports.
+  await cli(s, here, ['stack', 'import', url, '--stack', 'billing', '--json']);
+  const third = (await records(here, 'GET /users')).find(row => row.id === local.note_id);
+  assert.match(localBefore.identifier, UUID);
+  assert.deepEqual([third.identifier, third.identifier_stored], [localBefore.identifier, false], 'the local note keeps its name and has no row');
+  const rows = JSON.parse(readFileSync(join(here, LAYOUT.collection, 'billing', CONTEXT_BASENAME), 'utf8')).operations['GET /users'].note_identifiers;
+  assert.deepEqual(rows, [{ identifier: first.identifier, first: arrived.id }]);
+});
+
+test('an import neither carries nor replaces a pending origin file, and says so', async t => {
+  const s = scratch(t), source = repository(s, 'source'), here = repository(s, 'here');
+  await cli(s, source, ['stack', 'add', 'billing', '--base-url', 'https://billing.example.test']);
+  await cli(s, source, ['note', 'GET /users', 'Pages hold 20 users.', '--stack', 'billing']);
+  const pending = `${JSON.stringify({ v: 1, derive_from: '.sannr/stacks/billing/stack.json' })}\n`;
+  writeFileSync(originFile(source, 'billing'), pending);
+  gitIn(source, 'add', '-A'); gitIn(source, 'commit', '-q', '-m', 'Billing stack with a pending origin');
+  const url = pathToFileURL(source).href;
+  const imported = JSON.parse(await cli(s, here, ['stack', 'import', url, '--stack', 'billing', '--json']));
+  assert.deepEqual([imported.stacks[0].origin.state, imported.stacks[0].origin.reason], ['not_stored', 'SOURCE_ORIGIN_PENDING']);
+  assert.equal(existsSync(originFile(here, 'billing')), false, 'the pending file is not copied');
+  // A pending file here is left as it is and no origin is reported as imported.
+  writeFileSync(originFile(source, 'billing'), `${JSON.stringify({ v: 1, origin: '0f0e0d0c-0b0a-4908-8706-050403020100' })}\n`);
+  gitIn(source, 'commit', '-q', '-a', '-m', 'An origin');
+  writeFileSync(originFile(here, 'billing'), pending);
+  const again = JSON.parse(await cli(s, here, ['stack', 'import', url, '--stack', 'billing', '--json']));
+  assert.equal(again.stacks[0].origin.state, 'kept_local');
+  assert.equal(readFileSync(originFile(here, 'billing'), 'utf8'), pending);
 });
 
 // Every legacy layout `migrate` accepts: two clones that migrate, commit and
