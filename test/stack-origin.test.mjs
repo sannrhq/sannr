@@ -37,7 +37,7 @@ async function cli(s, root, args, expected = 0, env = {}) {
   assert.equal(exit, expected, `${args.join(' ')}\n${stdout}${stderr}`);
   return expected ? stderr || stdout : stdout;
 }
-const origins = async (s, root) => Object.fromEntries(JSON.parse(await cli(s, root, ['stacks', '--json'])).stacks.map(row => [row.name, row.origin]));
+const origins = async (s, root, env = {}) => Object.fromEntries(JSON.parse(await cli(s, root, ['stacks', '--json'], 0, env)).stacks.map(row => [row.name, row.origin]));
 
 test('a stack keeps one origin through later reads, writes and an operation moved out of or into it; two stacks differ', async t => {
   const s = scratch(t), root = repository(s, 'repo');
@@ -258,4 +258,27 @@ test('two shallow clones that migrate store no origin, and once unshallowed a la
     await cli(s, clone, ['note', 'GET /pets', 'Pets are paged.', '--stack', 'pets', '--alongside']);
     assert.equal((await origins(s, clone)).pets, expected);
   }
+});
+
+test('two clones whose only difference is a global git configuration that follows renames store the same origin for a stack.json that reached its path by a rename', async t => {
+  const s = scratch(t), source = repository(s, 'source'), scratchStack = repository(s, 'scratch-stack');
+  // The stack's files are first committed at another path and then renamed
+  // into place, as an earlier build's layout move leaves them.
+  await cli(s, scratchStack, ['stack', 'add', 'pets', '--base-url', 'https://pets.example.test']);
+  const folder = join(scratchStack, LAYOUT.collection, 'pets');
+  mkdirSync(join(source, 'parked', 'pets'), { recursive: true });
+  for (const file of ['stack.json', CONTEXT_BASENAME]) writeFileSync(join(source, 'parked', 'pets', file), readFileSync(join(folder, file)));
+  gitIn(source, 'add', '-A'); gitIn(source, 'commit', '-q', '-m', 'Stack at an earlier path');
+  mkdirSync(join(source, LAYOUT.collection), { recursive: true });
+  gitIn(source, 'mv', join('parked', 'pets'), join(LAYOUT.collection, 'pets'));
+  gitIn(source, 'commit', '-q', '-m', 'Move the stack into place');
+  const hostile = join(s.base, 'hostile.gitconfig');
+  writeFileSync(hostile, '[log]\n\tfollow = true\n\tshowRoot = false\n\tmailmap = true\n\tdecorate = full\n[diff]\n\trenames = copies\n\trenameLimit = 100000\n[color]\n\tui = always\n[core]\n\tpager = less\n');
+  const clones = ['plain', 'hostile'].map(name => { gitIn(s.base, 'clone', '-q', source, name); return join(s.base, name); });
+  const envs = [{}, { GIT_CONFIG_GLOBAL: hostile }];
+  for (const [index, clone] of clones.entries()) await cli(s, clone, ['note', 'GET /pets', 'Pets are paged.', '--stack', 'pets'], 0, envs[index]);
+  const [plain, followed] = [await origins(s, clones[0]), await origins(s, clones[1], envs[1])];
+  assert.match(plain.pets, UUID);
+  assert.equal(plain.pets[14], '8', 'derived, not random');
+  assert.equal(followed.pets, plain.pets);
 });
