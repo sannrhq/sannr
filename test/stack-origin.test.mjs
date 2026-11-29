@@ -28,8 +28,8 @@ function repository(s, name) {
   gitIn(root, 'init', '-q');
   return root;
 }
-async function cli(s, root, args, expected = 0) {
-  const child = spawn(process.execPath, [join(ROOT, 'bin/cli.mjs'), ...args], { cwd: root, env: s.env, stdio: ['ignore', 'pipe', 'pipe'] });
+async function cli(s, root, args, expected = 0, env = {}) {
+  const child = spawn(process.execPath, [join(ROOT, 'bin/cli.mjs'), ...args], { cwd: root, env: { ...s.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
   let stdout = '', stderr = ''; child.stdout.on('data', bytes => stdout += bytes); child.stderr.on('data', bytes => stderr += bytes);
   const timer = setTimeout(() => child.kill(), 60_000);
   const exit = await new Promise((resolve, reject) => { child.once('error', reject); child.once('close', resolve); });
@@ -182,3 +182,51 @@ for (const [layout, files] of Object.entries(LEGACY_LAYOUTS)) {
     assert.notEqual(unrelated, one);
   });
 }
+
+// When git cannot answer at migrate time, migrate stores no origin but records
+// the source path, and a later write with git derives the value a migration
+// with git stores: never one from each clone's own migration commit.
+async function pendingThenDerived(s, clone, env) {
+  await cli(s, clone, ['migrate', '--json'], 0, env);
+  assert.equal((await origins(s, clone)).pets, null, 'nothing is stored while git cannot answer');
+  gitIn(clone, 'add', '-A'); gitIn(clone, 'commit', '-q', '-m', `Migrate in ${clone}`);
+}
+function legacySource(s) {
+  const root = repository(s, 'source');
+  const write = (path, value) => writeFileSync(join(root, path), `${JSON.stringify(value, null, 2)}\n`);
+  write(CONTEXT_BASENAME, LEGACY_STORE); write('api-environments.json', LEGACY_CONFIG);
+  gitIn(root, 'add', '-A'); gitIn(root, 'commit', '-q', '-m', 'Legacy layout');
+  writeFileSync(join(root, 'README.md'), 'A later commit, so a depth-1 clone lacks the first.\n');
+  gitIn(root, 'add', '-A'); gitIn(root, 'commit', '-q', '-m', 'Later');
+  return root;
+}
+async function fullCloneOrigin(s, source) {
+  gitIn(s.base, 'clone', '-q', source, 'full');
+  await cli(s, join(s.base, 'full'), ['migrate', '--json']);
+  return (await origins(s, join(s.base, 'full'))).pets;
+}
+
+test('two clones that migrate with no git on PATH store no origin, and later writes with git give both the origin a migration with git stores', async t => {
+  const s = scratch(t), source = legacySource(s);
+  const expected = await fullCloneOrigin(s, source);
+  assert.match(expected, UUID);
+  const noGit = join(s.base, 'no-git-path'); mkdirSync(noGit);
+  const clones = ['one', 'two'].map(name => { gitIn(s.base, 'clone', '-q', source, name); return join(s.base, name); });
+  for (const clone of clones) await pendingThenDerived(s, clone, { PATH: noGit });
+  for (const clone of clones) await cli(s, clone, ['note', 'GET /pets', 'Pets are paged.', '--stack', 'pets']);
+  for (const clone of clones) assert.equal((await origins(s, clone)).pets, expected);
+});
+
+test('two shallow clones that migrate store no origin, and once unshallowed a later write gives both the origin a full clone stores', async t => {
+  const s = scratch(t), source = legacySource(s);
+  const expected = await fullCloneOrigin(s, source);
+  const clones = ['one', 'two'].map(name => { gitIn(s.base, 'clone', '-q', '--depth', '1', pathToFileURL(source).href, name); return join(s.base, name); });
+  for (const clone of clones) await pendingThenDerived(s, clone);
+  await cli(s, clones[0], ['note', 'GET /pets', 'Still shallow.', '--stack', 'pets']);
+  assert.equal((await origins(s, clones[0])).pets, null, 'a write while still shallow stores nothing');
+  for (const clone of clones) {
+    gitIn(clone, 'fetch', '-q', '--unshallow');
+    await cli(s, clone, ['note', 'GET /pets', 'Pets are paged.', '--stack', 'pets', '--alongside']);
+    assert.equal((await origins(s, clone)).pets, expected);
+  }
+});

@@ -43,31 +43,54 @@ only while the repository has no stack.
 | `.sannr/evidence/<name>/` | Private request evidence for this stack. |
 | `.sannr/defaults.json` | Optional project defaults, including `default_stack` and `holdWritesForNotes` (`false` stops holding writes for unread notes; 0.1.0-beta.1 refuses this key, so commit it only once every client is this version or later). |
 
-Every stack has an `origin`, a UUID stored in `origin.json` beside its
-`stack.json` and shown by `sannr stacks --json` (`null` until the stack has
-one). It is written once and only read afterwards: later reads, notes and
-`stack move` (which carries an operation into another stack) leave it as it
-is, and two stacks have different ones. A stack created by `stack add`,
-`connect`, or `init`/`start` with a contract gets a random UUID; an imported
-stack gets its source's (see the import section below). A stack that
-already exists without one gets it the first time this version saves a note
-or review for it: any CLI `note` or `review` write, `stack move`, `migrate`, and,
-through MCP, `api_note_retire` or a stack fact saved with
-`api_context_record` when `API_AUTHOR` is not set (those two ask `git` for
-the author's name only then; other MCP writes, and reads, store no origin, so
-`stacks --json` shows `null` until one of these runs). That value is derived from the commit that first added the stack's
-`stack.json`, its path and the stack name, so two clones that upgrade
-separately store the same origin and an unrelated repository with a stack of
-the same name does not. A stack whose `stack.json` no commit added gets a
-random one. Where that commit may exist but cannot be read (a shallow
-clone, or `git` missing or failing inside a repository) nothing is stored, and
-a later write where `git` can answer supplies the origin. `migrate` derives each new stack's origin the same way from
-the commit that added the file it migrates, at the path that file had before
-`migrate` moved anything: the knowledge store when there is one (it names the
-primary stack), otherwise the environment configuration, and for each named
-stack moved from an earlier product directory, its own `stack.json`. A
-random origin is used only when no commit on any branch or remote here added
-that file. The packaged `sannr-feedback` stack has one fixed origin.
+A stack can have an `origin`, a UUID stored in `origin.json` beside its
+`stack.json` and shown by `sannr stacks --json` (`null` while the stack has
+none). Once stored it is only read: later reads, notes and `stack move` (which
+carries an operation into another stack) leave it as it is. Two clones of one
+repository never store different origins for one stack; when this version
+cannot tell which value the other clones have or will have, it stores none.
+
+- A stack created by `stack add`, `connect`, or `init`/`start` with a
+  contract gets a random UUID, so two stacks created separately differ. Commit
+  `origin.json` with the stack: a clone that receives `stack.json` without it
+  derives its own value as below.
+- An imported stack has its source's origin (see the import section below).
+  The same source stack imported twice, once under `--as`, has the same origin
+  in both copies, and so does a fork or any copy that carries the source's
+  `origin.json` or its commit history.
+- A stack that already exists without one gets it the first time this version
+  saves a note or review for it: any CLI `note` or `review` write, `stack
+  move`, and, through MCP, `api_note_retire` or a stack fact saved with
+  `api_context_record` when `API_AUTHOR` is not set (those two ask `git` for
+  the author's name only then). Other MCP writes, and reads, store nothing.
+  The value is derived from the commit that first added the stack's
+  `stack.json` on the current branch, its path and the stack name, so clones
+  that upgrade separately agree and an unrelated repository with a stack of the
+  same name differs. When no commit on any branch or remote here added that
+  file, the stack cannot be in another clone, and the origin is random. When
+  the commit may exist but cannot be read (a shallow clone, `git` missing or
+  failing, or the file added only on another branch) nothing is stored, and a
+  later write that can read it derives the same value.
+- `migrate` derives each new stack's origin the same way from the commit that
+  added the file it migrates, at the path that file had before `migrate` moved
+  anything: the knowledge store when there is one (it names the primary
+  stack), otherwise the environment configuration, and for each named stack
+  moved from an earlier product directory, its own `stack.json`. When `git`
+  cannot answer, `migrate` writes `origin.json` as `{"v": 1, "derive_from":
+  "<that path>"}`: the stack has no origin yet, and the first later write that
+  can read that path's history replaces the file with the value `migrate`
+  would have stored, never a random one and never one taken from the
+  migration commit. Commit the file with the migration. If that path was never
+  committed, the stack keeps no origin; to give it one, delete `origin.json`
+  in one clone, save a note there, commit the new `origin.json` and share it
+  before other clones write.
+- A stack migrated or imported by an earlier version has no origin. A
+  migrated one gets the value derived from its migrated `stack.json`; clones
+  that each migrated and committed separately with an earlier version can
+  therefore disagree. An imported one keeps none until an import from a source
+  that stores one.
+- The packaged `sannr-feedback` stack has one fixed origin.
+
 The origin is not a `stack.json` key: earlier versions refuse unknown keys
 there, and they ignore `origin.json`. `origin.json` is a stack metadata name
 like `stack.json` and `sannr.json`: `stack add`, `init`/`start --contract`
