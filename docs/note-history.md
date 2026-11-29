@@ -51,8 +51,13 @@ account facts in `account_facts.records`), note receipts, a stack fact saved
 through `api_context_record`, `api_note_review` (`reviews` and `held_back`),
 `api_note_retire` (which adds `retires_revision`) and the Workbench's new-note
 answer. Over its budget a request compacts `known`: `notes` becomes a plain list
-of texts and `note_projection` keeps only review labels, so a note there
-carries neither its hash nor its identifier. A hash that
+of texts, and `note_projection` drops its per-note records (with each note's
+hash, identifier and revision) for a list of review labels, keeping `imported`
+(each imported note's source and its hash there) and `retirements` (each
+retired note's hash, text and reason); `account_facts.records` that still fit
+keep their hash, identifier and text. The two fields make the full form
+larger, so at a very small budget compaction and withholding fall at
+different points than they did. A hash that
 only points at another record stays a bare hash: `replacement`, `existing[].id`
 and `current_notes[]` in refusals, `retirement[].note_id`,
 `corrections[].note_id` and `confirmed.note_id`. Correcting a revision that is

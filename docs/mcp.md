@@ -601,8 +601,15 @@ Each note record these tools return (one that carries a note's text or state:
 `note_projection.records` and `account_facts.records` of the full form of
 `known` from `api_request`, a review, a held-back note, a retirement) names its
 note's `identifier` and `revision` beside the `sha256:` hash of the revision.
-Over its budget `known` is compacted: `notes` is a plain list of texts and
-`note_projection` keeps only review labels, with no hash or identifier. A hash
+Over its budget `known` is compacted: `notes` becomes a plain list of texts, and
+`note_projection` drops its per-note records (with each note's hash,
+identifier and revision) for a list of review labels, keeping `imported`
+(each imported note's source and its hash there) and `retirements` (each
+retired note's hash, text and reason); `account_facts.records` that still fit
+keep their hash, identifier and text. Because note records in the full form
+carry the two extra fields, the block is larger than before, so at a very
+small budget compaction and withholding fall at different points than they
+did. A hash
 that only points at another record stays a bare hash (`replacement`,
 `existing[].id`, `current_notes[]`, `retirement[].note_id`,
 `corrections[].note_id`, `confirmed.note_id`). See

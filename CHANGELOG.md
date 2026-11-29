@@ -15,8 +15,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
   `--supersedes` correction is the next revision of the same note, and every
   answer that returns a note record gives its `identifier` and `revision`
   (`show`, `context query`, `context search`, `api_note_context`, the full form
-  of `known` on a request, note, review and retirement receipts; a compacted
-  `known` carries note texts and review labels only, as before). `show --history` shows what
+  of `known` on a request, note, review and retirement receipts). A compacted
+  `known` is as before: note texts, review labels, the imported notes' sources
+  and hashes, the retired notes' hashes, texts and reasons, and the account
+  facts that fit, which now also carry their identifier. The two fields make
+  the full form larger, so at a very small budget compaction and withholding
+  fall at different points than they did. `show --history` shows what
   changed from each revision to the one before, by word, in JSON (`changes`)
   and human form. `sha256:` values still work everywhere and now name one
   revision. An ordinary write stores no identifier: only `stack move` and
