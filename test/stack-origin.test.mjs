@@ -28,14 +28,14 @@ function repository(s, name) {
   gitIn(root, 'init', '-q');
   return root;
 }
-async function cli(s, root, args) {
+async function cli(s, root, args, expected = 0) {
   const child = spawn(process.execPath, [join(ROOT, 'bin/cli.mjs'), ...args], { cwd: root, env: s.env, stdio: ['ignore', 'pipe', 'pipe'] });
   let stdout = '', stderr = ''; child.stdout.on('data', bytes => stdout += bytes); child.stderr.on('data', bytes => stderr += bytes);
   const timer = setTimeout(() => child.kill(), 60_000);
   const exit = await new Promise((resolve, reject) => { child.once('error', reject); child.once('close', resolve); });
   clearTimeout(timer);
-  assert.equal(exit, 0, `${args.join(' ')}\n${stdout}${stderr}`);
-  return stdout;
+  assert.equal(exit, expected, `${args.join(' ')}\n${stdout}${stderr}`);
+  return expected ? stderr || stdout : stdout;
 }
 const origins = async (s, root) => Object.fromEntries(JSON.parse(await cli(s, root, ['stacks', '--json'])).stacks.map(row => [row.name, row.origin]));
 
@@ -89,4 +89,17 @@ test('an existing stack gets the same origin in two clones that upgrade separate
   assert.match(theirs, UUID);
   assert.notEqual(theirs, one.billing);
   assert.ok(existsSync(originFile(unrelated, 'billing')));
+});
+
+test('a new stack whose contract is named origin.json is refused as a stack metadata name, and nothing is written', async t => {
+  const s = scratch(t), root = repository(s, 'repo');
+  mkdirSync(join(root, 'contracts'));
+  writeFileSync(join(root, 'contracts', 'origin.json'), JSON.stringify({ openapi: '3.0.0', info: { title: 'Pets API', version: '1' },
+    paths: { '/pets': { get: { responses: { 200: { description: 'ok' } } } } } }));
+  const before = gitIn(root, 'status', '--porcelain', '--untracked-files=all').toString();
+  const refusal = JSON.parse(await cli(s, root, ['stack', 'add', 'pets', '--base-url', 'https://pets.example.test', '--contract', 'contracts/origin.json'], 1));
+  assert.equal(refusal.error.code, 'STACK_CONTRACT_INVALID');
+  assert.equal(refusal.error.message, 'The contract filename conflicts with a stack metadata file.');
+  assert.equal(gitIn(root, 'status', '--porcelain', '--untracked-files=all').toString(), before);
+  assert.equal(existsSync(join(root, LAYOUT.collection)), false);
 });

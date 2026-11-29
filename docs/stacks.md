@@ -54,11 +54,18 @@ version; that value is derived from the commit that first added the stack's
 `stack.json`, its path and the stack name, so two clones that upgrade
 separately store the same origin and an unrelated repository with a stack of
 the same name does not. A stack whose `stack.json` no commit added gets a
-random one; in a shallow clone nothing is stored until a write in a full
-clone supplies it. `migrate` derives each new stack's origin the same way from
+random one. Where that commit may exist but cannot be read (a shallow
+clone, or `git` missing or failing inside a repository) nothing is stored, and
+a later write where `git` can answer supplies the origin. `migrate` derives each new stack's origin the same way from
 the file it migrates. The packaged `sannr-feedback` stack has one fixed origin.
 The origin is not a `stack.json` key: earlier versions refuse unknown keys
-there, and they ignore `origin.json`.
+there, and they ignore `origin.json`. `origin.json` is a stack metadata name
+like `stack.json` and `sannr.json`: `stack add`, `init`/`start --contract`
+and `migrate` refuse a contract with that file name
+(`STACK_CONTRACT_INVALID`, or `MIGRATION_CONFLICT` for a migration). A stack
+whose contract an earlier version already copied under that name keeps
+working as before and has no origin (`null`); its contract is not renamed or
+moved.
 
 Graph manifests, graph snapshots, suites and the audit baseline retain their
 repository-level locations. Stack names match `^[a-z0-9][a-z0-9-]{0,62}$`;
