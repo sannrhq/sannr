@@ -49,8 +49,12 @@ one). It is written once and only read afterwards: later reads, notes and
 `stack move` (which carries an operation into another stack) leave it as it
 is, and two stacks have different ones. A stack created by `stack add`,
 `connect`, or `init`/`start` with a contract gets a random UUID. A stack that
-already exists without one gets it on its first knowledge write by this
-version; that value is derived from the commit that first added the stack's
+already exists without one gets it the first time this version saves a note
+or review for it: any CLI `note` or `review` write, `stack move`, `migrate`, and,
+through MCP, `api_note_retire` or a stack fact saved with
+`api_context_record` when `API_AUTHOR` is not set (those two ask `git` for
+the author's name only then; other MCP writes, and reads, store no origin, so
+`stacks --json` shows `null` until one of these runs). That value is derived from the commit that first added the stack's
 `stack.json`, its path and the stack name, so two clones that upgrade
 separately store the same origin and an unrelated repository with a stack of
 the same name does not. A stack whose `stack.json` no commit added gets a

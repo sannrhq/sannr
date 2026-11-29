@@ -28,8 +28,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
   `actor: agent`; a note saved without `--actor` stores no author kind.
 - Every stack now has an `origin`: a UUID stored once in
   `.sannr/stacks/<name>/origin.json` and shown by `stacks --json`. A new stack
-  gets a random one. An existing stack gets one on its first knowledge write,
-  derived from the commit that added its `stack.json`, so separate clones
+  gets a random one. An existing stack gets one on its first note or review
+  write from the CLI (and a few MCP writes), derived from the commit that added its `stack.json`, so separate clones
   agree. `stack move` and later writes never change it. Earlier versions
   ignore the file. See [stacks](docs/stacks.md).
 

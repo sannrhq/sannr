@@ -30,6 +30,7 @@ import { readAccountFacts, writeAccountFact } from "../lib/account-facts.mjs";
 import { contextFileFor, currentStackScope, withStackScope } from "../lib/stack-scope.mjs";
 import { projectPathProblem as setupPathProblem } from "../lib/connect.mjs";
 import { stackCatalog, resolveStack, stackScope, createStack, planStack, stackNameFromTitle, isBuiltinStack, isBuiltinFeedbackTarget, assertWritableStack, stackOrigin } from "../lib/stacks.mjs";
+import { ensureScopeOrigin } from "../lib/stack-origin.mjs";
 import { detectFirstStack, stackNameFromHost } from "../lib/first-stack.mjs";
 import { importRecord, parseImportSource, openImportSource, planImport, applyImport, importReceipt } from "../lib/stack-import.mjs";
 import { resolveConfig, authReadiness, credentialEnvironment, FALLBACK_BASE_URL, BUILTIN_DEFAULTS } from "../lib/config.mjs";
@@ -6265,6 +6266,14 @@ if (command && (argv.includes("--help") || argv.includes("-h"))) {
   process.exit(0);
 }
 
+// A note or review write gives an existing stack its origin if it has none
+// (lib/stack-origin.mjs). Every CLI command already asks git for the
+// repository root, so deriving it adds no kind of process to this path. Only
+// after a successful command; a failed origin write never fails the command.
+function keepStackOrigin() {
+  if (process.exitCode) return;
+  try { ensureScopeOrigin(currentStackScope()); } catch { /* a later write retries */ }
+}
 async function dispatch() {
 if (command === 'workbench') {
   const { runWorkbenchCli } = await import('../lib/workbench-cli.mjs');
@@ -6306,7 +6315,7 @@ else if (command === 'survey') {
   process.stdout.write(result.output);
   process.exitCode = result.exitCode;
 }
-else if (command === "note") await cmdNote(argv);
+else if (command === "note") { await cmdNote(argv); keepStackOrigin(); }
 else if (command === "verdict") cmdVerdict(argv);
 else if (command === "request" && argv.length === 2 && argv[1] === "--report") {
   // Static machine accounting has no request target or environment to select.
@@ -6333,7 +6342,7 @@ else if (command === "postman") await cmdPostman(argv);
 else if (command === "verify") await cmdVerify(argv);
 else if (command === "receipt") await cmdReceipt(argv);
 else if (command === "feedback") await cmdFeedback(argv);
-else if (command === "review") cmdReview(argv);
+else if (command === "review") { cmdReview(argv); keepStackOrigin(); }
 else if (command === "prune") cmdPrune(argv);
 else if (command === "unwire" || command === "disconnect") await cmdUnwire(argv);
 else if (command === "telemetry") cmdTelemetry(argv);
