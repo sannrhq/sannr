@@ -378,7 +378,8 @@ test('a reviewer works through the Review screen and agents read her decisions w
     assert.equal(batch.requests_executed, 0);
     const rows = batch.receipts.find(row => row.operation === ROWS), invoices = batch.receipts.find(row => row.operation === INVOICES);
     assert.equal(rows.added, docsActive.length);
-    assert.deepEqual(rows.held_back, [{ note_id: D[4].note_id, code: 'NOTE_REVIEW_REPLACED', replacement: D6.note_id }]);
+    assert.deepEqual(rows.held_back, [{ note_id: D[4].note_id, identifier: rows.held_back[0]?.identifier, revision: 1, code: 'NOTE_REVIEW_REPLACED', replacement: D6.note_id }]);
+    assert.match(rows.held_back[0].identifier, /^[0-9a-f]{8}-/u);
     assert.equal(invoices.refused, 'NOTE_REVIEW_REPLACED');
     assert.equal(invoices.replacement, moved.note_id);
     assert.equal(batch.partial, true);
