@@ -39,8 +39,26 @@ only while the repository has no stack.
 | --- | --- |
 | `.sannr/stacks/<name>/stack.json` | API configuration, environments and credential references. |
 | `.sannr/stacks/<name>/sannr.json` | Committed knowledge for this API only. |
+| `.sannr/stacks/<name>/origin.json` | The stack's origin: one identifier, generated once and never rewritten. Commit it with the stack. |
 | `.sannr/evidence/<name>/` | Private request evidence for this stack. |
 | `.sannr/defaults.json` | Optional project defaults, including `default_stack` and `holdWritesForNotes` (`false` stops holding writes for unread notes; 0.1.0-beta.1 refuses this key, so commit it only once every client is this version or later). |
+
+Every stack has an `origin`, a UUID stored in `origin.json` beside its
+`stack.json` and shown by `sannr stacks --json` (`null` until the stack has
+one). It is written once and only read afterwards: later reads, notes and
+`stack move` (which carries an operation into another stack) leave it as it
+is, and two stacks have different ones. A stack created by `stack add`,
+`connect`, or `init`/`start` with a contract gets a random UUID. A stack that
+already exists without one gets it on its first knowledge write by this
+version; that value is derived from the commit that first added the stack's
+`stack.json`, its path and the stack name, so two clones that upgrade
+separately store the same origin and an unrelated repository with a stack of
+the same name does not. A stack whose `stack.json` no commit added gets a
+random one; in a shallow clone nothing is stored until a write in a full
+clone supplies it. `migrate` derives each new stack's origin the same way from
+the file it migrates. The packaged `sannr-feedback` stack has one fixed origin.
+The origin is not a `stack.json` key: earlier versions refuse unknown keys
+there, and they ignore `origin.json`.
 
 Graph manifests, graph snapshots, suites and the audit baseline retain their
 repository-level locations. Stack names match `^[a-z0-9][a-z0-9-]{0,62}$`;

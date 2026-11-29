@@ -10,6 +10,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
 
 ## [Unreleased]
 
+- Every stack now has an `origin`: a UUID stored once in
+  `.sannr/stacks/<name>/origin.json` and shown by `stacks --json`. A new stack
+  gets a random one. An existing stack gets one on its first knowledge write,
+  derived from the commit that added its `stack.json`, so separate clones
+  agree. `stack move` and later writes never change it. Earlier versions
+  ignore the file. See [stacks](docs/stacks.md).
 - Saved notes now arrive by task instead of in every session. The managed
   block that `connect` writes into `AGENTS.md` and `CLAUDE.md` no longer
   copies any saved note, stack fact or inherited lesson; it lists each stack's
