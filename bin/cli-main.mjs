@@ -1108,8 +1108,12 @@ async function cmdMigrate(argv) {
     try {
       // Older root/renamed installs were already included in the complete
       // preflight. Apply only a newly read canonical plan after that move.
-      const currentPlan = plan.moved.length ? planStackMigration(root, options) : stacksPlan;
+      // The stack origins are derived from each source file's history at the
+      // path it had before migrateLayout moved it.
+      const originSources = new Map(plan.moved.map(move => [move.to, move.from]));
+      const currentPlan = plan.moved.length ? planStackMigration(root, { ...options, originSources }) : stacksPlan;
       applyStackMigration(currentPlan);
+      if (plan.moved.length) (await import('../lib/stack-origin.mjs')).storeMovedStackOrigins(root, plan.moved, LAYOUT.collection);
       if (currentPlan.state !== 'noop') ensureLayout(root);
     } catch (error) { die(error.code ?? 'MIGRATION_FAILED', `${error.message}${error.details?.path ? ` (${error.details.path})` : ''}`,
       `Preserve the named files and inspect ${CLI_NAME} migrate --dry-run before retrying.`); }
