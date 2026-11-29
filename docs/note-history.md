@@ -21,6 +21,52 @@ supersedes or deletes that claim.
 A retry of the same replacement saves no second note. A historical claim can
 be superseded once; further corrections target its active replacement.
 
+## One note, many revisions
+
+A correction is the next revision of the same note, not a second note. Every
+note has an identifier that never changes: not when it is corrected, and not
+when its operation is moved to another stack with `stack move`. The `sha256:`
+value you already use names one revision of a note; every command and tool that
+takes one keeps taking it, and a review or confirmation stays on the revision
+it named. `--alongside` starts a new note with its own identifier.
+
+`show` (JSON) gives each note record `identifier`, `identifier_stored`,
+`revision`, `revisions` (how many the note has), `first_revision` and
+`last_changed_at` (the precise time of the note's latest revision when it was
+recorded, otherwise its day). A revision after the first also carries
+`previous_revision` and `changes`: the difference from the revision before, by
+word, as `kept`, `removed` and `added` runs whose kept and removed parts give
+the earlier text and whose kept and added parts give this one. It is computed on
+every read and never stored. `show --human` prints a `note <identifier>;
+revision <n> of <m>` line for each note and, with `--history`, `Changed from
+revision <n>:` with `[-removed-]` and `{+added+}` words. Account facts carry the
+same fields in `show --scope account`. Note receipts, `api_note_context`
+records, `api_note_review` (`reviews` and `held_back`) and `api_note_retire`
+return `identifier` and `revision` beside each note hash; the retirement
+receipt adds `retires_revision`. Correcting a revision that is no longer the
+current one refuses with `NOTE_ALREADY_SUPERSEDED`, as before.
+
+Identifiers are stored in the target's `note_identifiers` list, beside
+`note_replacements`, one row per note: `identifier` (a UUID) and `first` (the
+`sha256:` identity of the note's first revision). A correction adds no row; its
+revision number, identifier and last change are read from the replacement
+links the history already keeps, and the old revisions stay in the file. A new
+note gets a random identifier. A note saved before identifiers existed gets one
+derived from the stack's name, where the note sits (its operation, `stack` or
+account key) and its first revision's hash; it is stored by the first note
+write (or `stack move`) of this version, for every note in that knowledge file
+that has none, and is never computed again, so a later move or rename does not
+change it, and two clones that upgrade separately store the same values. Until
+then `show` gives the derived value with `identifier_stored: false`. The list
+is outside both history digests: storing it changes no note's hash, no notes
+digest and no history check. It is append-only for this version's writers and
+validated on read; a malformed row is reported as a `NOTE_IDENTIFIER_*` warning
+and not used. Changed or malformed history stores no identifiers and shows each
+record as its own note until it is reviewed. 0.1.0-beta.1 reads a store that
+holds the list with a clean history check and keeps the list when it writes;
+the notes and corrections it writes are named on the next write by this
+version (a correction joins its note's revisions).
+
 ## Confirm a note that still holds
 
 Saving the exact text of an active note again adds no note. It records a
@@ -186,9 +232,13 @@ be later than the end of that UTC day. An exact retry remains idempotent.
 identity**. They do not prove who operated the client and cannot prevent a
 caller from claiming another name or role. Local evidence metadata is editable;
 these checks do not provide signed attestation. Existing operation notes may
-also use optional `--by NAME --actor person|agent|imported` when authoring; older notes
-keep their attribution unchanged. Self-trust conservatively compares names
-even when an older note has no recorded actor.
+also use optional `--by NAME --actor person|agent|imported` when authoring, and
+so do stack facts and account facts. Every new note of the three kinds records
+its precise creation time in `recorded_at`. A note saved without `--actor`
+stores no author kind, even with `--by`; read models may still show an inferred
+author category, marked as inferred. Older notes keep their attribution
+unchanged. Self-trust conservatively compares names even when an older note
+has no recorded actor.
 
 ### Run requests
 

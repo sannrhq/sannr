@@ -10,6 +10,23 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
 
 ## [Unreleased]
 
+- A saved note now keeps one name through its corrections. Every note has a
+  stored `identifier` (in a new `note_identifiers` list beside
+  `note_replacements`); a `--supersedes` correction is the next revision of the
+  same note, and `show` gives each record its `identifier`, `revision`,
+  `revisions` and `last_changed_at`. `show --history` shows what changed from
+  each revision to the one before, by word, in JSON (`changes`) and human form.
+  `sha256:` values still work everywhere and now name one revision. Notes saved
+  before this version get an identifier derived from their stack, place and
+  first text, stored by the first note write or `stack move`, so clones that
+  upgrade separately agree; nothing existing is rewritten and the history check
+  stays clean. Note receipts, `api_note_context`, `api_note_review` and
+  `api_note_retire` return the identifier and revision beside each hash.
+- `--by` and `--actor` are accepted on stack facts and account facts, and every
+  new note of the three kinds records a precise `recorded_at` time.
+  **Behavior change:** `--by` without `--actor` no longer stores
+  `actor: agent`; a note saved without `--actor` stores no author kind.
+
 - Saved notes now arrive by task instead of in every session. The managed
   block that `connect` writes into `AGENTS.md` and `CLAUDE.md` no longer
   copies any saved note, stack fact or inherited lesson; it lists each stack's
