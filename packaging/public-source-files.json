@@ -528,6 +528,7 @@
     "test/note-reviews.test.mjs",
     "test/note-supersession-acceptance.test.mjs",
     "test/note.test.mjs",
+    "test/notes-1-one-name-per-note.test.mjs",
     "test/oauth-provider.mjs",
     "test/observation-record.test.mjs",
     "test/onboarding-replay.test.mjs",

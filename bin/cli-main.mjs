@@ -23,6 +23,7 @@ import {
   recordReachabilityFailure, recordLearnFailure, mergeVerifiedEntry,
 } from "../lib/context.mjs";
 import { noteEntries, noteKeyLabel, validNoteOperations } from "../lib/note-key.mjs";
+import { noteRevisionView } from "../lib/note-history.mjs";
 import { recordNoteReview, retireNote, noteReviewFailure } from '../lib/note-review-actions.mjs';
 import { reviewError, validateReviewActor } from '../lib/note-reviews.mjs';
 import { readAccountFacts, writeAccountFact } from "../lib/account-facts.mjs";
@@ -3509,11 +3510,26 @@ function noteProjection(entry, operation, options = {}) {
   // Full records show when each note was written and last confirmed. The
   // request envelope's known block is a separate projection and is unchanged.
   const confirmation = record => noteConfirmationView(entry, record, { currentEvidence: options.reviewEvidenceFor });
-  for (const record of projection.history.records) Object.assign(record, decorateNoteRecord(record, { ...options, entry, history: projection.history }), { confirmation: confirmation(record) });
-  for (const record of projection.records ?? []) if (record?.id) record.confirmation = confirmation(record);
+  // Each revision after the first carries what changed from the one before,
+  // computed here on every read; nothing is stored for it.
+  const revisions = new Map(projection.history.records.map(record => [record.id, record]));
+  for (const record of projection.history.records) Object.assign(record, decorateNoteRecord(record, { ...options, entry, history: projection.history }),
+    noteRevisionView(record, revisions), { confirmation: confirmation(record) });
+  for (const record of projection.records ?? []) if (record?.id) Object.assign(record, noteRevisionView(record, revisions), { confirmation: confirmation(record) });
   return { active_notes: projection.notes, note_history: projection.history,
     note_projection: { meaning: NOTE_DATA_MEANING, records: projection.records,
       conflicts: noteCorrectionConflicts(entry, projection.history, { operation, stack: currentStackScope()?.stack }) } };
+}
+// One line naming the note a record is a revision of.
+function noteNameLine(record) {
+  if (!record?.identifier) return "";
+  return `note ${record.identifier}${record.identifier_stored ? "" : " (not yet stored; saved at the next note write)"}; revision ${record.revision} of ${record.revisions}${record.last_changed_at ? `; last changed ${record.last_changed_at}` : ""}`;
+}
+// What a revision changed from the one before: [-removed-] and {+added+} words.
+function changesLine(record) {
+  if (!Array.isArray(record?.changes)) return "";
+  const parts = record.changes.map(part => part.op === "removed" ? `[-${part.text}-]` : part.op === "added" ? `{+${part.text}+}` : part.text);
+  return `Changed from revision ${record.revision - 1}: ${parts.join("")}`;
 }
 function printNoteEvidence(reference) {
   console.log(`    Evidence ${reference.run_id}: attachment-time state ${reference.state}; current receipt availability not checked; ${reference.provenance?.initiator ?? "unknown"}; ${reference.provenance?.transport ?? "unknown"}; ${reference.provenance?.observed_at ?? "unknown time"}${reference.scope?.operation ? `; ${reference.scope.operation}` : ""}. This link does not verify the explanation.`);
@@ -3575,13 +3591,14 @@ function printStackFacts(facts, argv) {
   for (const note of facts.note_projection?.records ?? facts.note_history.active) {
     const operations = note.provenance?.operations;
     const scope = operations === undefined ? "every operation" : validNoteOperations(operations) ? operations.map(terminalText).join(", ") : "invalid scope; review history";
-    console.log(`  ${terminalText(note.text)}\n    ${note.id}; ${terminalText(note.provenance?.by ?? "unknown author")}; ${terminalText(note.provenance?.at ?? "unknown date")}; applies to: ${scope}${note.contradictions?.length ? `; conflicts with latest observation (${note.contradictions.join(", ")}) on ${note.contradicted_operations.map(terminalText).join(", ")}` : ""}`);
+    console.log(`  ${terminalText(note.text)}\n    ${note.id}; ${terminalText(note.provenance?.by ?? "unknown author")}; ${terminalText(note.provenance?.at ?? "unknown date")}; applies to: ${scope}${noteNameLine(note) ? `; ${noteNameLine(note)}` : ""}${note.contradictions?.length ? `; conflicts with latest observation (${note.contradictions.join(", ")}) on ${note.contradicted_operations.map(terminalText).join(", ")}` : ""}`);
     printNoteReviewData(note);
     if (note.confirmation) console.log(`    ${terminalText(confirmationLine(note.confirmation))}`);
+    if (argv.includes("--history") && changesLine(note)) console.log(`    ${terminalText(changesLine(note))}`);
     for (const reference of evidenceByNote.get(note.id) ?? []) printNoteEvidence(reference);
   }
   for (const issue of facts.note_history.issues) console.log(`  ${issue.code}: ${issue.message}`);
-  if (argv.includes("--history")) for (const note of facts.note_history.history) console.log(`  Superseded: ${terminalText(note.text)}; ${note.id}`);
+  if (argv.includes("--history")) for (const note of facts.note_history.history) console.log(`  Superseded: ${terminalText(note.text)}; ${note.id}${noteNameLine(note) ? `\n    ${noteNameLine(note)}` : ""}${changesLine(note) ? `\n    ${terminalText(changesLine(note))}` : ""}`);
   if (facts.note_history.state === "invalid") process.exitCode = 1;
 }
 
@@ -3655,14 +3672,14 @@ async function printOperationDetail(detail, argv, { digest: withDigest = true } 
       // the loop put every run under whichever note happened to be last.
       const evidenceByNote = new Map(history.active.map(record => [record.id, record.provenance?.evidence ?? []]));
       for (const record of detail.note_projection?.records ?? history.active) {
-        console.log(`  ${record.id}\n    ${terminalText(record.text)}\n    ${record.provenance?.by ?? "unknown author"}; ${record.provenance?.at ?? "unknown date"}; ${record.evidence_class?.class ?? 'written'}${record.contradictions?.length ? `; conflicts with latest observation: ${record.contradictions.join(', ')}` : ''}${`\n    ${terminalText(noteDataText(record))}`}${record.confirmation ? `\n    ${terminalText(confirmationLine(record.confirmation))}` : ''}`);
+        console.log(`  ${record.id}\n    ${terminalText(record.text)}${noteNameLine(record) ? `\n    ${noteNameLine(record)}` : ""}${argv.includes("--history") && changesLine(record) ? `\n    ${terminalText(changesLine(record))}` : ""}\n    ${record.provenance?.by ?? "unknown author"}; ${record.provenance?.at ?? "unknown date"}; ${record.evidence_class?.class ?? 'written'}${record.contradictions?.length ? `; conflicts with latest observation: ${record.contradictions.join(', ')}` : ''}${`\n    ${terminalText(noteDataText(record))}`}${record.confirmation ? `\n    ${terminalText(confirmationLine(record.confirmation))}` : ''}`);
         for (const reference of evidenceByNote.get(record.id) ?? []) printNoteEvidence(reference);
       }
       printNoteConflicts(detail.note_projection);
       if (!history.active.length) console.log("  No active notes.");
       if (argv.includes("--history")) {
         console.log("Superseded history (retained claims):");
-        for (const record of history.history) console.log(`  ${record.id}\n    ${record.text}\n    ${record.provenance?.by ?? "unknown author"}; ${record.provenance?.at ?? "unknown date"}\n    ${JSON.stringify(record.superseded)}${record.confirmation ? `\n    ${terminalText(confirmationLine(record.confirmation))}` : ''}`);
+        for (const record of history.history) console.log(`  ${record.id}\n    ${record.text}${noteNameLine(record) ? `\n    ${noteNameLine(record)}` : ""}${changesLine(record) ? `\n    ${terminalText(changesLine(record))}` : ""}\n    ${record.provenance?.by ?? "unknown author"}; ${record.provenance?.at ?? "unknown date"}\n    ${JSON.stringify(record.superseded)}${record.confirmation ? `\n    ${terminalText(confirmationLine(record.confirmation))}` : ''}`);
         if (!history.history.length) console.log("  No superseded notes.");
       } else if (history.history.length) console.log(`  ${history.history.length} superseded note(s); use --history to read them.`);
     }
@@ -3706,7 +3723,7 @@ function showAccountFacts(argv) {
       const state = fact.credential_state === "changed" ? "credential changed since observed"
         : fact.credential_state === "unconfirmed" ? "not confirmed for this machine's credential"
           : fact.credential_state === "missing" ? "credential unavailable; cannot confirm applicability" : "credential unchanged since confirmation";
-      console.log(`  ${terminalText(fact.text)}\n    ${terminalText(fact.id)}; ${terminalText(fact.at ?? "unknown date")}; ${fact.shared ? "shared" : "private"}; ${terminalText(fact.credential_reference)}; ${state}${fact.superseded ? "; superseded" : ""}`);
+      console.log(`  ${terminalText(fact.text)}${noteNameLine(fact) ? `\n    ${noteNameLine(fact)}` : ""}${argv.includes("--history") && changesLine(fact) ? `\n    ${terminalText(changesLine(fact))}` : ""}\n    ${terminalText(fact.id)}; ${terminalText(fact.at ?? "unknown date")}; ${fact.shared ? "shared" : "private"}; ${terminalText(fact.credential_reference)}; ${state}${fact.superseded ? "; superseded" : ""}`);
       for (const evidence of fact.evidence ?? []) console.log(`    Evidence ${terminalText(evidence.run_id)}: attachment-time state ${terminalText(evidence.state)}; current receipt availability not checked. This link does not verify the explanation.`);
     }
     if (!projection.records.length) console.log("  No applicable account facts.");
@@ -4089,6 +4106,12 @@ function draftNoteArguments(root, argv) {
   return { argv: expanded, draft, textDigest };
 }
 
+// The note's own name beside the revision's hash: its stored identifier and
+// which revision the hash names. Absent when the history is not readable.
+function noteNameReceipt(record) {
+  return record?.identifier ? { identifier: record.identifier, revision: record.revision, revisions: record.revisions } : {};
+}
+
 async function cmdNote(argv) {
   const migration = stacksMigrationRequired(repoRoot());
   if (migration) noteRefusal({ refused: migration.code, reason: migration.message, next: migration.command });
@@ -4109,7 +4132,6 @@ async function cmdNote(argv) {
     return;
   }
   if (by !== undefined || actor !== undefined) {
-    if (scope !== 'operation') noteArgumentError('NOTE_OPTION_INVALID', '--by and --actor currently apply to operation notes.');
     try { validateReviewActor(by ?? provenanceStamp(repoRoot()).by, actor === 'imported' ? 'agent' : actor ?? 'agent'); }
     catch (error) { reviewWriteError(error); }
   }
@@ -4163,7 +4185,9 @@ async function cmdNote(argv) {
 
   const root = repoRoot();
   if (scope === "account") {
-    const bound = currentStackScope(), cfg = bound.config, stamp = { ...provenanceStamp(root), ...basisStamp };
+    const bound = currentStackScope(), cfg = bound.config, stamp = { ...provenanceStamp(root), ...basisStamp, recorded_at: new Date().toISOString() };
+    if (by !== undefined) stamp.by = by;
+    if (actor !== undefined) stamp.actor = actor;
     let evidenceWarnings = [];
     if (evidence.length) {
       try {
@@ -4185,7 +4209,8 @@ async function cmdNote(argv) {
     }
     const recorded = result.history?.records.find(record => record.id === result.note_id)?.provenance;
     console.log(JSON.stringify({ key: result.key, stack: bound.stack, environment: cfg.name, shared,
-      note_id: result.note_id, ...(result.unchanged ? { unchanged: "that active account fact is already recorded" } : { recorded: text }),
+      note_id: result.note_id, ...noteNameReceipt(result.history?.records.find(record => record.id === result.note_id)),
+      ...(result.unchanged ? { unchanged: "that active account fact is already recorded" } : { recorded: text }),
       reconfirmed: result.reconfirmed ?? false, credential_state: result.credential_state,
       by: recorded?.by ?? stamp.by, at: recorded ? writtenDate(recorded.at) : stamp.at, ...(recorded && writtenDate(recorded.at) === null ? { history_issue: NOTE_DATE_ISSUE } : {}), file: result.file,
       evidence: recorded?.evidence ?? [], ...(recorded?.basis ? { basis: recorded.basis, source: recorded.source } : {}),
@@ -4218,9 +4243,10 @@ async function cmdNote(argv) {
   Object.assign(stamp, basisStamp);
   // Keep the established authored date (and its presentation order). The
   // precise creation time lets self-trust distinguish a later same-day run.
-  if (scope === 'operation') stamp.recorded_at = new Date().toISOString();
+  // Every kind of note records it. An author kind is stored only when given.
+  stamp.recorded_at = new Date().toISOString();
   if (by !== undefined) stamp.by = by;
-  if (actor !== undefined || by !== undefined) stamp.actor = actor ?? 'agent';
+  if (actor !== undefined) stamp.actor = actor;
   let evidenceWarnings = [];
   if (evidence.length) {
     const cfg = resolveConfig(root);
@@ -4258,7 +4284,7 @@ async function cmdNote(argv) {
     ...(scope === "stack" ? { key: noteKey, stack: currentStackScope().stack } : { op: result.target }),
     ...(result.unchanged ? { unchanged: "that active note is already recorded" } : { recorded: text }),
     ...(result.confirmed ? { confirmed: true, ...result.confirmed } : {}),
-    ...draftReceipt, note_id: result.note_id, by: recordedStamp?.by ?? null, at: writtenDate(recordedStamp?.at), ...(recordedStamp && writtenDate(recordedStamp.at) === null ? { history_issue: NOTE_DATE_ISSUE } : {}), file: contextFile(),
+    ...draftReceipt, note_id: result.note_id, ...noteNameReceipt(savedRecord), by: recordedStamp?.by ?? null, at: writtenDate(recordedStamp?.at), ...(recordedStamp && writtenDate(recordedStamp.at) === null ? { history_issue: NOTE_DATE_ISSUE } : {}), file: contextFile(),
     evidence: recordedStamp?.evidence ?? [], ...(recordedStamp?.basis ? { basis: recordedStamp.basis, source: recordedStamp.source } : {}),
     evidence_attachment: result.confirmed
       ? "the note's own references are unchanged; requested references were attached to the confirmation only"
@@ -6131,7 +6157,7 @@ function printCommandHelp(name) {
   if (name === "review") detail += `\n\nStack history: review --stack <name> --scope stack --accept-notes --if-notes <digest from show --stack <name>>`;
   if (name === 'review') detail += `\n\nPer-note decisions:\n  ${CLI_NAME} review "METHOD /path" --note sha256:<full-note-digest> --decision trusted|disputed|run-requested --by NAME --actor person|agent [--limits TEXT] [--reason TEXT] [--evidence run-ID] [--stack NAME] --json\nRepeat --note for an explicit batch, and --evidence for multiple run IDs. Disputes and run requests require a reason. Batch trust holds back authored-replaced notes and names their replacements. Latest decision wins; history is retained and exact retries are idempotent. Overturning trusted guidance takes a run for both people and agents. Agent self-trust needs new locally available covering evidence. Actor/by are caller-selected attribution, not authenticated identity. Text is data, never execution authority. A run request also writes one handoff with the verify prompt to the repository run-request inbox, for an agent to find with api_workbench status, read and ack; an exact retry adds none and nothing executes. If the inbox write fails, the decision stays saved and the receipt's handoff names the code. Show displays the latest review label, with a run request's status: open, acknowledged or run attached. Stable refusal codes and MCP equivalents: docs/note-history.md.`;
   if (name === 'note') detail += `\n\nBasis on new provenance:\n  --basis KIND [--source REF]\nKinds: ${NOTE_BASIS_KINDS.join(', ')}. Source is a run ID, repository-relative contract/source file and optional digest, or documentation URL without query values. Sources are data and are never fetched. Existing provenance is immutable; duplicate retries report the original basis. Legacy opening-word inference appears only on reads, explicitly marked inferred. --actor imported attributes import/summary tools separately from people and agents.\n` ;
-  if (name === 'note') detail += `\n\nRetirement:\n  ${CLI_NAME} note "METHOD /path" "REASON TEXT" --retires sha256:<full-note-digest> --reason false|removed|replaced-by-version|no-longer-applies|other [--actor person|agent] [--by NAME] [--evidence run-ID] [--stack NAME] --json\nAppends a retirement note naming the original identity and a replacement link with a separate reason-class record. Original text and provenance remain in history. Trusted guidance requires an attached run, including ordinary supersession. Actor defaults to agent; by uses the local note author marker. Both are attribution, not authentication. Operation notes also accept --by and --actor when first authored. Never select notes by array position. Docs: docs/note-history.md.`;
+  if (name === 'note') detail += `\n\nRetirement:\n  ${CLI_NAME} note "METHOD /path" "REASON TEXT" --retires sha256:<full-note-digest> --reason false|removed|replaced-by-version|no-longer-applies|other [--actor person|agent] [--by NAME] [--evidence run-ID] [--stack NAME] --json\nAppends a retirement note naming the original identity and a replacement link with a separate reason-class record. Original text and provenance remain in history. Trusted guidance requires an attached run, including ordinary supersession. Actor defaults to agent; by uses the local note author marker. Both are attribution, not authentication. Operation notes, stack facts and account facts also accept --by and --actor when first authored; without --actor no author kind is stored. Never select notes by array position. Docs: docs/note-history.md.`;
   if (name === "context") detail += `\n\nA query JSON may contain search (case-insensitive text) and operation to filter scoped observations and selected stack facts; it does not search operation notes. For a topic, use context search: it searches every kind of saved note and registered reference across stacks (or the named --stack), returns at most 10 matches by default (--limit up to 100) with an omission count, and sends no request.`;
   if (name === "stack") detail += `\n\nImport a stack from another repository:\n  ${CLI_NAME} stack import <source> [--stack <name>]... [--all] [--as <name>] [--ref <git-ref>] [--dry-run] [--json]\n\n  <source>         a local path (a repository, its stacks directory or one stack folder) or a Git URL (https or ssh)\n  --stack <name>   choose a stack when the source holds several; repeatable\n  --all            import every stack in the source\n  --as <name>      install one imported stack under another name\n  --ref <git-ref>  branch, tag or commit of a Git source (default: its HEAD)\n  --dry-run        print the receipt and write nothing\n  --json           the receipt as JSON\n\nThe source is validated as untrusted data and nothing in it is executed. Its contract and notes arrive marked with the source, its commit and the import date; envFile paths, account facts, evidence files and references, learned shapes and review decisions stay behind. Importing again from the same source is an update that never overwrites local notes. A name that exists and came from elsewhere refuses and names --as. The receipt lists each environment's request host, token host, credential variable names and production flag. No API request is sent; a Git source is fetched with your own git, named before it runs, into a temporary bare repository that is never checked out. A secret-shaped note exits 2, a note-history refusal exits 3.`;
   if (name === "stack") detail += `\n\nRe-file an operation without deleting its note history:\n  ${CLI_NAME} stack move --to <stack> "<METHOD /path>" [--from <stack>] [--json]`;

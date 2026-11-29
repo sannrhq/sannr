@@ -335,7 +335,8 @@ test('authored correction conflicts have an executable retirement path and prose
   const prose = await ok(f, ['note', OP, 'This corrects the earlier pagination advice.', '--alongside', '--basis', 'documentation', '--source', source]);
   const batch = await ok(f, ['review', OP, '--note', old.note_id, '--note', correction.note_id, '--note', prose.note_id,
     '--decision', 'trusted', '--by', 'Reviewer', '--actor', 'person', '--limits', 'as documented']);
-  assert.deepEqual(batch.held_back, [{ note_id: old.note_id, code: 'NOTE_REVIEW_REPLACED', replacement: correction.note_id }]);
+  assert.deepEqual(batch.held_back, [{ note_id: old.note_id, code: 'NOTE_REVIEW_REPLACED', replacement: correction.note_id,
+    identifier: batch.held_back[0]?.identifier, revision: 1 }]);
   const before = f.raw(), shown = await ok(f, ['show', OP]);
   const linked = shown.note_projection.records.find(row => row.id === correction.note_id);
   assert.deepEqual(linked.corrections, [{ note_id: old.note_id }]);
