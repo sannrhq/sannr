@@ -31,7 +31,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
   gets a random one. An existing stack gets one on its first note or review
   write from the CLI (and a few MCP writes), derived from the commit that added its `stack.json`, so separate clones
   agree. `stack move` and later writes never change it. Earlier versions
-  ignore the file. See [stacks](docs/stacks.md).
+  ignore the file. `stack import` carries the source's origin and its notes'
+  identifiers; a source an earlier version wrote gives the identifiers it
+  derives and no origin, and the receipt says so. See [stacks](docs/stacks.md).
 
 - Saved notes now arrive by task instead of in every session. The managed
   block that `connect` writes into `AGENTS.md` and `CLAUDE.md` no longer

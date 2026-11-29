@@ -48,7 +48,8 @@ Every stack has an `origin`, a UUID stored in `origin.json` beside its
 one). It is written once and only read afterwards: later reads, notes and
 `stack move` (which carries an operation into another stack) leave it as it
 is, and two stacks have different ones. A stack created by `stack add`,
-`connect`, or `init`/`start` with a contract gets a random UUID. A stack that
+`connect`, or `init`/`start` with a contract gets a random UUID; an imported
+stack gets its source's (see the import section below). A stack that
 already exists without one gets it the first time this version saves a note
 or review for it: any CLI `note` or `review` write, `stack move`, `migrate`, and,
 through MCP, `api_note_retire` or a stack fact saved with
@@ -390,7 +391,8 @@ file is executed or followed as an instruction.
 
 What arrives: `stack.json` with its environments, base URLs and credential
 references by variable name; the contract files it names; an operation
-inventory taken from that contract; the active authored notes and stack facts.
+inventory taken from that contract; the active authored notes and stack facts;
+and the stack's origin from its `origin.json`.
 What stays behind: `envFile` paths, shared account facts, evidence files and
 private storage, superseded note history, unattributed and machine-generated
 notes, learned response shapes and verification state, review decisions,
@@ -407,7 +409,15 @@ Every imported note keeps its author, date, basis and source, and gains an
 `imported` record: the source, the source commit when there is one, the import
 date and the note's identity in the source. `show`, `context query`, request
 `known` blocks and the managed instructions print it, so an imported note is
-never mistaken for one written or observed here. `sannr stacks` marks the
+never mistaken for one written or observed here. An imported note keeps its
+identifier from the source: the one stored there, or for a source an earlier
+version wrote, the one the source derives (from the source's stack name, not
+an `--as` name, and where the note sits). Its revision number counts only the
+revisions in this repository, because superseded history stays behind: a note
+at revision 3 in the source arrives as revision 1 here, and a later correction
+imported from the source makes it revision 2. A note new here that would take
+an identifier already held by a note here (an upstream change arriving beside
+a locally trusted note) gets a new one. `sannr stacks` marks the
 stack `imported from <source>`. The source is recorded as the Git URL without a
 login name, or as a path relative to this repository; a path more than two
 directories above the repository is recorded by its directory name alone,
@@ -420,6 +430,18 @@ with `STACK_EXISTS` and names `--as`. So does any second import from a local
 source recorded by directory name only, because that name cannot show it is
 the same source. An import that later imports can update needs a Git URL or a
 path within two directories of this repository.
+
+The receipt's `origin` says what happened to the stack's origin: `imported`
+(the source's was stored here), `unchanged`, `kept_local` (an origin already
+stored here is never replaced; `source_origin` shows the source's, or `null`)
+or `not_stored` with a `reason`: `SOURCE_ORIGIN_MISSING` for a source an
+earlier version wrote, or `SOURCE_ORIGIN_INVALID`. The import does not derive
+a missing origin, because that needs the source's history and the import reads
+only the source's files (a Git source is fetched at depth 1). Such a stack
+keeps no origin, and later writes here do not derive one from this
+repository's history; the next import from the source after it stores one
+supplies it. A source stack whose contract is named `origin.json` is refused
+with `STACK_CONTRACT_INVALID` and nothing is written.
 Importing again from the same source is an update: new upstream notes are added, a note the author superseded replaces
 its imported predecessor, and a note the author retired is retired here; the
 old text stays in `show --history`. Notes written, observed or reviewed in this

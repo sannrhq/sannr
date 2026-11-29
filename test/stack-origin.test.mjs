@@ -8,7 +8,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { LAYOUT } from '../lib/layout.mjs';
 import { FEEDBACK_STACK_NAME, HOME_ENV_NAME } from '../lib/brand.mjs';
 
@@ -102,4 +102,35 @@ test('a new stack whose contract is named origin.json is refused as a stack meta
   assert.equal(refusal.error.message, 'The contract filename conflicts with a stack metadata file.');
   assert.equal(gitIn(root, 'status', '--porcelain', '--untracked-files=all').toString(), before);
   assert.equal(existsSync(join(root, LAYOUT.collection)), false);
+});
+
+test('N1-09 an imported stack keeps its source origin and note identifiers; a re-import after the source corrects a note shows the same identifier with the new text and leaves a local note alone', async t => {
+  const s = scratch(t), source = repository(s, 'source'), here = repository(s, 'here');
+  const records = async (root, op) => JSON.parse(await cli(s, root, ['show', op, '--stack', 'billing', '--history'])).note_history.records;
+  await cli(s, source, ['stack', 'add', 'billing', '--base-url', 'https://billing.example.test']);
+  const first = JSON.parse(await cli(s, source, ['note', 'GET /users', 'Pages hold 20 users.', '--stack', 'billing']));
+  gitIn(source, 'add', '-A'); gitIn(source, 'commit', '-q', '-m', 'Billing stack');
+  const sourceOrigin = (await origins(s, source)).billing;
+  const url = pathToFileURL(source).href;
+
+  const imported = JSON.parse(await cli(s, here, ['stack', 'import', url, '--stack', 'billing', '--json']));
+  assert.deepEqual(imported.stacks[0].origin, { state: 'imported', origin: sourceOrigin });
+  assert.equal((await origins(s, here)).billing, sourceOrigin);
+  const [arrived] = await records(here, 'GET /users');
+  assert.equal(arrived.identifier, first.identifier);
+  assert.equal(arrived.text, 'Pages hold 20 users.');
+  const local = JSON.parse(await cli(s, here, ['note', 'GET /users', 'A local lesson.', '--stack', 'billing', '--alongside']));
+  const localBefore = (await records(here, 'GET /users')).find(row => row.id === local.note_id);
+
+  await cli(s, source, ['note', 'GET /users', 'Pages hold 50 users.', '--stack', 'billing', '--supersedes', first.note_id]);
+  gitIn(source, 'commit', '-q', '-a', '-m', 'Correct the page size');
+  const again = JSON.parse(await cli(s, here, ['stack', 'import', url, '--stack', 'billing', '--json']));
+  assert.equal(again.stacks[0].notes.updated, 1);
+  assert.deepEqual(again.stacks[0].origin, { state: 'unchanged', origin: sourceOrigin });
+  const after = await records(here, 'GET /users');
+  const current = after.filter(row => row.identifier === first.identifier && !row.superseded);
+  assert.equal(current.length, 1);
+  assert.equal(current[0].text, 'Pages hold 50 users.');
+  assert.deepEqual(after.find(row => row.id === local.note_id), localBefore, 'the local note is untouched');
+  assert.equal((await origins(s, here)).billing, sourceOrigin);
 });
