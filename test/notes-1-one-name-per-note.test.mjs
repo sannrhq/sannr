@@ -46,8 +46,8 @@ function project(t, { stacks = ['orders'], baseUrl = 'http://127.0.0.1:9' } = {}
   const file = (name = 'orders', cwd = repo) => fixtureContextFile(cwd, name);
   const stored = (name = 'orders', cwd = repo) => JSON.parse(readFileSync(file(name, cwd), 'utf8'));
   // For a command that reaches a server in this process: the event loop must run.
-  const cliAsync = async (args, cwd = repo) => {
-    const child = spawn(process.execPath, [CLI, ...args], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  const cliAsync = async (args, cwd = repo, extra = {}) => {
+    const child = spawn(process.execPath, [CLI, ...args], { cwd, env: { ...env, ...extra }, stdio: ['ignore', 'pipe', 'pipe'] });
     const timer = setTimeout(() => child.kill(), 60_000);
     let stdout = '', stderr = ''; child.stdout.on('data', b => stdout += b); child.stderr.on('data', b => stderr += b);
     const [code] = await once(child, 'close'); clearTimeout(timer);
@@ -285,6 +285,7 @@ test('N1-14 a note moved with its operation keeps its identifier and revisions i
   assert.deepEqual(view('billing', 'GET /items'), items);
   assert.deepEqual(view('billing', 'GET /users'), users, 'a not-yet-stored note keeps the name it had where it sat');
   assert.ok(p.records('billing', 'GET /users').every(row => row.identifier_stored));
+  for (const op of ['GET /items', 'GET /users']) assert.deepEqual([p.show('billing', op).note_history.state, p.show('billing', op).note_history.issues], ['healthy', []], `${op}: the rows leave the history check clean`);
   assert.equal(p.stored().operations['GET /items'], undefined);
 });
 
@@ -299,6 +300,7 @@ test('N1-13 every read surface names each note with the same identifier and revi
   p.json(['note', '--stack', 'orders', 'GET /items', 'Items are sorted by id; marker-items.', '--alongside', '--json']);
   p.json(['note', '--stack', 'orders', '--scope', 'stack', 'Errors carry a stable code; marker-fact.', '--json']);
   p.json(['note', '--stack', 'orders', '--env', 'default', '--scope', 'account', 'Trial account; marker-account.', '--shared', '--json']);
+  p.json(['note', '--stack', 'orders', '--env', 'default', '--scope', 'account', 'Private key is read-only; marker-private.', '--json']);
   const ctx = p.stored();
   assert.equal(JSON.stringify(ctx).includes('note_identifiers'), false, 'no ordinary write stores a row');
   // The names show gives, by note hash.
@@ -328,13 +330,20 @@ test('N1-13 every read surface names each note with the same identifier and revi
   // The lookup does not return this shared account fact (as at the starting revision); its name is checked through show.
   assert.deepEqual([...new Set(search.matches.filter(row => row.note_id).map(row => row.kind))].sort(), ['operation-note', 'stack-fact']);
   for (const row of search.matches.filter(row => row.note_id)) name(row, `context search ${row.kind}`);
-  const request = await p.cliAsync(['request', 'GET', '/items', '--stack', 'orders']);
+  // A budget large enough for the full form of known; over its budget known is
+  // compacted to texts and review labels, which carry no note record (R24).
+  const BUDGET = { API_BUDGET: '16000' };
+  const request = await p.cliAsync(['request', 'GET', '/items', '--stack', 'orders'], p.repo, BUDGET);
   assert.equal(request.code, 0, request.stdout + request.stderr);
   const knownRecords = known => known.flatMap(block => block.note_projection?.records ?? []);
   const cliKnown = [request.value.known].flat().filter(Boolean);
-  assert.ok(knownRecords(cliKnown).length >= 2, 'the CLI request delivered the notes');
+  assert.ok(knownRecords(cliKnown).length >= 2, 'the CLI request delivered the notes in full');
   for (const row of knownRecords(cliKnown)) name(row, 'CLI request known');
-  const session = createMcpSession({ command: process.execPath, args: [SERVER], cwd: p.repo, env: p.env, timeoutMs: 30_000 });
+  // Account facts arrive in their own list; a private and a shared one each carry the name show gives.
+  const accountFacts = known => known.flatMap(block => block.account_facts?.records ?? []);
+  assert.deepEqual(accountFacts(cliKnown).map(row => row.shared).sort(), [false, true], 'the CLI request delivered both account facts');
+  for (const row of accountFacts(cliKnown)) name(row, `CLI request known account fact (shared: ${row.shared})`);
+  const session = createMcpSession({ command: process.execPath, args: [SERVER], cwd: p.repo, env: { ...p.env, ...BUDGET }, timeoutMs: 30_000 });
   t.after(() => session.close());
   await session.request('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'notes-1', version: '1' } });
   await session.notify('notifications/initialized');
@@ -347,6 +356,8 @@ test('N1-13 every read surface names each note with the same identifier and revi
   const sent = await call(TOOL_NAME, { stack: 'orders', method: 'GET', path: '/items' });
   assert.ok(knownRecords([sent.known].flat().filter(Boolean)).length >= 2, 'api_request delivered the notes');
   for (const row of knownRecords([sent.known].flat().filter(Boolean))) name(row, 'api_request known');
+  assert.deepEqual(accountFacts([sent.known]).map(row => row.shared).sort(), [false, true], 'api_request delivered both account facts');
+  for (const row of accountFacts([sent.known])) name(row, `api_request known account fact (shared: ${row.shared})`);
   const active = shown.note_history.active.find(row => row.text.startsWith('Pages hold 50'));
   const review = await call('api_note_review', { operation: 'GET /items', stack: 'orders', notes: [active.id], decision: 'run-requested', reason: 'Check it.', by: 'Alex', actor: 'person' });
   name({ note_id: review.reviews[0].note_id, identifier: review.reviews[0].identifier, revision: review.reviews[0].revision }, 'api_note_review');
