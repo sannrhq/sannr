@@ -40,8 +40,9 @@ the earlier text and whose kept and added parts give this one. It is computed on
 every read and never stored. `show --human` prints a `note <identifier>;
 revision <n> of <m>` line for each note and, with `--history`, `Changed from
 revision <n>:` with `[-removed-]` and `{+added+}` words. Account facts carry the
-same fields in `show --scope account`. Note receipts, `api_note_context`
-records, `api_note_review` (`reviews` and `held_back`) and `api_note_retire`
+same fields in `show --scope account`. Note receipts, a stack fact saved
+through `api_context_record`, the Workbench's note and supersede answers,
+`api_note_context` records and topic-lookup matches, `api_note_review` (`reviews` and `held_back`) and `api_note_retire`
 return `identifier` and `revision` beside each note hash; the retirement
 receipt adds `retires_revision`. Correcting a revision that is no longer the
 current one refuses with `NOTE_ALREADY_SUPERSEDED`, as before.
