@@ -43,71 +43,29 @@ only while the repository has no stack.
 | `.sannr/evidence/<name>/` | Private request evidence for this stack. |
 | `.sannr/defaults.json` | Optional project defaults, including `default_stack` and `holdWritesForNotes` (`false` stops holding writes for unread notes; 0.1.0-beta.1 refuses this key, so commit it only once every client is this version or later). |
 
-A stack can have an `origin`, a UUID stored in `origin.json` beside its
-`stack.json` and shown by `sannr stacks --json` (`null` while the stack has
-none). Once stored it is only read: later reads, notes and `stack move` (which
-carries an operation into another stack) leave it as it is. Apart from the
-cases named below (an `origin.json` left uncommitted, and stacks an earlier
-version migrated), two clones of one repository do not store different
-origins for one stack: when this version cannot tell which value the other
-clones have or will have, it stores none.
+A stack can have an `origin`: a UUID stored in `origin.json` beside its
+`stack.json` and shown by `sannr stacks --json`. It gets one in exactly two
+ways:
 
-- A stack created by `stack add`, `connect`, or `init`/`start` with a
-  contract gets a random UUID, so two stacks created separately differ. Commit
-  `origin.json` with the stack: a clone that receives `stack.json` without it
-  derives its own value as below.
-- An imported stack has its source's origin (see the import section below).
-  The same source stack imported twice, once under `--as`, has the same origin
-  in both copies, and so does a fork or any copy that carries the source's
-  `origin.json` or its commit history.
-- A stack that already exists without one gets it the first time this version
-  saves a note or review for it: any CLI `note` or `review` write, `stack
-  move`, and, through MCP, `api_note_retire` or a stack fact saved with
-  `api_context_record` when `API_AUTHOR` is not set (those two ask `git` for
-  the author's name only then). Other MCP writes, and reads, store nothing.
-  The value is derived from the commit that first added the stack's
-  `stack.json` on the current branch, its path and the stack name, so clones
-  that upgrade separately agree and an unrelated repository with a stack of the
-  same name differs. The answer depends on the repository's history alone:
-  `git` runs with no global or system configuration and with every setting
-  that changes `log` output pinned to stock git's default, so a clone whose
-  configuration follows renames (`log.follow`) or detects them stores the
-  same value as one with none. A `stack.json` that reached its path by a
-  rename is dated by the commit that added it at that path. When no commit on any branch or remote here added that
-  file, the stack cannot be in another clone, and the origin is random. When
-  the commit may exist but cannot be read (a shallow clone, `git` missing or
-  failing, or the file added only on another branch) nothing is stored, and a
-  later write that can read it derives the same value.
-- `migrate` derives each new stack's origin the same way from the commit that
-  added the file it migrates, at the path that file had before `migrate` moved
-  anything: the knowledge store when there is one (it names the primary
-  stack), otherwise the environment configuration, and for each named stack
-  moved from an earlier product directory, its own `stack.json`. When `git`
-  cannot answer, `migrate` writes `origin.json` as `{"v": 1, "derive_from":
-  "<that path>"}`: the stack has no origin yet, and the first later write that
-  can read that path's history replaces the file with the value `migrate`
-  would have stored, never a random one and never one taken from the
-  migration commit. Commit the file with the migration. If that path was never
-  committed, the stack keeps no origin; to give it one, delete `origin.json`
-  in one clone, save a note there, commit the new `origin.json` and share it
-  before other clones write.
-- A clone that migrated while `git` could not answer (holding the pending
-  file) and a clone that migrated with `git` (holding the origin) conflict on
-  `origin.json` when merged, where clones that migrated with an earlier
-  version merge cleanly. Both sides lead to the same value, so either is safe
-  to keep; keeping the side with `origin` resolves it at once, and keeping the
-  pending side resolves to that same value on the next write.
-- A stack migrated or imported by an earlier version has no origin. A
-  migrated one gets the value derived from its migrated `stack.json`; clones
-  that each migrated and committed separately with an earlier version can
-  therefore disagree. An imported one keeps none until an import from a source
-  that stores one. Its notes keep the identifiers computed here, not the
-  source's, even after this version imports again from the same source.
-- When an imported operation is moved to another stack with `stack move` and
-  the source is imported again, the moved note and the newly imported one are
-  the same source note in two places and share an identifier, as two imports
-  of one source stack under `--as` do.
-- The packaged `sannr-feedback` stack has one fixed origin.
+- When this version creates the stack, with `stack add`, `connect`, or
+  `init`/`start` with a contract: a random UUID, so two stacks created
+  separately have different ones.
+- When `stack import` installs it: its source's origin (see the import
+  section below). Copies of one source stack, such as two imports under
+  `--as`, and forks of the repository that holds it share that origin.
+
+Once stored, an origin is only read: later reads, notes, reviews and `stack
+move` (which carries an operation into another stack) leave it as it is.
+Commit `origin.json` with the stack; a clone that receives `stack.json`
+without it has no origin for the stack.
+
+A stack with no origin keeps none, and `stacks --json` shows `"origin": null`
+for it. That is every stack created before this version, every stack
+`migrate` produces from an older layout (they are existing stacks in a new
+place), and a stack imported from a source that has none. No write, review,
+retirement, fact, `stack move`, `migrate`, read or MCP call gives one, and
+this version offers no command to give a stack an origin.
+The packaged `sannr-feedback` stack has one fixed origin.
 
 The origin is not a `stack.json` key: earlier versions refuse unknown keys
 there, and they ignore `origin.json`. `origin.json` is a stack metadata name
@@ -463,7 +421,13 @@ revisions in this repository, because superseded history stays behind: a note
 at revision 3 in the source arrives as revision 1 here, and a later correction
 imported from the source makes it revision 2. A note new here that would take
 an identifier already held by a note here (an upstream change arriving beside
-a locally trusted note) gets a new one. `sannr stacks` marks the
+a locally trusted note) gets a new one. A stack imported by a version before
+this one keeps the note identifiers computed here, not the source's, even
+after this version imports again from the same source. When an imported
+operation is moved to another stack with `stack move` and the source is
+imported again, the moved note and the newly imported one are the same source
+note in two places and share an identifier, as two imports of one source
+stack under `--as` do. `sannr stacks` marks the
 stack `imported from <source>`. The source is recorded as the Git URL without a
 login name, or as a path relative to this repository; a path more than two
 directories above the repository is recorded by its directory name alone,
@@ -480,15 +444,11 @@ path within two directories of this repository.
 The receipt's `origin` says what happened to the stack's origin: `imported`
 (the source's was stored here), `unchanged`, `kept_local` (an origin already
 stored here is never replaced; `source_origin` shows the source's, or `null`)
-or `not_stored` with a `reason`: `SOURCE_ORIGIN_MISSING` for a source an
-earlier version wrote, `SOURCE_ORIGIN_PENDING` for a source whose
-`origin.json` is still the pending file a migration left, or
-`SOURCE_ORIGIN_INVALID`. The import does not derive
-a missing origin, because that needs the source's history and the import reads
-only the source's files (a Git source is fetched at depth 1). Such a stack
-keeps no origin, and later writes here do not derive one from this
-repository's history; the next import from the source after it stores one
-supplies it. A source stack whose contract is named `origin.json` is refused
+or `not_stored` with a `reason`: `SOURCE_ORIGIN_MISSING` for a source stack
+that has none, or `SOURCE_ORIGIN_INVALID` for a source `origin.json` that is
+not `{"v": 1, "origin": "<uuid>"}`. Such a stack has no origin here. An
+`origin.json` here that is not in that form reads as `null` and is left as it
+is. A source stack whose contract is named `origin.json` is refused
 with `STACK_CONTRACT_INVALID` and nothing is written.
 Importing again from the same source is an update: new upstream notes are added, a note the author superseded replaces
 its imported predecessor, and a note the author retired is retired here; the

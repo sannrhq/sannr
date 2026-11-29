@@ -30,7 +30,6 @@ import { readAccountFacts, writeAccountFact } from "../lib/account-facts.mjs";
 import { contextFileFor, currentStackScope, withStackScope } from "../lib/stack-scope.mjs";
 import { projectPathProblem as setupPathProblem } from "../lib/connect.mjs";
 import { stackCatalog, resolveStack, stackScope, createStack, planStack, stackNameFromTitle, isBuiltinStack, isBuiltinFeedbackTarget, assertWritableStack, stackOrigin } from "../lib/stacks.mjs";
-import { ensureScopeOrigin } from "../lib/stack-origin.mjs";
 import { detectFirstStack, stackNameFromHost } from "../lib/first-stack.mjs";
 import { importRecord, parseImportSource, openImportSource, planImport, applyImport, importReceipt } from "../lib/stack-import.mjs";
 import { resolveConfig, authReadiness, credentialEnvironment, FALLBACK_BASE_URL, BUILTIN_DEFAULTS } from "../lib/config.mjs";
@@ -731,8 +730,8 @@ function stackPointerLine(pointers) {
 function cmdStacks(argv) {
   if (argv.some((value, i) => i && value !== '--json')) die('STACK_ARGUMENT_INVALID', `Use ${CLI_NAME} stacks [--json].`);
   const root = repoRoot(), catalog = stackCatalog(root, { includeBuiltin: true });
-  // `origin` is the stack's stored origin (lib/stack-origin.mjs), or null
-  // until the stack's first write by this build gives it one.
+  // `origin` is the stack's stored origin (lib/stack-origin.mjs), or null for
+  // a stack that has none.
   const stacks = catalog.problems.length ? catalog.stacks.map(row => ({ name: row.name, origin: stackOrigin(row),
     environments: Object.keys(row.document.environments), contract: { state: 'unavailable' }, counts: null }))
     : catalog.stacks.map(row => withStackScope(stackScope(root, { stack: row.name }), () => {
@@ -1108,12 +1107,8 @@ async function cmdMigrate(argv) {
     try {
       // Older root/renamed installs were already included in the complete
       // preflight. Apply only a newly read canonical plan after that move.
-      // The stack origins are derived from each source file's history at the
-      // path it had before migrateLayout moved it.
-      const originSources = new Map(plan.moved.map(move => [move.to, move.from]));
-      const currentPlan = plan.moved.length ? planStackMigration(root, { ...options, originSources }) : stacksPlan;
+      const currentPlan = plan.moved.length ? planStackMigration(root, options) : stacksPlan;
       applyStackMigration(currentPlan);
-      if (plan.moved.length) (await import('../lib/stack-origin.mjs')).storeMovedStackOrigins(root, plan.moved, LAYOUT.collection);
       if (currentPlan.state !== 'noop') ensureLayout(root);
     } catch (error) { die(error.code ?? 'MIGRATION_FAILED', `${error.message}${error.details?.path ? ` (${error.details.path})` : ''}`,
       `Preserve the named files and inspect ${CLI_NAME} migrate --dry-run before retrying.`); }
@@ -6270,14 +6265,6 @@ if (command && (argv.includes("--help") || argv.includes("-h"))) {
   process.exit(0);
 }
 
-// A note or review write gives an existing stack its origin if it has none
-// (lib/stack-origin.mjs). Every CLI command already asks git for the
-// repository root, so deriving it adds no kind of process to this path. Only
-// after a successful command; a failed origin write never fails the command.
-function keepStackOrigin() {
-  if (process.exitCode) return;
-  try { ensureScopeOrigin(currentStackScope()); } catch { /* a later write retries */ }
-}
 async function dispatch() {
 if (command === 'workbench') {
   const { runWorkbenchCli } = await import('../lib/workbench-cli.mjs');
@@ -6319,7 +6306,7 @@ else if (command === 'survey') {
   process.stdout.write(result.output);
   process.exitCode = result.exitCode;
 }
-else if (command === "note") { await cmdNote(argv); keepStackOrigin(); }
+else if (command === "note") await cmdNote(argv);
 else if (command === "verdict") cmdVerdict(argv);
 else if (command === "request" && argv.length === 2 && argv[1] === "--report") {
   // Static machine accounting has no request target or environment to select.
@@ -6346,7 +6333,7 @@ else if (command === "postman") await cmdPostman(argv);
 else if (command === "verify") await cmdVerify(argv);
 else if (command === "receipt") await cmdReceipt(argv);
 else if (command === "feedback") await cmdFeedback(argv);
-else if (command === "review") { cmdReview(argv); keepStackOrigin(); }
+else if (command === "review") cmdReview(argv);
 else if (command === "prune") cmdPrune(argv);
 else if (command === "unwire" || command === "disconnect") await cmdUnwire(argv);
 else if (command === "telemetry") cmdTelemetry(argv);

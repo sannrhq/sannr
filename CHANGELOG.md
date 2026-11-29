@@ -32,14 +32,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
   new note of the three kinds records a precise `recorded_at` time.
   **Behavior change:** `--by` without `--actor` no longer stores
   `actor: agent`; a note saved without `--actor` stores no author kind.
-- Every stack now has an `origin`: a UUID stored once in
-  `.sannr/stacks/<name>/origin.json` and shown by `stacks --json`. A new stack
-  gets a random one. An existing stack gets one on its first note or review
-  write from the CLI (and a few MCP writes), derived from the commit that added its `stack.json`, so separate clones
-  agree. `stack move` and later writes never change it. Earlier versions
-  ignore the file. `stack import` carries the source's origin and its notes'
-  identifiers; a source an earlier version wrote gives the identifiers it
-  derives and no origin, and the receipt says so. See [stacks](docs/stacks.md).
+- A stack created by this version has an `origin`: a random UUID stored once
+  in `.sannr/stacks/<name>/origin.json` and shown by `stacks --json`. `stack
+  import` carries the source's origin and its notes' identifiers. A stack
+  created before this version, or migrated from an older layout, has none and
+  keeps none (`null`); no command gives it one. Earlier versions ignore the
+  file. See [stacks](docs/stacks.md).
 
 - Saved notes now arrive by task instead of in every session. The managed
   block that `connect` writes into `AGENTS.md` and `CLAUDE.md` no longer
