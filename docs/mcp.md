@@ -597,9 +597,12 @@ whose `from` provenance remains attached. Credential masking still applies to
 every authored label value; note-output schema keys remain stable.
 
 Each note record these tools return (one that carries a note's text or state:
-`note_context` and `stack_facts` records, `search` matches, `known` records from
-`api_request`, a review, a held-back note, a retirement) names its note's
-`identifier` and `revision` beside the `sha256:` hash of the revision. A hash
+`note_context` and `stack_facts` records, `search` matches, the
+`note_projection.records` and `account_facts.records` of the full form of
+`known` from `api_request`, a review, a held-back note, a retirement) names its
+note's `identifier` and `revision` beside the `sha256:` hash of the revision.
+Over its budget `known` is compacted: `notes` is a plain list of texts and
+`note_projection` keeps only review labels, with no hash or identifier. A hash
 that only points at another record stays a bare hash (`replacement`,
 `existing[].id`, `current_notes[]`, `retirement[].note_id`,
 `corrections[].note_id`, `confirmed.note_id`). See

@@ -14,8 +14,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
   `identifier`, computed on read from its stack, place and first revision; a
   `--supersedes` correction is the next revision of the same note, and every
   answer that returns a note record gives its `identifier` and `revision`
-  (`show`, `context query`, `context search`, `api_note_context`, `known` on a
-  request, note, review and retirement receipts). `show --history` shows what
+  (`show`, `context query`, `context search`, `api_note_context`, the full form
+  of `known` on a request, note, review and retirement receipts; a compacted
+  `known` carries note texts and review labels only, as before). `show --history` shows what
   changed from each revision to the one before, by word, in JSON (`changes`)
   and human form. `sha256:` values still work everywhere and now name one
   revision. An ordinary write stores no identifier: only `stack move` and

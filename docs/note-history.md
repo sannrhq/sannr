@@ -38,17 +38,21 @@ word, as `kept`, `removed` and `added` runs whose kept and removed parts give
 the earlier text and whose kept and added parts give this one. It is computed on
 every read and never stored. `show --human` prints a `note <identifier>;
 revision <n> of <m>` line for each note and, with `--history`, `Changed from
-revision <n>:` with `[-removed-]` and `{+added+}` words. Account facts carry the
-same fields in `show --scope account`.
+revision <n>:` with `[-removed-]` and `{+added+}` words. Account facts in
+`show --scope account` carry `identifier` and `revision` too.
 
 Every answer that returns a note record (one that carries a note's text or
 state) gives that record's `identifier` and `revision` beside its `sha256:`
 hash: `show` (JSON and human, operation notes, stack facts and account facts),
 `context query`, `context search`, `api_note_context` with an operation or with
-`search`, the notes a request returns in `known` (CLI `request` and
-`api_request`), note receipts, a stack fact saved through `api_context_record`,
-`api_note_review` (`reviews` and `held_back`), `api_note_retire` (which adds
-`retires_revision`) and the Workbench's note and supersede answers. A hash that
+`search`, the full form of `known` on a request (CLI `request` and
+`api_request`: operation notes and stack facts in `note_projection.records`,
+account facts in `account_facts.records`), note receipts, a stack fact saved
+through `api_context_record`, `api_note_review` (`reviews` and `held_back`),
+`api_note_retire` (which adds `retires_revision`) and the Workbench's new-note
+answer. Over its budget a request compacts `known`: `notes` becomes a plain list
+of texts and `note_projection` keeps only review labels, so a note there
+carries neither its hash nor its identifier. A hash that
 only points at another record stays a bare hash: `replacement`, `existing[].id`
 and `current_notes[]` in refusals, `retirement[].note_id`,
 `corrections[].note_id` and `confirmed.note_id`. Correcting a revision that is
@@ -64,29 +68,27 @@ it. The old revisions stay in the file.
 A row is written in two cases only, because there the recipe would give
 another value afterwards. `stack move` writes a row for every note in the moved
 operation, from where it sat before the move. `stack import` writes a row for
-each imported note, holding its identifier in the source; local notes and
-machine notes in the same operation get none. Rows sit in the target's
-`note_identifiers` list, beside `note_replacements`: `identifier` (a UUID) and
-`first` (the first revision's hash), and `show` marks such a note
-`identifier_stored: true`. A row is never computed again, changed or dropped by
-this version's writers, and is validated on read; a malformed row is reported
-as a `NOTE_IDENTIFIER_*` warning and not used. The list is outside both history
-digests: it changes no note's hash, no notes digest and no history check.
+each imported note, holding its identifier in the source; a local note in the
+same operation gets none and keeps its computed identifier through later
+imports. Rows sit in the target's `note_identifiers` list, beside
+`note_replacements`: `identifier` (a UUID) and `first` (the first revision's
+hash), and `show` marks such a note `identifier_stored: true`. The list is
+outside both history digests: it changes no note's hash and no history
+check.
 
 Limit: a moved or imported note whose row is lost (a hand edit, a merge
 resolved to one side) reads with a different identifier, the one the recipe
 gives where it now sits. A note that was never moved or imported has no row to
 lose.
 
-Changed or malformed history shows each record as its own note until it is
-reviewed. 0.1.0-beta.1 and the build this version started from read a store
-that holds rows with a clean history check and keep the rows when they write;
-a correction they write joins its note's revisions. On a store such a build
-wrote, two clones that wrote with this version (or one with this version and
-one with that build) merged with Git without a conflict in the cases that were
-run: an operation note in one clone against a review, or a confirmation, of a
-note on the same operation in the other, and an operation note against a stack
-fact.
+0.1.0-beta.1 and the build this version started from read a store that holds
+rows with a clean history check and keep the rows when they write; a
+correction they write joins its note's revisions. On a store such a build
+wrote, these cases were run and merged with Git without a conflict: an
+operation note in one clone against a review, or a confirmation, of a note on
+the same operation in the other, with this version in both clones and with
+this version in one and that build in the other; and an operation note in one
+clone against a stack fact in the other, with this version in both.
 
 ## Confirm a note that still holds
 
