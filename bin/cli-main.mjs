@@ -28,7 +28,7 @@ import { reviewError, validateReviewActor } from '../lib/note-reviews.mjs';
 import { readAccountFacts, writeAccountFact } from "../lib/account-facts.mjs";
 import { contextFileFor, currentStackScope, withStackScope } from "../lib/stack-scope.mjs";
 import { projectPathProblem as setupPathProblem } from "../lib/connect.mjs";
-import { stackCatalog, resolveStack, stackScope, createStack, planStack, stackNameFromTitle, isBuiltinStack, isBuiltinFeedbackTarget, assertWritableStack } from "../lib/stacks.mjs";
+import { stackCatalog, resolveStack, stackScope, createStack, planStack, stackNameFromTitle, isBuiltinStack, isBuiltinFeedbackTarget, assertWritableStack, stackOrigin } from "../lib/stacks.mjs";
 import { detectFirstStack, stackNameFromHost } from "../lib/first-stack.mjs";
 import { importRecord, parseImportSource, openImportSource, planImport, applyImport, importReceipt } from "../lib/stack-import.mjs";
 import { resolveConfig, authReadiness, credentialEnvironment, FALLBACK_BASE_URL, BUILTIN_DEFAULTS } from "../lib/config.mjs";
@@ -729,14 +729,16 @@ function stackPointerLine(pointers) {
 function cmdStacks(argv) {
   if (argv.some((value, i) => i && value !== '--json')) die('STACK_ARGUMENT_INVALID', `Use ${CLI_NAME} stacks [--json].`);
   const root = repoRoot(), catalog = stackCatalog(root, { includeBuiltin: true });
-  const stacks = catalog.problems.length ? catalog.stacks.map(row => ({ name: row.name,
+  // `origin` is the stack's stored origin (lib/stack-origin.mjs), or null
+  // until the stack's first write by this build gives it one.
+  const stacks = catalog.problems.length ? catalog.stacks.map(row => ({ name: row.name, origin: stackOrigin(row),
     environments: Object.keys(row.document.environments), contract: { state: 'unavailable' }, counts: null }))
     : catalog.stacks.map(row => withStackScope(stackScope(root, { stack: row.name }), () => {
     const ctx = loadContext(root), records = Object.values(ctx?.api_context?.operations ?? {});
     const cfg = resolveConfig(root);
     const confidence = stackEvidenceClasses(root, ctx ?? {}, { config: cfg, commits: false });
     const origin = importRecord(ctx);
-    return { name: row.name, environments: Object.keys(row.document.environments),
+    return { name: row.name, origin: stackOrigin(row), environments: Object.keys(row.document.environments),
       ...(origin ? { imported: { source: origin.source, ...(origin.commit ? { commit: origin.commit } : {}), at: origin.imported_at } } : {}),
       contract: { state: cfg.contract ? (existsSync(cfg.contract) ? 'bound' : 'missing') : 'not_bound',
         ...(cfg.contract ? { path: relative(root, cfg.contract) } : {}) },
