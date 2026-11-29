@@ -24,11 +24,10 @@ be superseded once; further corrections target its active replacement.
 ## One note, many revisions
 
 A correction is the next revision of the same note, not a second note. Every
-note has an identifier that never changes: not when it is corrected, and not
-when its operation is moved to another stack with `stack move`. The `sha256:`
-value you already use names one revision of a note; every command and tool that
-takes one keeps taking it, and a review or confirmation stays on the revision
-it named. `--alongside` starts a new note with its own identifier.
+note has an identifier, and a correction keeps it. The `sha256:` value you
+already use names one revision of a note; every command and tool that takes
+one keeps taking it, and a review or confirmation stays on the revision it
+named. `--alongside` starts a new note with its own identifier.
 
 `show` (JSON) gives each note record `identifier`, `identifier_stored`,
 `revision`, `revisions` (how many the note has), `first_revision` and
@@ -40,38 +39,54 @@ the earlier text and whose kept and added parts give this one. It is computed on
 every read and never stored. `show --human` prints a `note <identifier>;
 revision <n> of <m>` line for each note and, with `--history`, `Changed from
 revision <n>:` with `[-removed-]` and `{+added+}` words. Account facts carry the
-same fields in `show --scope account`. Note receipts, a stack fact saved
-through `api_context_record`, the Workbench's note and supersede answers,
-`api_note_context` records and topic-lookup matches, `api_note_review` (`reviews` and `held_back`) and `api_note_retire`
-return `identifier` and `revision` beside each note hash; the retirement
-receipt adds `retires_revision`. Correcting a revision that is no longer the
-current one refuses with `NOTE_ALREADY_SUPERSEDED`, as before.
+same fields in `show --scope account`.
 
-Identifiers are stored in the target's `note_identifiers` list, beside
-`note_replacements`, one row per note: `identifier` (a UUID) and `first` (the
-`sha256:` identity of the note's first revision). A correction adds no row; its
-revision number, identifier and last change are read from the replacement
-links the history already keeps, and the old revisions stay in the file. Every
-identifier, a new note's included, is derived from the stack's name, where the
-note sits (its operation, `stack` or account key) and its first revision's
-hash. A write stores a row for every note in the entry it changes (the
-operation, the stack facts or the account fact it writes to) that has none;
-`stack move` stores them for the moved operation, from where it sat before the
-move. No other entry is touched, so two clones that wrote to different entries
-merge without a conflict, and two that wrote to the same entry store the same
-rows for its existing notes. A stored identifier is never computed again, so a
-later move or rename does not change it, and a moved or imported note keeps the
-identifier its row carries. A row that is lost derives the same value again
-for a note that was never moved or imported. Until its row is stored, `show`
-gives the derived value with `identifier_stored: false`. The list
-is outside both history digests: storing it changes no note's hash, no notes
-digest and no history check. It is append-only for this version's writers and
-validated on read; a malformed row is reported as a `NOTE_IDENTIFIER_*` warning
-and not used. Changed or malformed history stores no identifiers and shows each
-record as its own note until it is reviewed. 0.1.0-beta.1 reads a store that
-holds the list with a clean history check and keeps the list when it writes;
-the notes and corrections it writes are named on the next write by this
-version (a correction joins its note's revisions).
+Every answer that returns a note record (one that carries a note's text or
+state) gives that record's `identifier` and `revision` beside its `sha256:`
+hash: `show` (JSON and human, operation notes, stack facts and account facts),
+`context query`, `context search`, `api_note_context` with an operation or with
+`search`, the notes a request returns in `known` (CLI `request` and
+`api_request`), note receipts, a stack fact saved through `api_context_record`,
+`api_note_review` (`reviews` and `held_back`), `api_note_retire` (which adds
+`retires_revision`) and the Workbench's note and supersede answers. A hash that
+only points at another record stays a bare hash: `replacement`, `existing[].id`
+and `current_notes[]` in refusals, `retirement[].note_id`,
+`corrections[].note_id` and `confirmed.note_id`. Correcting a revision that is
+no longer the current one refuses with `NOTE_ALREADY_SUPERSEDED`, as before.
+
+An identifier is computed on every read, never stored by an ordinary write. It
+is derived from the stack's name, where the note sits (its operation, `stack`
+or account key) and the `sha256:` identity of its first revision, so every
+clone computes the same value, and a correction, whose revision number and
+last change come from the replacement links the history already keeps, keeps
+it. The old revisions stay in the file.
+
+A row is written in two cases only, because there the recipe would give
+another value afterwards. `stack move` writes a row for every note in the moved
+operation, from where it sat before the move. `stack import` writes a row for
+each imported note, holding its identifier in the source; local notes and
+machine notes in the same operation get none. Rows sit in the target's
+`note_identifiers` list, beside `note_replacements`: `identifier` (a UUID) and
+`first` (the first revision's hash), and `show` marks such a note
+`identifier_stored: true`. A row is never computed again, changed or dropped by
+this version's writers, and is validated on read; a malformed row is reported
+as a `NOTE_IDENTIFIER_*` warning and not used. The list is outside both history
+digests: it changes no note's hash, no notes digest and no history check.
+
+Limit: a moved or imported note whose row is lost (a hand edit, a merge
+resolved to one side) reads with a different identifier, the one the recipe
+gives where it now sits. A note that was never moved or imported has no row to
+lose.
+
+Changed or malformed history shows each record as its own note until it is
+reviewed. 0.1.0-beta.1 and the build this version started from read a store
+that holds rows with a clean history check and keep the rows when they write;
+a correction they write joins its note's revisions. On a store such a build
+wrote, two clones that wrote with this version (or one with this version and
+one with that build) merged with Git without a conflict in the cases that were
+run: an operation note in one clone against a review, or a confirmation, of a
+note on the same operation in the other, and an operation note against a stack
+fact.
 
 ## Confirm a note that still holds
 

@@ -596,9 +596,14 @@ history metadata shrink before substantive guidance, including granted notes
 whose `from` provenance remains attached. Credential masking still applies to
 every authored label value; note-output schema keys remain stable.
 
-Each note record, review, held-back note and retirement in these tools' answers
-names its note's `identifier` and `revision` beside the `sha256:` hash of the
-revision, as described in [note history](note-history.md#one-note-many-revisions).
+Each note record these tools return (one that carries a note's text or state:
+`note_context` and `stack_facts` records, `search` matches, `known` records from
+`api_request`, a review, a held-back note, a retirement) names its note's
+`identifier` and `revision` beside the `sha256:` hash of the revision. A hash
+that only points at another record stays a bare hash (`replacement`,
+`existing[].id`, `current_notes[]`, `retirement[].note_id`,
+`corrections[].note_id`, `confirmed.note_id`). See
+[note history](note-history.md#one-note-many-revisions).
 
 `api_note_review` and `api_note_retire` retain their explicit identity and
 evidence rules. Their receipts separately report managed pointer refresh;

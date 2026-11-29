@@ -10,19 +10,19 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
 
 ## [Unreleased]
 
-- A saved note now keeps one name through its corrections. Every note has a
-  stored `identifier` (in a new `note_identifiers` list beside
-  `note_replacements`); a `--supersedes` correction is the next revision of the
-  same note, and `show` gives each record its `identifier`, `revision`,
-  `revisions` and `last_changed_at`. `show --history` shows what changed from
-  each revision to the one before, by word, in JSON (`changes`) and human form.
-  `sha256:` values still work everywhere and now name one revision. Every
-  identifier is derived from the note's stack, place and first revision, and is
-  stored by the next write to that note's entry (or by `stack move` for the
-  moved operation); no other entry is touched, so clones that upgrade
-  separately agree and merge cleanly. Nothing existing is rewritten and the
-  history check stays clean. Note receipts, `api_note_context`, `api_note_review` and
-  `api_note_retire` return the identifier and revision beside each hash.
+- A saved note now keeps one name through its corrections. Every note has an
+  `identifier`, computed on read from its stack, place and first revision; a
+  `--supersedes` correction is the next revision of the same note, and every
+  answer that returns a note record gives its `identifier` and `revision`
+  (`show`, `context query`, `context search`, `api_note_context`, `known` on a
+  request, note, review and retirement receipts). `show --history` shows what
+  changed from each revision to the one before, by word, in JSON (`changes`)
+  and human form. `sha256:` values still work everywhere and now name one
+  revision. An ordinary write stores no identifier: only `stack move` and
+  `stack import` write a row (in a new `note_identifiers` list beside
+  `note_replacements`) so a moved or imported note keeps its name; such a note
+  whose row is lost reads with a different identifier. Nothing existing is
+  rewritten and the history check stays clean.
 - `--by` and `--actor` are accepted on stack facts and account facts, and every
   new note of the three kinds records a precise `recorded_at` time.
   **Behavior change:** `--by` without `--actor` no longer stores
