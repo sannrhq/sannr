@@ -62,7 +62,12 @@ the same name does not. A stack whose `stack.json` no commit added gets a
 random one. Where that commit may exist but cannot be read (a shallow
 clone, or `git` missing or failing inside a repository) nothing is stored, and
 a later write where `git` can answer supplies the origin. `migrate` derives each new stack's origin the same way from
-the file it migrates. The packaged `sannr-feedback` stack has one fixed origin.
+the commit that added the file it migrates, at the path that file had before
+`migrate` moved anything: the knowledge store when there is one (it names the
+primary stack), otherwise the environment configuration, and for each named
+stack moved from an earlier product directory, its own `stack.json`. A
+random origin is used only when no commit on any branch or remote here added
+that file. The packaged `sannr-feedback` stack has one fixed origin.
 The origin is not a `stack.json` key: earlier versions refuse unknown keys
 there, and they ignore `origin.json`. `origin.json` is a stack metadata name
 like `stack.json` and `sannr.json`: `stack add`, `init`/`start --contract`

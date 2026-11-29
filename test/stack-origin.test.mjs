@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { LAYOUT } from '../lib/layout.mjs';
-import { FEEDBACK_STACK_NAME, HOME_ENV_NAME } from '../lib/brand.mjs';
+import { CONTEXT_BASENAME, FEEDBACK_STACK_NAME, HOME_ENV_NAME } from '../lib/brand.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -134,3 +134,51 @@ test('N1-09 an imported stack keeps its source origin and note identifiers; a re
   assert.deepEqual(after.find(row => row.id === local.note_id), localBefore, 'the local note is untouched');
   assert.equal((await origins(s, here)).billing, sourceOrigin);
 });
+
+// Every legacy layout `migrate` accepts: two clones that migrate, commit and
+// write a note separately hold one derived origin; an unrelated repository with
+// the same files holds another.
+const LEGACY_STORE = { v: 0, api: { name: 'Pets' }, operations: {} };
+const LEGACY_CONFIG = { v: 1, default: 'prod', environments: { prod: { baseUrl: 'https://pets.example.test' } } };
+const PRIOR = 'apiclient';
+const priorMarker = { kind: 'repo-api-layout', v: 1, product: PRIOR, collection: 'stacks' };
+const LEGACY_LAYOUTS = {
+  'root-level files': { [CONTEXT_BASENAME]: LEGACY_STORE, 'api-environments.json': LEGACY_CONFIG },
+  'root-level hidden configuration only': { '.api-environments.json': LEGACY_CONFIG },
+  'the single store in the current directory': { [LAYOUT.context]: LEGACY_STORE, [LAYOUT.environments]: LEGACY_CONFIG },
+  'a single store under an earlier product directory': { [`.${PRIOR}/layout.json`]: priorMarker,
+    [`.${PRIOR}/stacks/${PRIOR}.json`]: LEGACY_STORE, [`.${PRIOR}/config/api-environments.json`]: LEGACY_CONFIG },
+  'named stacks under an earlier product directory': { [`.${PRIOR}/layout.json`]: priorMarker,
+    [`.${PRIOR}/stacks/pets/stack.json`]: { v: 1, name: 'pets', default_environment: 'prod', environments: { prod: { baseUrl: 'https://pets.example.test' } } },
+    [`.${PRIOR}/stacks/pets/${PRIOR}.json`]: { v: 0, api: { name: 'Pets' }, operations: {} } },
+};
+async function migratedOrigin(s, root) {
+  await cli(s, root, ['migrate', '--json']);
+  gitIn(root, 'add', '-A'); gitIn(root, 'commit', '-q', '-m', `Migrate ${root}`);
+  const [stack] = Object.keys(await origins(s, root)).filter(name => name !== FEEDBACK_STACK_NAME);
+  await cli(s, root, ['note', 'GET /pets', 'Pets are paged.', '--stack', stack]);
+  return (await origins(s, root))[stack];
+}
+for (const [layout, files] of Object.entries(LEGACY_LAYOUTS)) {
+  test(`two clones that migrate ${layout} separately hold the same origin, and an unrelated repository another`, async t => {
+    const s = scratch(t);
+    const seed = name => {
+      const root = repository(s, name);
+      for (const [path, value] of Object.entries(files)) {
+        mkdirSync(dirname(join(root, path)), { recursive: true });
+        writeFileSync(join(root, path), `${JSON.stringify(value, null, 2)}\n`);
+      }
+      gitIn(root, 'add', '-A'); gitIn(root, 'commit', '-q', '-m', 'Legacy layout');
+      return root;
+    };
+    const source = seed('source');
+    const clones = ['one', 'two'].map(name => { gitIn(s.base, 'clone', '-q', source, name); return join(s.base, name); });
+    const [one, two] = [await migratedOrigin(s, clones[0]), await migratedOrigin(s, clones[1])];
+    assert.match(one, UUID);
+    assert.equal(one[14], '8', 'derived, not random');
+    assert.equal(two, one);
+    const unrelated = await migratedOrigin(s, seed('unrelated'));
+    assert.match(unrelated, UUID);
+    assert.notEqual(unrelated, one);
+  });
+}
