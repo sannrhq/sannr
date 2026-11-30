@@ -38,6 +38,24 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
   created before this version, or migrated from an older layout, has none and
   keeps none (`null`); no command gives it one. Earlier versions ignore the
   file. See [stacks](docs/stacks.md).
+- Three fixes from using the client in a real project. One damaged operation
+  history no longer fails reads and captures for the stack's other operations:
+  queries leave the entry out and name it, `doctor` and feedback report it,
+  and a successful request whose observation could not be saved says so in
+  `context_capture` (`state: "failed"`, `persistence: "failed"`) without
+  changing `ok`. New `context repair --stack <name>` previews a recovery and
+  writes nothing; `--apply --if-digest <digest>` applies it after an exclusive
+  private backup of the original file. A history over 20 observations keeps
+  its last 20; any other invalid entry is removed from the committed file and
+  kept only in that backup. A response with a status of 400 or more now
+  carries `provider_error`: the provider's `code`, `type` and `message`,
+  bounded, read from a JSON body's top level or its `error` object, with
+  configured credentials removed before anything is shortened. On such a
+  response saved notes and stack facts are trimmed ahead of the body only
+  when that lets the body be returned whole. A passing read of up to 1,024
+  response characters compacts `known` when its saved context is larger than
+  that, keeping note texts, review labels and note-history warnings, and adds
+  `known.show_command`, the command that prints the full form.
 
 - Saved notes now arrive by task instead of in every session. The managed
   block that `connect` writes into `AGENTS.md` and `CLAUDE.md` no longer
@@ -121,6 +139,35 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
   confirmation never changes a note's id, text, evidence, evidence class or
   review label, and leaves the history check clean; 0.1.0-beta.1 reads and
   writes a store that holds confirmations.
+- A value the client shortens no longer shows the first characters of a
+  configured credential. A text or HTML body over the response budget was
+  cut to fit before credentials were removed from it. When the body repeated
+  the request's credential (an error page that echoes a bearer token, a Basic
+  password or a query key) and the cut fell inside it, the part before the
+  cut no longer matched anything the removal looks for and was returned in
+  `data`: 8 to 37 characters of a 38-character token in our check, at 40 of
+  76 budgets from 150 to 900, 23 characters at the default budget. Three
+  other values were shortened in the same order: a response header over 200
+  characters, a failed check's `actual` value over 200 characters, and a
+  page that is not JSON reached while following pagination, whose first 2000
+  characters are kept as that page's evidence. The whole credential was never
+  returned or written. A shortened body, header or HTTP check value was
+  returned only, and no file held any part of the credential. A failed check
+  on a protocol request (seen with JSON-RPC) was returned and also written,
+  with those first characters, to the run's private evidence file; a non-JSON
+  page was written there and not returned. Credentials are now removed before
+  any of these values is shortened, and a cut never falls inside a
+  `[redacted]` or `[withheld: …]` marker. A non-JSON page is read for
+  returned secrets as a whole before its first 2000 characters are kept.
+  A failed check's `actual` value could also show part of a secret the API
+  itself returned, which `data` withheld. The scan for returned secrets ran
+  after the 200-character cut, so it did not recognise a secret the cut
+  divided (15 characters of a 31-character value after `Bearer ` in our
+  check) or one longer than the cut in a field named like a credential (its
+  first 200 characters). Either was returned in `assertions` and, for a
+  protocol request, also written to the run's private evidence file. The
+  value is now scanned whole, as `data` is, before it is shortened.
+  Present in 0.1.0-beta.1.
 - A sensitive saved-request input no longer corrupts the stored record. A
   value shorter than six characters (an order id `1` typed in the Workbench's
   Request view, or passed to `saved run` or `api_saved_requests`) was removed

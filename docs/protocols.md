@@ -164,9 +164,11 @@ command. Other valid entries remain readable and can receive new observations.
 
 HTTP errors with JSON `code`, `type` or `message` fields also return a bounded
 `provider_error` summary. Configured credentials are scrubbed before strings are
-shortened. The summary, assertions and evidence reference survive body trimming;
-historical context is trimmed before current error data. If mandatory signals
-cannot fit a very small budget, `budget_min` names the measured minimum.
+shortened. The summary, assertions and evidence reference survive body trimming.
+Saved notes and stack facts are trimmed ahead of the error body only when that
+lets the body be returned whole; a body that is cut or dropped anyway does not
+cost them. If mandatory signals cannot fit a very small budget, `budget_min`
+names the measured minimum.
 
 Small passing reads (up to 1,024 response characters) compact large prior-context
 metadata and structural history while retaining applicable note text and review

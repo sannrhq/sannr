@@ -601,7 +601,9 @@ Each note record these tools return (one that carries a note's text or state:
 `note_projection.records` and `account_facts.records` of the full form of
 `known` from `api_request`, a review, a held-back note, a retirement) names its
 note's `identifier` and `revision` beside the `sha256:` hash of the revision.
-Over its budget `known` is compacted: `notes` becomes a plain list of texts, and
+Over its budget `known` is compacted, and so is the `known` of a small passing
+read whose saved context is larger than 1,024 characters (see `protocols.md`):
+`notes` becomes a plain list of texts, and
 `note_projection` drops its per-note records (with each note's hash,
 identifier and revision) for a list of review labels, keeping `imported`
 (each imported note's source and its hash there) and `retirements` (each
