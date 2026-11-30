@@ -156,6 +156,23 @@ capture steps. Saving a suite preserves references without reading file bytes.
 
 ## HTTP context capture
 
+Request outcome and memory persistence are separate. A successful HTTP request
+can return `context_capture.state: "failed"` and `persistence: "failed"` without
+changing `ok` or its assertion results. For a damaged observation entry, the
+receipt identifies the entry, explains the violation and gives a `context repair`
+command. Other valid entries remain readable and can receive new observations.
+
+HTTP errors with JSON `code`, `type` or `message` fields also return a bounded
+`provider_error` summary. Configured credentials are scrubbed before strings are
+shortened. The summary, assertions and evidence reference survive body trimming;
+historical context is trimmed before current error data. If mandatory signals
+cannot fit a very small budget, `budget_min` names the measured minimum.
+
+Small passing reads (up to 1,024 response characters) compact large prior-context
+metadata and structural history while retaining applicable note text and review
+signals. `known.show_command` retrieves full operation details locally. These
+omissions do not alter stored records or establish token savings for every call.
+
 Agent-issued calls to repo APIs and integrations go through Sannr even for a
 simple request or health check; see the [API call convention](api-call-policy.md).
 HTTP responses within an explicitly configured primary or named upstream base record bounded
@@ -526,6 +543,41 @@ Example `query.json`:
 Query filters are exact and may include `provider`, `environment`, `protocol`, `operation`, `endpoint` and `contractDigest`. Queries read local records plus providers covered by existing directional grants. Use returned identities for precise retrieval. The default result budget is 20 operations/16,000 bytes; omissions and unavailable evidence checks are reported. A record that does not fit the room left is returned without its derived `key_sources` when that makes it fit, and the answer counts such records in `key_sources_omitted`; a record is omitted (counted in `omissions.operations`) only when it still does not fit. Room for `record_issues` is reserved before any record is placed, so the first damaged record is always named and the rest counted: a record that sits near the budget is omitted rather than trimming them out. Storage retains 20 observations per identity and supports up to 2,000 identities.
 
 External context capture accepts at most 1 MiB of JSON input; internal protocol observations accept at most 16 MiB before projecting payload values to shapes. Additive context updates enforce a 16 MiB limit on the complete serialized `.sannr/<collection>/sannr.json`, including existing HTTP and MCP records. Snapshot writes, including `init` and `learn`, enforce the same limit when the file contains `api_context`. An update that exceeds that limit fails with `CONTEXT_CAPACITY_REACHED` and preserves the previous file.
+
+### Recovering damaged observation history
+
+`doctor --offline --stack <name>` validates observation entries as well as note
+history. Queries exclude invalid entries and name their identities and violations;
+they do not treat those entries as evidence. A damaged identity that cannot be
+scoped safely remains an unavailable-history diagnostic. Feedback labels a store
+with invalid observation entries `damaged-operation-context`.
+
+Preview recovery without changing the file:
+
+```sh
+sannr context repair --stack billing --json
+```
+
+The preview returns the file's `digest` and proposed actions. An otherwise valid
+history longer than 20 observations keeps its last 20 entries in append order
+and adds the removed count to `omitted_observations`. Other invalid entries are
+quarantined by removing them from active history only after backing up the entire
+original file. Original observation IDs, evidence references, unknown fields and
+note history are preserved in the backup. Whole-store format/version damage
+requires manual inspection and is not automatically repaired.
+
+Apply the reviewed preview using its exact digest:
+
+```sh
+sannr context repair --stack billing --apply --if-digest sha256:<preview-digest>
+```
+
+The normal write lock protects the read and update. A changed file requires a new
+preview. Before changing it, recovery writes the original bytes to an exclusive
+mode-0600 backup under the selected stack's private evidence directory. Use
+`--backup <file>` to choose another destination; existing files and linked paths
+are refused. If backup creation fails, the active store stays unchanged. Neither
+preview nor apply sends an API request. Repair does not refresh or verify history.
 
 The extension lives under `api_context` in `.sannr/<collection>/sannr.json`. Existing HTTP `operations` and MCP `mcp_inspections` remain intact. To associate an old HTTP record with a provider explicitly:
 

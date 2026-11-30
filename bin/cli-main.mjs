@@ -83,7 +83,7 @@ import { doctorTargetUrl, queryDoctorObservation, recordDoctorObservation, rende
 import { currentSetupBinding } from "../lib/setup-binding.mjs";
 import { planSetupContract } from "../lib/setup-contract.mjs";
 import { emptyApiDiscoveryNext, emptyContractDiscoveryNext } from '../lib/discovery-guidance.mjs';
-import { captureOperationContext, queryOperationContext, migrateOperationContext } from "../lib/operation-context.mjs";
+import { captureOperationContext, queryOperationContext, migrateOperationContext, inspectOperationContext, repairOperationContext } from "../lib/operation-context.mjs";
 import { contextCommandError } from "../lib/context-errors.mjs";
 import { backfillKeySources, renderKeySourceReport } from "../lib/key-source-evidence.mjs";
 import { importedClaimBindings, prepareImportedTestClaims, saveImportedTestClaims,
@@ -406,6 +406,22 @@ function cmdReference(argv) {
 
 function cmdContext(argv) {
   const [, action, file, ...extra] = argv;
+  if (action === 'repair') {
+    const flags = argv.slice(2), options = {};
+    for (let i = 0; i < flags.length; i++) {
+      const flag = flags[i];
+      if (flag === '--apply') options.apply = true;
+      else if (flag === '--json' || flag === '--dry-run') continue;
+      else if (['--if-digest', '--backup'].includes(flag) && flags[i + 1] && !flags[i + 1].startsWith('--'))
+        options[flag === '--backup' ? 'backup' : 'expectedDigest'] = flags[++i];
+      else die('CONTEXT_ARGUMENTS_INVALID', 'Unsupported context repair argument.', `Use: ${CLI_NAME} context repair [--apply --if-digest <digest>] [--backup <file>] [--json]`);
+    }
+    if (flags.includes('--dry-run') && options.apply)
+      die('CONTEXT_ARGUMENTS_INVALID', '--dry-run and --apply cannot be combined.');
+    try { console.log(JSON.stringify(repairOperationContext(repoRoot(), options), null, 1)); }
+    catch (error) { const diagnostic = contextCommandError(error); die(diagnostic.code, diagnostic.message, diagnostic.next); }
+    return;
+  }
   if (action === "query" && file === "--onboarding" && (!extra.length || extra.length === 1 && extra[0] === "--human")) {
     try {
       const receipt = queryDoctorObservation(repoRoot());
@@ -5781,6 +5797,11 @@ async function cmdDoctor(argv, { collect = false } = {}) {
   if (["malformed", "unusable"].includes(noteContext.state))
     add("note-history", "FAIL", "The knowledge file is unreadable or has an unusable shape.", "Preserve the file and repair its JSON/operations structure; doctor does not rewrite history.");
   else if (noteContext.state === "healthy") {
+    const observations = inspectOperationContext(loadContext(root));
+    if (!observations.issues.length) add('operation-context', 'PASS', `${observations.valid_entries} operation histories have valid structure.`);
+    for (const issue of observations.issues) add('operation-context', 'FAIL',
+      `${issue.operation_id ?? 'store'}: ${issue.code}; ${issue.message}`,
+      `Preview recovery with ${CLI_NAME} context repair${currentStackScope()?.stack ? ` --stack ${currentStackScope().stack}` : ''}; apply only after reviewing its backup and actions.`);
     const histories = noteEntries(loadContext(root)).map(({ key, entry }) => ({ ...inspectNoteHistory(entry, noteKeyLabel(key)), key }));
     const problematic = histories.filter(history => history.issues.length);
     if (!problematic.length) add("note-history", "PASS", `${histories.length} note histories have valid structure and recorded or empty baselines.`);
@@ -6122,7 +6143,7 @@ function printCommandHelp(name) {
     : name === "protocol"
     ? `\n\nUsage:\n  ${CLI_NAME} protocol <request.json> [--env <name>]\n\nThe input is one request, or an envelope whose requests each name a protocol.\nProtocols: http, graphql, jsonrpc, grpc, websocket. GraphQL subscriptions select graphql-transport-ws automatically.\nA write (an HTTP write, a mutation or a non-read effect) to an operation with saved notes is held until the request names their digest in notes_digest.\nOutput is JSON; failures, partial results and incomplete captures exit nonzero. Requests use configured targets and authentication.\nDocs: docs/protocols.md`
     : name === "context"
-    ? `\n\nRead saved onboarding evidence without requests:\n  ${CLI_NAME} context query --onboarding [--human]\nThe default is JSON; --human prints a historical terminal summary, not a new doctor run.\nSubcommands:\n  ${CLI_NAME} context capture <input.json>    record an external observation or author claim\n  ${CLI_NAME} context query <query.json>      read matching local and granted-provider context\n  ${CLI_NAME} context search "<text>" [--stack <name>] [--limit <n>]  look up saved notes, stack facts, lessons and registered references by topic\n  ${CLI_NAME} context migrate <input.json>    explicitly bind legacy HTTP operation identities\n  ${CLI_NAME} context keys [--dry-run] [--json]  link path and query keys to the earlier response fields that supplied them, from local evidence (names only)\n\nThese commands execute no API requests. Capture retains bounded structure, evidence identities and provenance. External claims do not become client verification.\nDocs: docs/protocols.md`
+    ? `\n\nRead saved onboarding evidence without requests:\n  ${CLI_NAME} context query --onboarding [--human]\nThe default is JSON; --human prints a historical terminal summary, not a new doctor run.\nSubcommands:\n  ${CLI_NAME} context repair [--dry-run] [--json]  preview invalid observation entries\n  ${CLI_NAME} context repair --apply --if-digest <digest> [--backup <file>]  save a private backup, bound overfull histories, quarantine other invalid entries\n  ${CLI_NAME} context capture <input.json>    record an external observation or author claim\n  ${CLI_NAME} context query <query.json>      read matching local and granted-provider context\n  ${CLI_NAME} context search "<text>" [--stack <name>] [--limit <n>]  look up saved notes, stack facts, lessons and registered references by topic\n  ${CLI_NAME} context migrate <input.json>    explicitly bind legacy HTTP operation identities\n  ${CLI_NAME} context keys [--dry-run] [--json]  link path and query keys to the earlier response fields that supplied them, from local evidence (names only)\n\nThese commands execute no API requests. Capture retains bounded structure, evidence identities and provenance. External claims do not become client verification.\nDocs: docs/protocols.md`
     : name === "show"
     ? `\n\nStack discovery:\n  ${CLI_NAME} show --stack <name> [--human] [--history]\nLists the selected stack's saved inventory, active notes and bounded scoped observations; omissions are named. JSON is the default. Observed responses remain separate from execution verification. Add an operation for full detail: ${CLI_NAME} show --stack <name> "GET /path". This command sends no API requests.`
     : name === "graph"

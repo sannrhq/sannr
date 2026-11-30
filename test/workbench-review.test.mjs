@@ -235,7 +235,11 @@ test('Review preserves a failed agent-context read when a legacy note remains re
   assert.equal(index.records.length, 1);
   const shared = readNoteContext(f.root, { stack: 'fixture', operation: OP, max_bytes: 32000 });
   assert.equal(shared.note_context, undefined);
-  assert.deepEqual(shared.issues, [{ repository: 'local', code: 'CONTEXT_INVALID' }]);
+  assert.equal(shared.issues.length, 1);
+  assert.equal(shared.issues[0].repository, 'local');
+  assert.equal(shared.issues[0].code, 'CONTEXT_INVALID');
+  assert.equal(shared.issues[0].reason, 'entry-invalid');
+  assert.match(shared.issues[0].operation_id, /^sha256:[a-f0-9]{64}$/);
   const detail = await f.call('reviewDetail', f.id(index.records[0]));
   assert.equal(detail.record.text, 'Documented: a synthetic legacy claim.');
   assert.equal(detail.preview, null, 'an unreadable agent context must not become an empty successful projection');
