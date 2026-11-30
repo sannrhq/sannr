@@ -317,6 +317,29 @@ test('header values, failed check values and page evidence show no part of a cre
     'No part of a configured credential may be shown or stored');
 });
 
+test('a failed check value shows no part of a secret the API returned, however long the value is', async t => {
+  // Two secrets no configuration names. One is found by its shape and lies
+  // across character 200 of the value, so the part before the cut is too short
+  // for that shape. The other is found by the name of its field and is longer
+  // than the cut, so what the cut leaves is not the whole of it. Neither
+  // begins with a word: the evidence folder's own notice says "returned".
+  const shaped = ['zq', 'shaped', 'fixture', '0123456789'].join(''), named = `${['zq', 'named', 'fixture'].join('')}${'0123456789'.repeat(30)}`;
+  const reply = { message: `${'p'.repeat(200 - 15 - ' Bearer '.length)} Bearer ${shaped} and the rest`, token: named };
+  const f = await fixture(t, {}, (req, body) => ({ body: req.url === '/check' ? reply : { jsonrpc: '2.0', id: JSON.parse(body).id, result: reply } }));
+  // The first two checks fail and report the value; the last two pass only on the value as sent.
+  const checks = at => [{ json: `${at}message`, equals: 'other' }, { json: `${at}token`, equals: 'other' },
+    { json: `${at}message`, matches: 'Bearer [a-z0-9]+ and the rest$' }, { json: `${at}token`, matches: '^zqnamed[a-z0-9]+$' }];
+  const requests = [{ path: '/check', expect: checks('') },
+    { path: '/rpc', protocol: 'jsonrpc', rpc: { method: 'fixture.echo', params: {} }, expect: checks('result.') }];
+  const { result, stdout, stderr } = await several(f, requests, { ...CREDS, API_BUDGET: '10000' });
+  assert.equal(f.seen.length, requests.length);
+  for (const envelope of result) assert.deepEqual([envelope.assertions.failed, envelope.assertions.passed], [2, 2]);
+  const outputs = [...requests.map((request, i) => [request.path, JSON.stringify(result[i])]), ['output', stdout + stderr], ...savedFiles(f)];
+  for (const [kind, secret] of [['shaped', shaped], ['named', named]])
+    assert.deepEqual([...new Set(outputs.filter(([, text]) => partShown(text, secret)).map(([where]) => where))], [],
+      `No part of a returned secret (${kind}) may be shown or stored`);
+});
+
 test('enabled HTTP context never promotes Basic credentials echoed as response property names', async t => {
   const f = await fixture(t, {}, () => ({ body: { [CREDS.FIXTURE_BASIC_USER]: { [CREDS.FIXTURE_BASIC_PASS]: 'echoed-value' } } }));
   const contract = join(f.root, 'openapi.json');

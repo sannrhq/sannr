@@ -30,6 +30,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
   any of these values is shortened, and a cut never falls inside a
   `[redacted]` or `[withheld: …]` marker. A non-JSON page is read for
   returned secrets as a whole before its first 2000 characters are kept.
+  A failed check's `actual` value could also show part of a secret the API
+  itself returned, which `data` withheld. The scan for returned secrets ran
+  after the 200-character cut, so it did not recognise a secret the cut
+  divided (15 characters of a 31-character value after `Bearer ` in our
+  check) or one longer than the cut in a field named like a credential (its
+  first 200 characters). Either was returned in `assertions` and, for a
+  protocol request, also written to the run's private evidence file. The
+  value is now scanned whole, as `data` is, before it is shortened.
   Present in 0.1.0-beta.1.
 - A sensitive saved-request input no longer corrupts the stored record. A
   value shorter than six characters (an order id `1` typed in the Workbench's
