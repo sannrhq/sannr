@@ -70,7 +70,8 @@ The packaged `sannr-feedback` stack has one fixed origin.
 The origin is not a `stack.json` key: earlier versions refuse unknown keys
 there, and they ignore `origin.json`. `origin.json` is a stack metadata name
 like `stack.json` and `sannr.json`: `stack add`, `init`/`start --contract`
-and `migrate` refuse a contract with that file name
+and `migrate` refuse a contract with that file name, including case variants
+such as `Origin.json`, on every platform
 (`STACK_CONTRACT_INVALID`, or `MIGRATION_CONFLICT` for a migration). A stack
 whose contract an earlier version already copied under that name keeps
 working as before and has no origin (`null`); its contract is not renamed or

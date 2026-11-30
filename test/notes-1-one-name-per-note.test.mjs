@@ -289,6 +289,33 @@ test('N1-14 a note moved with its operation keeps its identifier and revisions i
   assert.equal(p.stored().operations['GET /items'], undefined);
 });
 
+test('N1-14 a move refuses history it cannot name safely without writing either stack', t => {
+  for (const [code, corrupt] of [
+    ['NOTE_HISTORY_CHANGED', entry => { entry.notes[0] = 'Edited outside the client.'; }],
+    ['NOTE_HISTORY_INVALID', entry => { entry.notes_provenance[0].by = null; }],
+    ['MIGRATION_NOTE_IDENTIFIERS_INVALID', entry => { entry.note_identifiers = {}; }],
+  ]) {
+    const p = project(t, { stacks: ['orders', 'billing'] });
+    p.json(['note', '--stack', 'orders', 'GET /items', 'Items have stable ids.', '--json']);
+    p.json(['note', '--stack', 'billing', 'GET /invoices', 'Invoices have stable ids.', '--json']);
+    const ctx = p.stored(); corrupt(ctx.operations['GET /items']);
+    writeFileSync(p.file(), `${JSON.stringify(ctx, null, 2)}\n`);
+    const before = ['orders', 'billing'].map(stack => readFileSync(p.file(stack)));
+    const move = p.cli(['stack', 'move', 'GET /items', '--from', 'orders', '--to', 'billing', '--json']);
+    assert.notEqual(move.code, 0, code);
+    const refusal = move.value ?? JSON.parse(move.stderr);
+    assert.equal(refusal.error?.code ?? refusal.refused, code);
+    assert.deepEqual(['orders', 'billing'].map(stack => readFileSync(p.file(stack))), before, code);
+    if (code === 'NOTE_HISTORY_CHANGED') {
+      const history = p.show('orders', 'GET /items').note_history;
+      p.json(['review', '--accept-notes', 'GET /items', '--stack', 'orders', '--if-notes', history.digest, '--json']);
+      const records = p.records('orders', 'GET /items').map(row => [row.identifier, row.revision]);
+      p.json(['stack', 'move', 'GET /items', '--from', 'orders', '--to', 'billing', '--json']);
+      assert.deepEqual(p.records('billing', 'GET /items').map(row => [row.identifier, row.revision]), records);
+    }
+  }
+});
+
 test('N1-13 every read surface names each note with the same identifier and revision, with no stored row', async t => {
   const server = createServer((request, response) => { response.setHeader('content-type', 'application/json'); response.end('{"items":[]}'); });
   server.listen(0, '127.0.0.1'); await once(server, 'listening');

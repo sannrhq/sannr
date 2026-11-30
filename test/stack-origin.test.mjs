@@ -70,17 +70,19 @@ test('a stack keeps one origin through later reads, writes and an operation move
   assert.match(first[FEEDBACK_STACK_NAME], UUID);
 });
 
-test('a new stack whose contract is named origin.json is refused as a stack metadata name, and nothing is written', async t => {
+test('a new stack whose contract uses an origin.json case variant is refused as a stack metadata name, and nothing is written', async t => {
   const s = scratch(t), root = repository(s, 'repo');
   mkdirSync(join(root, 'contracts'));
-  writeFileSync(join(root, 'contracts', 'origin.json'), JSON.stringify({ openapi: '3.0.0', info: { title: 'Pets API', version: '1' },
-    paths: { '/pets': { get: { responses: { 200: { description: 'ok' } } } } } }));
-  const before = gitIn(root, 'status', '--porcelain', '--untracked-files=all').toString();
-  const refusal = JSON.parse(await cli(s, root, ['stack', 'add', 'pets', '--base-url', 'https://pets.example.test', '--contract', 'contracts/origin.json'], 1));
-  assert.equal(refusal.error.code, 'STACK_CONTRACT_INVALID');
-  assert.equal(refusal.error.message, 'The contract filename conflicts with a stack metadata file.');
-  assert.equal(gitIn(root, 'status', '--porcelain', '--untracked-files=all').toString(), before);
-  assert.equal(existsSync(join(root, LAYOUT.collection)), false);
+  for (const filename of ['origin.json', 'Origin.json', 'ORIGIN.JSON']) {
+    writeFileSync(join(root, 'contracts', filename), JSON.stringify({ openapi: '3.0.0', info: { title: 'Pets API', version: '1' },
+      paths: { '/pets': { get: { responses: { 200: { description: 'ok' } } } } } }));
+    const before = gitIn(root, 'status', '--porcelain', '--untracked-files=all').toString();
+    const refusal = JSON.parse(await cli(s, root, ['stack', 'add', 'pets', '--base-url', 'https://pets.example.test', '--contract', `contracts/${filename}`], 1));
+    assert.equal(refusal.error.code, 'STACK_CONTRACT_INVALID');
+    assert.equal(refusal.error.message, 'The contract filename conflicts with a stack metadata file.');
+    assert.equal(gitIn(root, 'status', '--porcelain', '--untracked-files=all').toString(), before);
+    assert.equal(existsSync(join(root, LAYOUT.collection)), false);
+  }
 });
 
 test('N1-09 an imported stack keeps its source origin and note identifiers; a re-import after the source corrects a note shows the same identifier with the new text and leaves a local note alone', async t => {

@@ -81,6 +81,12 @@ hash), and `show` marks such a note `identifier_stored: true`. The list is
 outside both history digests: it changes no note's hash and no history
 check.
 
+`stack move` refuses changed or malformed note history before writing either
+stack. Inspect `show --history` and acknowledge a reviewed baseline change, or
+repair malformed history, before retrying. A malformed `note_identifiers` list
+also refuses with `MIGRATION_NOTE_IDENTIFIERS_INVALID`; it is never replaced
+silently. Unbaselined history can still move without being rewritten.
+
 Limit: a moved or imported note whose row is lost (a hand edit, a merge
 resolved to one side) reads with a different identifier, the one the recipe
 gives where it now sits. A note that was never moved or imported has no row to

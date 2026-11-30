@@ -160,6 +160,20 @@ test('R7 protocol run endpoints are URL-only inputs and response lookalikes do n
  assert.equal(readFileSync(join(root,`${LAYOUT.evidence}/billing/run-protocol.json`),'utf8'),bytes);
 });
 
+test('R7 migration refuses reserved contract filenames in every case before writing', t => {
+  for (const filename of ['origin.json', 'Origin.json', 'ORIGIN.JSON']) {
+    const root = fixture(t), path = `contracts/${filename}`;
+    contract(root, path);
+    write(root, LAYOUT.environments, { v: 1, default: 'local', environments: { local: { baseUrl: 'http://127.0.0.1:9', contract: path } } });
+    store(root);
+    const knowledge = read(root, LAYOUT.context); knowledge.api.contract = path; write(root, LAYOUT.context, knowledge);
+    const before = [path, LAYOUT.environments, LAYOUT.context].map(file => readFileSync(join(root, file)));
+    assert.throws(() => planStackMigration(root), { code: 'MIGRATION_CONFLICT' });
+    assert.deepEqual([path, LAYOUT.environments, LAYOUT.context].map(file => readFileSync(join(root, file))), before);
+    assert.equal(existsSync(join(root, stackFile('billing'))), false);
+  }
+});
+
 test('R7 unknown API and context metadata is retained without rewriting authored path lookalikes',t=>{
  const {root}=motivating(t),value=read(root,LAYOUT.context);
  value.api.documentation={path:'contracts/billing.json',source:'authored-source'};
