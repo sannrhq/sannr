@@ -10,6 +10,27 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
 
 ## [Unreleased]
 
+- A value the client shortens no longer shows the first characters of a
+  configured credential. A text or HTML body over the response budget was
+  cut to fit before credentials were removed from it. When the body repeated
+  the request's credential (an error page that echoes a bearer token, a Basic
+  password or a query key) and the cut fell inside it, the part before the
+  cut no longer matched anything the removal looks for and was returned in
+  `data`: 8 to 37 characters of a 38-character token in our check, at 40 of
+  76 budgets from 150 to 900, 23 characters at the default budget. Three
+  other values were shortened in the same order: a response header over 200
+  characters, a failed check's `actual` value over 200 characters, and a
+  page that is not JSON reached while following pagination, whose first 2000
+  characters are kept as that page's evidence. The whole credential was never
+  returned or written. A shortened body, header or HTTP check value was
+  returned only, and no file held any part of the credential. A failed check
+  on a protocol request (seen with JSON-RPC) was returned and also written,
+  with those first characters, to the run's private evidence file; a non-JSON
+  page was written there and not returned. Credentials are now removed before
+  any of these values is shortened, and a cut never falls inside a
+  `[redacted]` or `[withheld: …]` marker. A non-JSON page is read for
+  returned secrets as a whole before its first 2000 characters are kept.
+  Present in 0.1.0-beta.1.
 - A sensitive saved-request input no longer corrupts the stored record. A
   value shorter than six characters (an order id `1` typed in the Workbench's
   Request view, or passed to `saved run` or `api_saved_requests`) was removed

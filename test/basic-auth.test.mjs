@@ -248,6 +248,75 @@ test('redaction expansion from a short Basic username still fits the HTTP presen
   assert.ok(result.discovery?.truncated, 'Omitted echo content must remain visible as an omission');
 });
 
+// How many leading characters of a credential a text shows, from eight up: a
+// cut that divides an echoed credential leaves a part no scrub recognises.
+const partShown = (text, secret) => {
+  for (let n = secret.length; n >= 8; n--) if (text.includes(secret.slice(0, n))) return n;
+  return 0;
+};
+const savedFiles = f => [...(existsSync(join(f.root, 'evidence')) ? readdirSync(join(f.root, 'evidence')).map(name => join('evidence', name)) : []), 'usage.jsonl']
+  .map(name => [name.replace(/[0-9a-f-]{12,}/g, '*'), readFileSync(join(f.root, name), 'utf8')]);
+const several = (f, requests, env) => child(f, `const out = [];
+  for (const request of ${JSON.stringify(requests)}) out.push(await apiRequest(request));
+  console.log(JSON.stringify(out));`, env);
+
+test('a text or HTML body shortened to the budget shows no part of a credential it repeats', async t => {
+  const bearer = ['synthetic', 'bearer', 'fixture', 'value'].join('-'), key = ['synthetic', 'query', 'fixture', 'value'].join('-');
+  const schemes = [
+    { auth: 'bearer:FIXTURE_BEARER', env: { FIXTURE_BEARER: bearer }, echoed: [bearer] },
+    { auth: AUTH, env: CREDS, echoed: [CREDS.FIXTURE_BASIC_PASS, header().slice(6)] },
+    { auth: 'query:api_key:FIXTURE_QUERY_KEY', env: { FIXTURE_QUERY_KEY: key }, echoed: [key] },
+  ];
+  // The budget is the process's; with none set it is the default.
+  const budgets = [undefined, '200', '350', '1200'];
+  const shown = [], dividedMasks = [];
+  let bodiesShown = 0;
+  for (const { auth, env, echoed } of schemes) {
+    const repeated = echoed.join(' '), scheme = auth.split(':')[0];
+    const f = await fixture(t, { auth }, req => req.url.startsWith('/html')
+      ? { status: 401, headers: { 'content-type': 'text/html' }, raw: `<html><body><h1>Rejected</h1>${`<p>${repeated}</p>`.repeat(400)}</body></html>` }
+      : { status: 401, headers: { 'content-type': 'text/plain' }, raw: `Rejected. ${`${repeated} `.repeat(400)}` });
+    const runs = await Promise.all(budgets.map(budget => several(f, [{ path: '/text' }, { path: '/html' }],
+      { ...env, ...(budget ? { API_BUDGET: budget } : {}) })));
+    assert.equal(f.seen.length, budgets.length * 2);
+    for (const [i, { result, stdout, stderr }] of runs.entries()) {
+      assert.ok(result.every(envelope => envelope.status === 401));
+      bodiesShown += result.filter(envelope => typeof envelope.data === 'string' && envelope.data.length > 1).length;
+      // The fixture bodies hold no "[" of their own: one before the cut is a mask's.
+      dividedMasks.push(...result.filter(envelope => /\[[^\]]*…$/.test(envelope.data ?? '')).map(() => `${scheme} at budget ${budgets[i] ?? 'default'}`));
+      for (const [where, text] of [['/text', JSON.stringify(result[0])], ['/html', JSON.stringify(result[1])], ['output', stdout + stderr]])
+        if (echoed.some(secret => partShown(text, secret))) shown.push(`${scheme} ${where} at budget ${budgets[i] ?? 'default'}`);
+    }
+    for (const [name, text] of savedFiles(f)) if (echoed.some(secret => partShown(text, secret))) shown.push(`${scheme} ${name}`);
+  }
+  assert.ok(bodiesShown > 0, 'A shortened body is still shown');
+  assert.deepEqual(shown, [], 'No part of a configured credential may be shown or stored');
+  assert.deepEqual(dividedMasks, [], 'A cut must not divide a mask');
+});
+
+test('header values, failed check values and page evidence show no part of a credential the cut would divide', async t => {
+  const bearer = ['synthetic', 'bearer', 'fixture', 'value'].join('-');
+  // The credential lies across the character at which the client cuts the value.
+  const across = limit => `${'p'.repeat(limit - 10)}${bearer} and the rest`;
+  const f = await fixture(t, { auth: 'bearer:FIXTURE_BEARER' }, (req, body) => {
+    if (req.url === '/header') return { headers: { etag: across(200), 'x-request-id': across(200) } };
+    if (req.url === '/check') return { body: { message: across(200) } };
+    if (req.url === '/pages') return { headers: { link: `<http://${req.headers.host}/pages?page=2>; rel="next"` }, body: { items: [{ id: 1 }] } };
+    if (req.url === '/pages?page=2') return { headers: { 'content-type': 'text/plain' }, raw: across(2000) };
+    return { body: { jsonrpc: '2.0', id: JSON.parse(body).id, result: { message: across(200) } } };
+  });
+  const requests = [{ path: '/header' }, { path: '/check', expect: [{ json: 'message', equals: 'other' }] }, { path: '/pages', paginate: true },
+    { path: '/rpc', protocol: 'jsonrpc', rpc: { method: 'fixture.echo', params: {} }, expect: [{ json: 'result.message', equals: 'other' }] }];
+  const { result, stdout, stderr } = await several(f, requests, { FIXTURE_BEARER: bearer, API_BUDGET: '10000' });
+  assert.equal(f.seen.length, requests.length + 1);
+  assert.equal(typeof result[0].headers.etag, 'string');
+  assert.equal(result[1].assertions.failed, 1);
+  assert.equal(result[3].assertions.failed, 1);
+  const outputs = [...requests.map((request, i) => [request.path, JSON.stringify(result[i])]), ['output', stdout + stderr], ...savedFiles(f)];
+  assert.deepEqual([...new Set(outputs.filter(([, text]) => partShown(text, bearer)).map(([where]) => where))], [],
+    'No part of a configured credential may be shown or stored');
+});
+
 test('enabled HTTP context never promotes Basic credentials echoed as response property names', async t => {
   const f = await fixture(t, {}, () => ({ body: { [CREDS.FIXTURE_BASIC_USER]: { [CREDS.FIXTURE_BASIC_PASS]: 'echoed-value' } } }));
   const contract = join(f.root, 'openapi.json');
