@@ -30,6 +30,13 @@ sannr saved reopen run-RECORDED_ID --stack orders
 sannr saved inspect run-RECORDED_ID --stack orders
 ```
 
+A run that writes to an operation with saved notes (through `saved run` or the
+`api_saved_requests` run action) is held before anything is sent, with
+`WRITE_HELD_FOR_NOTES`, the notes in `known` and a `notes_digest`; rerun with
+`--notes-digest <digest>` (or `notes_digest` in the MCP call) after reading
+them. The Workbench's Request view is not held. See
+[API calls during coding](api-call-policy.md#saved-notes-arrive-before-a-write).
+
 The document reader also accepts `--file -`. Runtime input files must be inside
 the repository, untracked and ignored by Git; symlinks and hard links are
 refused. Stdin and declared environment references are alternatives. Do not put
@@ -59,7 +66,7 @@ credential scan permits them. String inputs are
 sensitive by default. Examples, defaults, descriptions and credential values
 are never copied. Credentials remain references to current stack authentication.
 
-Draft creation writes nothing and sends nothing. `ready` describes whether the
+Draft creation writes no request file and sends no API request (like any command, it can record a usage count). `ready` describes whether the
 recipe has all supported required bindings, not whether local values,
 credentials or permission to send are available. Unsupported composed schemas,
 arrays, untyped fields, unsupported required parameter locations (such as cookie
@@ -157,7 +164,81 @@ values may not. A JSON body can therefore be
 Types are `string`, `number`, `integer`, `boolean`, `object`, `array` and `null`.
 Sensitive inputs are strings; split sensitive structured data into individual
 string fields. They are scrubbed from the engine's evidence, responses and
-usage output, including common encoded reflections. Input objects cannot carry
+usage output. A typed or drafted value of six characters or more is removed
+wherever it appears, including common encoded reflections (JSON-escaped,
+URL-encoded and base64). A shorter one is removed only where it stands as a
+whole value: a whole JSON string or key, a whole header value, a whole URL
+path segment or a whole query value, compared as written, URL-decoded,
+JSON-escaped and base64-encoded, never from inside a longer word. The
+strings the client builds around the concrete request path are built with
+the value already removed: the operation name on a stack with no bound
+contract (`GET /bot/7/getMe` reads `GET /bot/[redacted]/getMe` in the usage
+log, the result, `receipt` and the `view` page), the suggested `note` command
+after a run of failures, the note on a redirect that returns to a visited
+path, and the operation a held write names (`WRITE_HELD_FOR_NOTES` and the
+other notes-digest refusals, a batch's held steps, and the paths of a
+redirect the hold did not follow); the notes digest is still computed over
+the concrete path. Each path segment is compared whole with the value, so a value's last
+character never matters (`Yd.` gives `GET /bot/[redacted]`).
+
+Text the API returns is also read for a URL or absolute path inside a longer
+string, such as `Cannot GET /bot/7/getMe` or a link in a message: a path
+segment or query value equal to the value reads `[redacted]`, and the scheme,
+host, port and the rest of the string are kept. Such a path starts at the
+start of the string or after whitespace, an ASCII quote or an opening bracket,
+begins with `http://`, `https://` or a single `/`, and ends at whitespace or
+at `"`, `<`, `>` or a backquote. Punctuation after it (`.`, `,`, `;`, `:`, `!`,
+`'`, or a closing bracket it does not open) is not part of its last segment
+or query value unless the value itself ends with that punctuation: with `Yd`
+typed, `GET /bot/Yd.` reads `GET /bot/[redacted].`; with `Yd.` typed, it
+reads `GET /bot/[redacted]`. A markup closing tag such as `</p>` is not read
+as a path, so a value `p` leaves an HTML page as it was sent; a relative
+link such as `</v1/items?page=2>` or `</next>; rel="next"` is. A
+one-segment link is told from a closing tag only by what follows it:
+followed by `;` and its parameters it is read as a path, so a closing tag
+followed by `;` (`<b>Note</b>; see`, with value `b`) is rewritten; with
+nothing or a comma after it (`Link: </Yd>`) it reads exactly like a closing
+tag, and a value `Yd` in it is kept. Inside a longer string, a path is not
+read, and a short value in it is kept, after `=` or `:` with no space
+(`url=/bot/7`), after `//` with no scheme (`//host/bot/7`), with an
+uppercase scheme (`HTTP://host/bot/7`), inside typographic quotes
+(`“/bot/7”`), or when it is relative (`v1/bot/7/getMe`).
+So an id such as `1` leaves the host, port and `Date` header of the record
+intact,
+while a field whose whole value is `1` (a header such as
+`x-ratelimit-remaining: 1`, a body field `"page": "1"`) still reads
+`[redacted]`. A typed value under six characters that the API returns inside
+a longer property name is not removed from that name (unless it fills a whole
+segment of a path in the name), and field names are
+what the client records in the committed knowledge file: declare a value that
+must never be committed with an environment source, or make it six
+characters or more. An input whose declaration names an environment source is a
+secret by declaration (a short PIN or key), whether its value was read from
+the variable or supplied by the caller and whatever its `sensitive` flag
+says: it is removed wherever it appears, whatever its length, as a configured
+credential is. A PIN of `1` from its variable therefore also rewrites the
+host and `Date` header of the record.
+
+No input value ever alters what the client writes about the request itself:
+the record's provenance (`origin`: times, versions, build and session
+identifiers, digests and scope), `request.method` and `request.authUsed`; and
+in the usage log row, `ts`, `project`, `origin` (the fixed word `own`,
+`vendor` or `other`), `method`, `stack`, `environment`, `status`, `ok`,
+`mode`, `authUsed`, `tokenRefreshed`, `idempotencyKeySent`, `purpose`,
+`target_source`, `laneWidth`, `throttled`, `throttleWaitMs`, `ms`, `rawBytes`,
+`envelopeBytes`, `tokensSaved`, `contractLoaded`, `pagesFetched`, the `drift`
+kinds, `knownNotes`, `knownProviderHash`, `friction`, `known`,
+`runId` and `session_id`. The row's `path`, `queryKeys` and `host` come from
+the request URL and `rateLimitRemaining` from the API's headers; `knownOp` is
+the matched operation, which without a bound contract is the method and the
+concrete path. They, and any field not listed here, are scrubbed for inputs,
+so a typed value equal to a word of an operation template can alter that
+template in the row. A run record's `drift`
+entries quote what the API returned and are scrubbed like the response.
+Configured credentials are not inputs and keep the full scrub of the whole
+record, short values included. An input whose declaration omits `sensitive`
+(or sets it to `false`) and has no environment source is sent and recorded as
+typed. Input objects cannot carry
 body-file directives or prototype keys.
 Environment sources accept string inputs and are always treated as private,
 even if `sensitive` was omitted. A current authentication variable cannot also

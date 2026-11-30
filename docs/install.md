@@ -65,7 +65,7 @@ and 24 for every change. The full product suite on Windows is a manual CI
 dispatch rather than a per-change gate, and it still reports failures; the
 product behaviors known not to work on Windows yet are listed under
 [limitations](limitations.md#platforms-and-hosts). Browser behavior, the
-Claude Code hook firing inside Claude Code and the Workbench opener are not
+Claude Code hook firing inside Claude Code and the Workbench and `view --open` openers are not
 exercised by CI.
 Restart the coding host after setup and compare the new repository binding
 before claiming activation.
@@ -114,7 +114,7 @@ it did not generate. On a fresh repository:
 | `.cursor/mcp.json` | Cursor registration, only when `.cursor/` already exists. |
 | `.sannr/skills/`, `.claude/skills/`, `.agents/skills/` | The `sannr-request`, `sannr-write` and `sannr-feedback` skills; `.sannr/skills/` is the source copy. |
 | `AGENTS.md` | The managed pointer block between `<!-- sannr:begin -->` and `<!-- sannr:end -->`; existing content is kept. |
-| `CLAUDE.md` | The same block if the file exists; otherwise a one-line file containing `@AGENTS.md`. |
+| `CLAUDE.md` | The same block if the file exists and does not import `AGENTS.md`; an existing file with an `@AGENTS.md` line gets no block, and an old block an earlier version wrote there is removed (every other byte stays); otherwise a one-line file containing `@AGENTS.md`. |
 | `.sannr/README.md`, `.sannr/.gitignore`, `.sannr/layout.json` | The generated directory guide, the ignore rule for local evidence, and the layout marker. |
 | `~/.sannr/registry.json` | A machine-local list of repositories set up on this machine (`SANNR_HOME` moves it). |
 
@@ -163,7 +163,7 @@ WARN rows visible when you report the result.
 | No API configured | One unauthenticated `GET https://api.github.com/zen` to GitHub's public service. |
 | A configured base URL | Unauthenticated HEAD to that URL; one separately announced GET fallback only if HEAD fails at the transport layer. |
 | `--probe <url>` | One unauthenticated GET to your chosen URL, overriding either target above. |
-| `--offline` | No API probe; local checks still run, including starting the registered MCP process once to check that it initializes. |
+| `--offline` | No API probe and no daily usage send; local checks still run, including starting the registered MCP process once to check that it initializes. |
 
 Probes send no configured credentials, cookies or static headers, obtain no
 OAuth tokens, follow no redirects and do not retry. A received response creates
