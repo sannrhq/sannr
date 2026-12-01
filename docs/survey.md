@@ -80,8 +80,8 @@ can survive a clone even when its private proof is unavailable locally.
 Definitions, executable requests and plain references retain their repository-
 relative files and available lines. Matching normalizes parameter spelling but
 retains source and contract spellings. Ambiguous service, host, mount or operation
-matches stay unresolved. Missing saved locations say **not found at the working
-tree**; their history is not erased.
+matches stay unresolved. Every reference is a location the current scan found;
+the file stored by name at setup is never one.
 
 The survey does not cover imports, frameworks its scanner does not parse,
 runtime route registration or call tracing, and it does not author new operator

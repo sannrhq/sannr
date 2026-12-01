@@ -8,15 +8,15 @@
 //
 // No execution happens in `init`. `learn` executes GET/HEAD only, never writes.
 
-import { codePathWithheld, forOperationCode, withCodeLocations } from '../lib/code-locations.mjs';
+import { codePathWithheld, forOperationCode, scopeBinding, sourceHints, withCodeLocations } from '../lib/code-locations.mjs';
 import { accessSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import {
-  CONTEXT_FILE as LEGACY_CONTEXT_FILE, MAX_CONTEXT_BYTES, readContract, operationsFrom, responseSchema, mapSourceFiles,
-  sourceFileFor, emptyContext, loadContext, loadContextSnapshot, inspectContext,
+  CONTEXT_FILE as LEGACY_CONTEXT_FILE, MAX_CONTEXT_BYTES, readContract, operationsFrom, responseSchema,
+  emptyContext, loadContext, loadContextSnapshot, inspectContext,
   saveContext, saveContextNote, confirmContextNote, acceptNoteHistory, inspectNoteHistory, baselineNoteHistory, indexOf,
   freshnessFor, learnFromResponse, promotionPreview, liveContractDigest,
   noOperationsReason, provenanceStamp, ageReason, activeNotes,
@@ -632,13 +632,17 @@ function inventoryContext(root, { write = true, contractPath = findContract(root
       message: "The context exceeds the 16 MiB storage limit; setup left it untouched.",
       next: "Reduce the existing knowledge file before running setup again." } };
 
-  const sources = mapSourceFiles(root);
+  // The hint is stored only for a stack this repository serves (one writer,
+  // shared with stack import). Operations already stored are never rewritten.
+  const missing = ops.filter(({ op }) => !ctx.operations[op]);
+  const hints = missing.length ? sourceHints(root, { ...scopeBinding(root, currentStackScope(), currentStackScope() ? null : resolveConfig(root)),
+    contract: contractPath }, missing) : new Map();
   let added = 0, omitted = 0;
   let hasOperations = Object.keys(ctx.operations).length > 0;
-  for (const { op, path } of ops) {
+  for (const { op } of ops) {
     if (ctx.operations[op]) continue;
     const entry = baselineNoteHistory({
-      source_file: sourceFileFor(path, sources),
+      source_file: hints.get(op) ?? null,
       verified_at: null,
       contract_digest: null,
       shape_hash: null,
@@ -3632,14 +3636,16 @@ function printStackFacts(facts, argv) {
   if (facts.note_history.state === "invalid") process.exitCode = 1;
 }
 
+// Every location printed here is one the current source scan found.
 function printCodeLocations(code) {
   if (!code) return;
-  console.log("Code locations (declared by code; not execution evidence):");
-  for (const key of ['defined_in', 'called_from']) for (const location of code[key] ?? []) {
-    const state = location.state === 'not-found' ? '; not found at the working tree'
-      : location.state === 'remembered' ? '; remembered source location' : '';
-    console.log(`  ${key}: ${terminalText(location.file)}${location.line ? `:${location.line}` : ''}${state}`);
+  if (!code.defined_in?.length && !code.called_from?.length) {
+    console.log("Code locations: the source scan found none for this operation.");
+    return;
   }
+  console.log("Code locations (declared by code; not execution evidence):");
+  for (const key of ['defined_in', 'called_from']) for (const location of code[key] ?? [])
+    console.log(`  ${key}: ${terminalText(location.file)}${location.line ? `:${location.line}` : ''}`);
 }
 async function printOperationDetail(detail, argv, { digest: withDigest = true } = {}) {
   if (!detail.from && /^[A-Z]+ \//u.test(detail.op ?? '')) {
