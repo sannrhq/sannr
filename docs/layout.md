@@ -38,6 +38,7 @@ refuses with `STACKS_MIGRATION_REQUIRED`.
 | `.sannr/README.md` | Generated introduction to the directory. |
 | `.sannr/stacks/<name>/stack.json` | Per-API environments, contracts and credential-variable references. |
 | `.sannr/stacks/<name>/sannr.json` | Per-API knowledge: operations, authored notes, verdicts and retained structural observations. |
+| `.sannr/stacks/<name>/origin.json` | Committed stack origin, generated once; see [stacks](stacks.md). |
 | `.sannr/stacks/<name>/local/<environment>.env` | Private values for one environment, written by `import --environment-file` and named by that environment's `envFile`. `.sannr/.gitignore` ignores `/stacks/*/local/`. A request reads a variable's line only when the environment's `localVariables` in `stack.json` lists its name. |
 | `.sannr/stacks/.sannr-graph.json` | Committed graph manifest with stable repository, provider, node and operation identities. |
 | `.sannr/stacks/graph.snapshot.json` | Default portable cross-repository snapshot; review it before publication. |

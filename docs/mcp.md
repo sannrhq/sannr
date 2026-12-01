@@ -539,9 +539,8 @@ before anything is sent, with the notes in `known` and the current digest in
 `error.details.notes_digest`; the same request with that `notes_digest` goes
 through. Batch steps carry their own `notes_digest`; a batch with held steps is
 refused before anything is sent when the client can know the hold before the
-batch runs, listing every such step in `error.details.held_steps` (a step
-whose notes do not fit in the refusal carries no digest there: read it with
-`api_note_context`, or send a protocol step on its own); a step
+batch runs, listing every such step in `error.details.held_steps` with its
+`notes_digest` and its notes in `error.details.known`, at every budget; a step
 whose target depends on a captured value is refused up front with
 `NOTES_TARGET_UNRESOLVED` and no digest unless it carries one, and a step that
 carried a digest and is still held when it runs is refused with the steps
@@ -549,9 +548,17 @@ already sent named. `api_note_context`
 returns the same `notes_digest` for the operation it reads (a concrete path
 reads the saved operation a request to it reaches, as `show` does), and each
 note record it returns carries `written_at`, `last_confirmed_at` (null when
-never confirmed) and `confirmations`. The whole answer stays within
-`max_bytes`; the digest is always present, and records that do not fit are
-counted as omitted. A topic search returns the same three fields on each note
+never confirmed) and `confirmations`. The answer shows everything the digest
+covers: every saved note for the operation and every stack fact that applies
+to it, whole, with no count limit. A damaged observation entry does not hide
+them, and a secret-shaped record is shown as the placeholder a request shows.
+If the answer cannot show everything the digest covers, it carries no digest
+and names why in `notes_digest_withheld` (code `NOTES_DIGEST_NOT_SHOWN`). One
+exception: when the stack facts were changed outside the tool, they are
+withheld until reviewed, here and on a held write, and the digest still covers
+them, so a write sent with it goes through. `max_bytes` bounds the rest of the answer
+(observations, issues and metadata), not the notes, the facts or their
+receipts, and never drops the digest; what it leaves out of the rest is counted. A topic search returns the same three fields on each note
 and no digest: a write needs the digest of its own operation.
 `api_saved_requests` run takes the
 same `notes_digest`. See
@@ -574,7 +581,8 @@ API_CONTRACT. Stack names in the tool description are a startup inventory;
 routing reads updated files on each call. Knowledge remains in the repository.
 
 `api_note_context` reads active operation notes with the Workbench closed:
-provide `operation`, optional `stack`, and optional `max_bytes` (512–1048576).
+provide `operation`, optional `stack`, and optional `max_bytes` (512–1048576),
+which bounds the answer apart from the notes and stack facts.
 Given `search` (topic text) in place of `operation`, it is the topic lookup
 that `context search` runs: operation notes, stack facts, shared account facts,
 scoped observation lessons and registered reference files, across stacks
@@ -587,14 +595,37 @@ Its `note_context.records` includes current review labels, basis/source and
 author categories. Disputed notes remain; retirement records identify the old
 claim and reason. Missing private runs do not erase saved reviews. The tool
 executes no requests and is available in read-only bindings; `API_CONTEXT_OFF=1`
-disables it. `api_request` also pairs delivered notes with compact review data,
-retaining labels when other note metadata is compacted under budget pressure.
+disables it. `api_request` also pairs delivered notes with compact review data.
+Saved notes, stack and account facts, their receipts and the compact review
+labels are outside the response budget: a request delivers every note whole at
+any `API_BUDGET`. Notes are bounded when they are written instead (8,192
+characters each).
 The full form uses `known.note_projection.records`; the compact form uses a
 `reviews` label array in the same order as `known.notes`. Retirement claims and
-contradiction indices stay paired with the delivered notes. Projection and
-history metadata shrink before substantive guidance, including granted notes
-whose `from` provenance remains attached. Credential masking still applies to
+contradiction indices stay paired with the delivered notes. Under budget
+pressure the full projection and history shrink to their compact forms, which
+are never withheld; granted notes keep their `from` provenance. Credential masking still applies to
 every authored label value; note-output schema keys remain stable.
+
+Each note record these tools return (one that carries a note's text or state:
+`note_context` and `stack_facts` records, `search` matches, the
+`note_projection.records` and `account_facts.records` of the full form of
+`known` from `api_request`, a review, a held-back note, a retirement) names its
+note's `identifier` and `revision` beside the `sha256:` hash of the revision.
+Over its budget `known` is compacted, and so is the `known` of a small passing
+read whose saved context is larger than 1,024 characters (see `protocols.md`):
+`notes` becomes a plain list of texts, and
+`note_projection` drops its per-note records (with each note's hash,
+identifier and revision) for a list of review labels, keeping `imported`
+(each imported note's source and its hash there) and `retirements` (each
+retired note's hash, text and reason); `account_facts.records` keep their
+hash, identifier and text. The budget does not count the notes,
+the facts or the compact projection, so compaction never removes a note, a
+fact or a review label. A hash
+that only points at another record stays a bare hash (`replacement`,
+`existing[].id`, `current_notes[]`, `retirement[].note_id`,
+`corrections[].note_id`, `confirmed.note_id`). See
+[note history](note-history.md#one-note-many-revisions).
 
 `api_note_review` and `api_note_retire` retain their explicit identity and
 evidence rules. Their receipts separately report managed pointer refresh;

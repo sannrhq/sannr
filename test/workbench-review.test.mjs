@@ -227,18 +227,24 @@ test('empty and bounded review reads remain honest and preserve exact navigation
   assert.equal(stale.refused, 'NOTE_REVIEW_REPLACED'); assert.equal(stale.replacement, retired.note_id); assert.equal(f.raw(), after);
 });
 
-test('Review preserves a failed agent-context read when a legacy note remains readable', async t => {
+test('Review shows the saved note beside a failed agent-context read, and keeps the damaged entry\'s issue', async t => {
   const f = fixture(t);
   writeFileSync(f.file, JSON.stringify({ v: 0, api: {}, operations: { [OP]: { notes: ['Documented: a synthetic legacy claim.'] } },
     api_context: { v: 1, operations: { damaged: null } } }));
   const before = f.raw(), index = await f.call('reviewIndex');
   assert.equal(index.records.length, 1);
   const shared = readNoteContext(f.root, { stack: 'fixture', operation: OP, max_bytes: 32000 });
-  assert.equal(shared.note_context, undefined);
-  assert.deepEqual(shared.issues, [{ repository: 'local', code: 'CONTEXT_INVALID' }]);
+  // L12 (brief of November 30, 2026, round 3): a damaged observation entry
+  // never hides a saved note; its CONTEXT_INVALID issue is still reported.
+  assert.deepEqual(shared.note_context.records.map(row => row.text), ['Documented: a synthetic legacy claim.']);
+  assert.equal(shared.issues.length, 1);
+  assert.equal(shared.issues[0].repository, 'local');
+  assert.equal(shared.issues[0].code, 'CONTEXT_INVALID');
+  assert.equal(shared.issues[0].reason, 'entry-invalid');
+  assert.match(shared.issues[0].operation_id, /^sha256:[a-f0-9]{64}$/);
   const detail = await f.call('reviewDetail', f.id(index.records[0]));
   assert.equal(detail.record.text, 'Documented: a synthetic legacy claim.');
-  assert.equal(detail.preview, null, 'an unreadable agent context must not become an empty successful projection');
+  assert.deepEqual(detail.preview.records.map(row => row.text), ['Documented: a synthetic legacy claim.'], 'the saved note is shown beside the damaged entry\'s issue');
   assert.deepEqual(detail.preview_issues, shared.issues);
   assert.deepEqual(detail.preview_omissions, shared.omissions);
   assert.equal(f.raw(), before, 'reading the preview preserves the damaged fixture unchanged');

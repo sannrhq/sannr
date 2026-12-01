@@ -52,7 +52,8 @@ terminal that launched it.
 Sannr runs where your agent runs. Whatever the agent reads goes to its model
 provider under that provider's terms: the pointer block, the notes it looks up,
 and the bounded request results the MCP tool returns, which can include
-response data within the configured budget. Response credentials are masked
+response data within the configured budget and the saved notes that apply to
+the request, each bounded at 8,192 characters when it was written. Response credentials are masked
 in agent-visible output; a `data_secrets` receipt names when masking happened.
 If a response should not reach the model at all, do not route that call
 through an agent. Sannr adds no provider of its own.

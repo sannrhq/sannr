@@ -92,23 +92,25 @@ test('CONTEXT-2a(b) operation restriction applies to canonical mounted routes, n
   assert.ok(!(await request(f, '/users', 'beta')).known?.notes?.includes(fact));
 });
 
-test('CONTEXT-2a stack facts cap at five and budget omissions retain exact recovery command', async t => {
+test('CONTEXT-2a every stack fact is delivered once, with the exact recovery command, at any budget', async t => {
   const facts = Array.from({ length: 7 }, (_, i) => `Stack fact ${i}: shared synthetic rule.`);
   const f = await fixture(t, facts);
   const result = await request(f, '/users');
-  assert.deepEqual(result.known.notes, [...facts.slice(0, 5), 'alpha operation note.']);
-  assert.deepEqual(result.known.stack_facts, { total: 7, shown: 5, omitted: 2, show_command: `${SOURCE_CLI} show --stack alpha` });
-  for (const note of facts.slice(5)) assert.ok(!JSON.stringify(result.known).includes(note), 'scoped enrichment cannot bypass the five-fact cap');
+  // No count limit on a request (brief of November 30, 2026): all seven, each once.
+  assert.deepEqual(result.known.notes, [...facts, 'alpha operation note.']);
+  assert.deepEqual(result.known.stack_facts, { total: 7, shown: 7, omitted: 0, show_command: `${SOURCE_CLI} show --stack alpha` });
+  for (const note of facts) assert.equal(JSON.stringify(result.known).split(note).length, 2, 'scoped enrichment adds no second copy');
   const rpcInput = join(f.root, 'rpc-cap.json');
   save(rpcInput, { protocol: 'jsonrpc', path: '/rpc', rpc: { method: 'probe' } });
   await withNotesDigest(f, rpcInput);
   const rpc = (await command(f, ['protocol', rpcInput, '--stack', 'alpha'])).value;
-  assert.deepEqual(rpc.known.notes, facts.slice(0, 5));
-  assert.equal(rpc.known.stack_facts.omitted, 2);
-  for (const note of facts.slice(5)) assert.ok(!JSON.stringify(rpc.known).includes(note), 'protocol query enrichment cannot bypass the five-fact cap');
+  assert.deepEqual(rpc.known.notes, facts);
+  assert.equal(rpc.known.stack_facts.omitted, 0);
+  for (const note of facts) assert.equal(JSON.stringify(rpc.known).split(note).length, 2, 'protocol query enrichment adds no second copy');
   const tiny = await request(f, '/users', 'alpha', { API_BUDGET: '200' });
   assert.equal(tiny.known.stack_facts.show_command, `${SOURCE_CLI} show --stack alpha`);
-  assert.equal(tiny.known.stack_facts.omitted, 7 - tiny.known.stack_facts.shown);
+  assert.equal(tiny.known.stack_facts.shown, 7);
+  assert.equal(tiny.known.stack_facts.omitted, 0);
   // CONTEXT-3: the managed block counts stack facts and carries none of them.
   await command(f, ['connect', '--json']);
   const alpha = part(readFileSync(join(f.root, 'AGENTS.md'), 'utf8'), 'alpha');

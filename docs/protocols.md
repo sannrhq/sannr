@@ -156,6 +156,27 @@ capture steps. Saving a suite preserves references without reading file bytes.
 
 ## HTTP context capture
 
+Request outcome and memory persistence are separate. A successful HTTP request
+can return `context_capture.state: "failed"` and `persistence: "failed"` without
+changing `ok` or its assertion results. For a damaged observation entry, the
+receipt identifies the entry, explains the violation and gives a `context repair`
+command. Other valid entries remain readable and can receive new observations.
+
+HTTP errors with JSON `code`, `type` or `message` fields also return a bounded
+`provider_error` summary. Configured credentials are scrubbed before strings are
+shortened. The summary, assertions and evidence reference survive body trimming.
+Saved notes, stack facts and account facts are outside the response budget, so
+an error body never costs them their place. Other saved context that the budget
+counts is trimmed ahead of the error body only when that lets the body be
+returned whole. If mandatory signals cannot fit a very small budget,
+`budget_min` names the measured minimum, by the same measure: setting the
+budget to it and sending the same request fits.
+
+Small passing reads (up to 1,024 response characters) compact large prior-context
+metadata and structural history while retaining applicable note text and review
+signals. `known.show_command` retrieves full operation details locally. These
+omissions do not alter stored records or establish token savings for every call.
+
 Agent-issued calls to repo APIs and integrations go through Sannr even for a
 simple request or health check; see the [API call convention](api-call-policy.md).
 HTTP responses within an explicitly configured primary or named upstream base record bounded
@@ -378,7 +399,7 @@ What GraphQL support is, exactly:
 - **Queries and mutations** are one HTTP POST each to the selected stack's endpoint (`path` on the configured base URL), as `{"query", "operationName", "variables"}` with `Accept: application/graphql-response+json, application/json`. There is no GET transport, no persisted or automatic persisted queries, no batching of several documents in one HTTP request, no multipart file upload, and no retry or redirect. Queries are classified as reads and mutations as writes even though both use HTTP POST; the production write boundary applies to mutations. A protocol call sent by hand through `api_request` or `protocol`, in a stack with facts that apply to its operation, is held until it names their `notes_digest` whenever the production write boundary would treat it as a write: mutations and every `write` or `unknown` effect. Queries, and gRPC, WebSocket and subscription calls declared `read`, are not held; JSON-RPC cannot declare a read. See [API calls during coding](api-call-policy.md#saved-notes-arrive-before-a-write).
 - **Validation before dispatch**: syntax, executable definitions only, exactly one selected operation, and the depth, alias and fragment bounds below. With `schema`, the document and the variables are also validated against that file. Refusals name the problem (next paragraphs). Nothing is sent when a request is refused.
 - **Schema files are yours to supply.** Sannr never fetches a schema and does not write one. An introspection query runs like any other query; its result is kept in private evidence (`.sannr/evidence/<stack>/run-<id>.json`, under `response.body`) and, past the response budget, is shown only as a summary. Save the API's published SDL, or an introspection JSON from your own tooling, as a project-local file and name it in `schema`; a `{ "data": { "__schema": … } }` document copied from such an evidence file is accepted.
-- **Responses** are classified as success, application error (`errors` present), partial (`data` and `errors`), invalid or incomplete; see below. The envelope shows `data` within the response budget (`API_BUDGET`, or `budget` in `.sannr/defaults.json`, 800 tokens by default), otherwise a summary with the response shape; the full response always stays in evidence. Returned fields are not validated against the schema.
+- **Responses** are classified as success, application error (`errors` present), partial (`data` and `errors`), invalid or incomplete; see below. The envelope shows `data` within the response budget (`API_BUDGET`, or `budget` in `.sannr/defaults.json`, 800 tokens by default), otherwise a summary with the response shape; the full response always stays in evidence. The budget does not count saved notes, stack and account facts or their receipts, which every protocol call delivers whole. Returned fields are not validated against the schema.
 - **Shared context**: every call records an observation under `api_context` in the stack's `sannr.json`, keyed by stack, provider, environment, `query Name sha256:<document digest>`, endpoint and the schema file's digest (so the same document with and without a `schema` are two identities), with the request variables and response reduced to shapes. Read them with `sannr context query <query.json> --stack <name>`. `sannr show "query Name"` and the Workbench show the notes authored on that operation, not these observations.
 - **Subscriptions** use `graphql-transport-ws` over the stack's authority as `ws`/`wss`, with the bounds in the next section; they need the optional `ws` package. No other subscription transport is supported.
 - **Not provided**: Apollo Federation and supergraph features, `@defer`/`@stream` and other incremental or multipart results, server-sent events, the legacy `graphql-ws` subprotocol, schema fetching, and response validation.
@@ -526,6 +547,107 @@ Example `query.json`:
 Query filters are exact and may include `provider`, `environment`, `protocol`, `operation`, `endpoint` and `contractDigest`. Queries read local records plus providers covered by existing directional grants. Use returned identities for precise retrieval. The default result budget is 20 operations/16,000 bytes; omissions and unavailable evidence checks are reported. A record that does not fit the room left is returned without its derived `key_sources` when that makes it fit, and the answer counts such records in `key_sources_omitted`; a record is omitted (counted in `omissions.operations`) only when it still does not fit. Room for `record_issues` is reserved before any record is placed, so the first damaged record is always named and the rest counted: a record that sits near the budget is omitted rather than trimming them out. Storage retains 20 observations per identity and supports up to 2,000 identities.
 
 External context capture accepts at most 1 MiB of JSON input; internal protocol observations accept at most 16 MiB before projecting payload values to shapes. Additive context updates enforce a 16 MiB limit on the complete serialized `.sannr/<collection>/sannr.json`, including existing HTTP and MCP records. Snapshot writes, including `init` and `learn`, enforce the same limit when the file contains `api_context`. An update that exceeds that limit fails with `CONTEXT_CAPACITY_REACHED` and preserves the previous file.
+
+### Recovering damaged observation history
+
+`doctor --offline --stack <name>` validates observation entries as well as note
+history. Queries exclude invalid entries and name their identities and violations;
+they do not treat those entries as evidence. A damaged identity that cannot be
+scoped safely remains an unavailable-history diagnostic. Feedback labels a store
+with invalid observation entries `damaged-operation-context`.
+
+Preview recovery without changing the file:
+
+```sh
+sannr context repair --stack billing --json
+```
+
+The preview returns the file's `digest` and proposed actions. An otherwise valid
+history longer than 20 observations keeps its last 20 entries in append order
+and adds the removed count to `omitted_observations`. When that count is
+missing, it starts from 0; when it is present and invalid, the entry is
+quarantined. Other invalid entries are quarantined by removing them from active
+history only after backing up the entire original file. Each action names the
+entry that failed validation and acts on that entry only, never on a valid entry
+for the same operation. Original observation IDs, evidence references, unknown
+fields and note history are preserved in the backup. Whole-store format/version
+damage requires manual inspection and is not automatically repaired.
+
+Each action says which entry failed in `failed_entry`: `own` (the operation's
+own entry), `other` (another entry, stored under a key that is not the
+operation's id, that claims the operation) or `unknown` (an entry whose identity
+does not validate). The preview, `doctor` and the record all carry it. For
+`other`, the `operation_id` is the id of the operation the entry claims, and
+the stray entry itself is named by `stray_entry` (`stray-entry:` and 16 hex
+characters), which is not an operation id. A label from an entry that failed
+validation, or from a recorded repair, is shown or stored only when it is an
+operation name in the form the product writes for its protocol: `GET /path`
+for HTTP, `query Name sha256:...` for GraphQL, `GRPC /service/Method` for gRPC,
+`WEBSOCKET name` for WebSocket, and a JSON-RPC method with no spaces.
+Otherwise the id stands alone. No other identity field of such an entry
+(provider, endpoint) is shown or stored. Its environment is shown when it is
+one the stack declares.
+
+Before it removes anything, the repair checks every claim in what it would
+remove against what a request would still read. A kept observation counts only
+when its entry is the valid entry stored under the same operation id as the
+removed entry's identity (provider, environment, protocol, operation, endpoint
+and contract digest all equal). A request reads exactly that entry:
+
+- Each lesson of a removed observation is the same when the same text (spaces
+  aside) is a lesson of a kept observation, a saved note for the operation or a
+  stack fact that applies to it.
+- For each saved note and stack fact that applies, the kinds of contradiction
+  (`status`, `error-code`) the removed observations hold are the same when kept
+  observations hold them too. This is the comparison a request uses.
+
+An entry whose identity does not validate has no known operation, so all of its
+lessons are at risk, and so is each stored contradiction flag in it that names a
+saved note. Only an observation that passes validation by itself is
+read. Others supply no claim and no text; the preview counts them as
+`unreadable_observations`. The preview's `claims` gives the number checked, the
+number that are the same, and up to 50 claims at risk with the count of the
+rest. Each lesson at risk is shown as a request shows a saved lesson: every
+credential value of every environment and host the stack declares, raw,
+JSON-escaped, base64 or URI-encoded, is replaced in place by `[redacted]`, and
+the rest stays readable. A lesson the note saver would refuse as secret-shaped
+is withheld whole, and its item does not suggest saving it. Each item says first that
+it comes from history that failed validation and is not
+evidence. Each claim at risk names what to do next: run the operation again,
+save the lesson as a note, or accept the loss. After a note is saved, preview
+again.
+
+Apply the reviewed preview using its exact digest:
+
+```sh
+sannr context repair --stack billing --apply --if-digest sha256:<preview-digest>
+```
+
+When nothing is at risk, the apply goes ahead. When a claim is at risk, the
+apply is refused with `CONTEXT_REPAIR_CLAIMS_AT_RISK` and the same list in
+`error.details.claims`, unless you add `--accept-claims`. Then the apply goes
+ahead and its output lists the dropped claims in `claims_dropped`. A refused
+apply (a malformed or stale digest, nothing to repair, or claims at risk)
+changes no file.
+
+Each apply adds one record per action to `api_context.repairs` in the knowledge
+file, newest last, keeping the newest 20: when, the action, the operation id, the
+operation name when it can be shown, which entry failed, how many observations
+were removed, how many claims were dropped, and the digest of the backup. The
+apply output's `recorded` says how many records the apply made and how many the
+file kept. Later writes keep the list. `doctor` sums up every action of the
+latest apply in its `operation-context` row, with the time in UTC, and stays PASS
+when the structure is valid. A record that does not meet these rules makes the
+list damaged. A damaged list is a `doctor` warning and
+never blocks a read or a request; the next apply keeps the records that still
+validate. The preview lists recorded repairs in `recorded_repairs`.
+
+The normal write lock protects the read and update. A changed file requires a new
+preview. Before changing it, recovery writes the original bytes to an exclusive
+mode-0600 backup under the selected stack's private evidence directory. Use
+`--backup <file>` to choose another destination; existing files and linked paths
+are refused. If backup creation fails, the active store stays unchanged. Neither
+preview nor apply sends an API request. Repair does not refresh or verify history.
 
 The extension lives under `api_context` in `.sannr/<collection>/sannr.json`. Existing HTTP `operations` and MCP `mcp_inspections` remain intact. To associate an old HTTP record with a provider explicitly:
 

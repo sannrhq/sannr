@@ -23,12 +23,13 @@ import {
   recordReachabilityFailure, recordLearnFailure, mergeVerifiedEntry,
 } from "../lib/context.mjs";
 import { noteEntries, noteKeyLabel, validNoteOperations } from "../lib/note-key.mjs";
+import { noteRevisionView } from "../lib/note-history.mjs";
 import { recordNoteReview, retireNote, noteReviewFailure } from '../lib/note-review-actions.mjs';
 import { reviewError, validateReviewActor } from '../lib/note-reviews.mjs';
 import { readAccountFacts, writeAccountFact } from "../lib/account-facts.mjs";
 import { contextFileFor, currentStackScope, withStackScope } from "../lib/stack-scope.mjs";
 import { projectPathProblem as setupPathProblem } from "../lib/connect.mjs";
-import { stackCatalog, resolveStack, stackScope, createStack, planStack, planStackDocument, writeStackDocument, stackNameFromTitle, isBuiltinStack, isBuiltinFeedbackTarget, assertWritableStack } from "../lib/stacks.mjs";
+import { stackCatalog, resolveStack, stackScope, createStack, planStack, planStackDocument, writeStackDocument, stackNameFromTitle, isBuiltinStack, isBuiltinFeedbackTarget, assertWritableStack, stackOrigin } from "../lib/stacks.mjs";
 import { detectFirstStack, stackNameFromHost } from "../lib/first-stack.mjs";
 import { importRecord, parseImportSource, openImportSource, planImport, applyImport, importReceipt } from "../lib/stack-import.mjs";
 import { resolveConfig, authReadiness, credentialEnvironment, FALLBACK_BASE_URL, BUILTIN_DEFAULTS } from "../lib/config.mjs";
@@ -82,7 +83,7 @@ import { doctorTargetUrl, queryDoctorObservation, recordDoctorObservation, rende
 import { currentSetupBinding } from "../lib/setup-binding.mjs";
 import { planSetupContract } from "../lib/setup-contract.mjs";
 import { emptyApiDiscoveryNext, emptyContractDiscoveryNext } from '../lib/discovery-guidance.mjs';
-import { captureOperationContext, queryOperationContext, migrateOperationContext } from "../lib/operation-context.mjs";
+import { captureOperationContext, queryOperationContext, migrateOperationContext, inspectOperationContext, latestRepairApply, presentRepairIssue, recordedRepairs, repairOperationContext } from "../lib/operation-context.mjs";
 import { contextCommandError } from "../lib/context-errors.mjs";
 import { backfillKeySources, renderKeySourceReport } from "../lib/key-source-evidence.mjs";
 import { importedClaimBindings, prepareImportedTestClaims, saveImportedTestClaims,
@@ -405,6 +406,34 @@ function cmdReference(argv) {
 
 function cmdContext(argv) {
   const [, action, file, ...extra] = argv;
+  if (action === 'repair') {
+    const flags = argv.slice(2), options = {};
+    for (let i = 0; i < flags.length; i++) {
+      const flag = flags[i];
+      if (flag === '--apply') options.apply = true;
+      else if (flag === '--accept-claims') options.acceptClaims = true;
+      else if (flag === '--json' || flag === '--dry-run') continue;
+      else if (['--if-digest', '--backup'].includes(flag) && flags[i + 1] && !flags[i + 1].startsWith('--'))
+        options[flag === '--backup' ? 'backup' : 'expectedDigest'] = flags[++i];
+      else die('CONTEXT_ARGUMENTS_INVALID', 'Unsupported context repair argument.', `Use: ${CLI_NAME} context repair [--apply --if-digest <digest> [--accept-claims]] [--backup <file>] [--json]`);
+    }
+    if (flags.includes('--dry-run') && options.apply)
+      die('CONTEXT_ARGUMENTS_INVALID', '--dry-run and --apply cannot be combined.');
+    if (options.acceptClaims && !options.apply)
+      die('CONTEXT_ARGUMENTS_INVALID', '--accept-claims applies only with --apply.');
+    try { console.log(JSON.stringify(repairOperationContext(repoRoot(), options), null, 1)); }
+    catch (error) {
+      const diagnostic = contextCommandError(error);
+      // The refusal carries the same claims list as the preview: validated
+      // identities, fixed sentences and lessons from readable observations only.
+      if (diagnostic.code === 'CONTEXT_REPAIR_CLAIMS_AT_RISK') {
+        console.error(JSON.stringify({ error: { ...diagnostic, details: error.details } }, null, 1));
+        process.exit(1);
+      }
+      die(diagnostic.code, diagnostic.message, diagnostic.next);
+    }
+    return;
+  }
   if (action === "query" && file === "--onboarding" && (!extra.length || extra.length === 1 && extra[0] === "--human")) {
     try {
       const receipt = queryDoctorObservation(repoRoot());
@@ -729,14 +758,16 @@ function stackPointerLine(pointers) {
 function cmdStacks(argv) {
   if (argv.some((value, i) => i && value !== '--json')) die('STACK_ARGUMENT_INVALID', `Use ${CLI_NAME} stacks [--json].`);
   const root = repoRoot(), catalog = stackCatalog(root, { includeBuiltin: true });
-  const stacks = catalog.problems.length ? catalog.stacks.map(row => ({ name: row.name,
+  // `origin` is the stack's stored origin (lib/stack-origin.mjs), or null for
+  // a stack that has none.
+  const stacks = catalog.problems.length ? catalog.stacks.map(row => ({ name: row.name, origin: stackOrigin(row),
     environments: Object.keys(row.document.environments), contract: { state: 'unavailable' }, counts: null }))
     : catalog.stacks.map(row => withStackScope(stackScope(root, { stack: row.name }), () => {
     const ctx = loadContext(root), records = Object.values(ctx?.api_context?.operations ?? {});
     const cfg = resolveConfig(root);
     const confidence = stackEvidenceClasses(root, ctx ?? {}, { config: cfg, commits: false });
     const origin = importRecord(ctx);
-    return { name: row.name, environments: Object.keys(row.document.environments),
+    return { name: row.name, origin: stackOrigin(row), environments: Object.keys(row.document.environments),
       ...(origin ? { imported: { source: origin.source, ...(origin.commit ? { commit: origin.commit } : {}), at: origin.imported_at } } : {}),
       contract: { state: cfg.contract ? (existsSync(cfg.contract) ? 'bound' : 'missing') : 'not_bound',
         ...(cfg.contract ? { path: relative(root, cfg.contract) } : {}) },
@@ -3509,11 +3540,26 @@ function noteProjection(entry, operation, options = {}) {
   // Full records show when each note was written and last confirmed. The
   // request envelope's known block is a separate projection and is unchanged.
   const confirmation = record => noteConfirmationView(entry, record, { currentEvidence: options.reviewEvidenceFor });
-  for (const record of projection.history.records) Object.assign(record, decorateNoteRecord(record, { ...options, entry, history: projection.history }), { confirmation: confirmation(record) });
-  for (const record of projection.records ?? []) if (record?.id) record.confirmation = confirmation(record);
+  // Each revision after the first carries what changed from the one before,
+  // computed here on every read; nothing is stored for it.
+  const revisions = new Map(projection.history.records.map(record => [record.id, record]));
+  for (const record of projection.history.records) Object.assign(record, decorateNoteRecord(record, { ...options, entry, history: projection.history }),
+    noteRevisionView(record, revisions), { confirmation: confirmation(record) });
+  for (const record of projection.records ?? []) if (record?.id) Object.assign(record, noteRevisionView(record, revisions), { confirmation: confirmation(record) });
   return { active_notes: projection.notes, note_history: projection.history,
     note_projection: { meaning: NOTE_DATA_MEANING, records: projection.records,
       conflicts: noteCorrectionConflicts(entry, projection.history, { operation, stack: currentStackScope()?.stack }) } };
+}
+// One line naming the note a record is a revision of.
+function noteNameLine(record) {
+  if (!record?.identifier) return "";
+  return `note ${record.identifier}${record.identifier_stored ? " (kept from a move or an import)" : ""}; revision ${record.revision} of ${record.revisions}${record.last_changed_at ? `; last changed ${record.last_changed_at}` : ""}`;
+}
+// What a revision changed from the one before: [-removed-] and {+added+} words.
+function changesLine(record) {
+  if (!Array.isArray(record?.changes)) return "";
+  const parts = record.changes.map(part => part.op === "removed" ? `[-${part.text}-]` : part.op === "added" ? `{+${part.text}+}` : part.text);
+  return `Changed from revision ${record.revision - 1}: ${parts.join("")}`;
 }
 function printNoteEvidence(reference) {
   console.log(`    Evidence ${reference.run_id}: attachment-time state ${reference.state}; current receipt availability not checked; ${reference.provenance?.initiator ?? "unknown"}; ${reference.provenance?.transport ?? "unknown"}; ${reference.provenance?.observed_at ?? "unknown time"}${reference.scope?.operation ? `; ${reference.scope.operation}` : ""}. This link does not verify the explanation.`);
@@ -3575,13 +3621,14 @@ function printStackFacts(facts, argv) {
   for (const note of facts.note_projection?.records ?? facts.note_history.active) {
     const operations = note.provenance?.operations;
     const scope = operations === undefined ? "every operation" : validNoteOperations(operations) ? operations.map(terminalText).join(", ") : "invalid scope; review history";
-    console.log(`  ${terminalText(note.text)}\n    ${note.id}; ${terminalText(note.provenance?.by ?? "unknown author")}; ${terminalText(note.provenance?.at ?? "unknown date")}; applies to: ${scope}${note.contradictions?.length ? `; conflicts with latest observation (${note.contradictions.join(", ")}) on ${note.contradicted_operations.map(terminalText).join(", ")}` : ""}`);
+    console.log(`  ${terminalText(note.text)}\n    ${note.id}; ${terminalText(note.provenance?.by ?? "unknown author")}; ${terminalText(note.provenance?.at ?? "unknown date")}; applies to: ${scope}${noteNameLine(note) ? `; ${noteNameLine(note)}` : ""}${note.contradictions?.length ? `; conflicts with latest observation (${note.contradictions.join(", ")}) on ${note.contradicted_operations.map(terminalText).join(", ")}` : ""}`);
     printNoteReviewData(note);
     if (note.confirmation) console.log(`    ${terminalText(confirmationLine(note.confirmation))}`);
+    if (argv.includes("--history") && changesLine(note)) console.log(`    ${terminalText(changesLine(note))}`);
     for (const reference of evidenceByNote.get(note.id) ?? []) printNoteEvidence(reference);
   }
   for (const issue of facts.note_history.issues) console.log(`  ${issue.code}: ${issue.message}`);
-  if (argv.includes("--history")) for (const note of facts.note_history.history) console.log(`  Superseded: ${terminalText(note.text)}; ${note.id}`);
+  if (argv.includes("--history")) for (const note of facts.note_history.history) console.log(`  Superseded: ${terminalText(note.text)}; ${note.id}${noteNameLine(note) ? `\n    ${noteNameLine(note)}` : ""}${changesLine(note) ? `\n    ${terminalText(changesLine(note))}` : ""}`);
   if (facts.note_history.state === "invalid") process.exitCode = 1;
 }
 
@@ -3655,14 +3702,14 @@ async function printOperationDetail(detail, argv, { digest: withDigest = true } 
       // the loop put every run under whichever note happened to be last.
       const evidenceByNote = new Map(history.active.map(record => [record.id, record.provenance?.evidence ?? []]));
       for (const record of detail.note_projection?.records ?? history.active) {
-        console.log(`  ${record.id}\n    ${terminalText(record.text)}\n    ${record.provenance?.by ?? "unknown author"}; ${record.provenance?.at ?? "unknown date"}; ${record.evidence_class?.class ?? 'written'}${record.contradictions?.length ? `; conflicts with latest observation: ${record.contradictions.join(', ')}` : ''}${`\n    ${terminalText(noteDataText(record))}`}${record.confirmation ? `\n    ${terminalText(confirmationLine(record.confirmation))}` : ''}`);
+        console.log(`  ${record.id}\n    ${terminalText(record.text)}${noteNameLine(record) ? `\n    ${noteNameLine(record)}` : ""}${argv.includes("--history") && changesLine(record) ? `\n    ${terminalText(changesLine(record))}` : ""}\n    ${record.provenance?.by ?? "unknown author"}; ${record.provenance?.at ?? "unknown date"}; ${record.evidence_class?.class ?? 'written'}${record.contradictions?.length ? `; conflicts with latest observation: ${record.contradictions.join(', ')}` : ''}${`\n    ${terminalText(noteDataText(record))}`}${record.confirmation ? `\n    ${terminalText(confirmationLine(record.confirmation))}` : ''}`);
         for (const reference of evidenceByNote.get(record.id) ?? []) printNoteEvidence(reference);
       }
       printNoteConflicts(detail.note_projection);
       if (!history.active.length) console.log("  No active notes.");
       if (argv.includes("--history")) {
         console.log("Superseded history (retained claims):");
-        for (const record of history.history) console.log(`  ${record.id}\n    ${record.text}\n    ${record.provenance?.by ?? "unknown author"}; ${record.provenance?.at ?? "unknown date"}\n    ${JSON.stringify(record.superseded)}${record.confirmation ? `\n    ${terminalText(confirmationLine(record.confirmation))}` : ''}`);
+        for (const record of history.history) console.log(`  ${record.id}\n    ${record.text}${noteNameLine(record) ? `\n    ${noteNameLine(record)}` : ""}${changesLine(record) ? `\n    ${terminalText(changesLine(record))}` : ""}\n    ${record.provenance?.by ?? "unknown author"}; ${record.provenance?.at ?? "unknown date"}\n    ${JSON.stringify(record.superseded)}${record.confirmation ? `\n    ${terminalText(confirmationLine(record.confirmation))}` : ''}`);
         if (!history.history.length) console.log("  No superseded notes.");
       } else if (history.history.length) console.log(`  ${history.history.length} superseded note(s); use --history to read them.`);
     }
@@ -3698,7 +3745,7 @@ function showAccountFacts(argv) {
       }
     } else die("SHOW_OPTION_INVALID", "Account facts use --scope account, --env, --human, --history or --json; they do not take an operation.");
   }
-  const projection = typedNoteDates(readAccountFacts(repoRoot(), { scope, history: argv.includes("--history"), maxFacts: 100 }));
+  const projection = typedNoteDates(readAccountFacts(repoRoot(), { scope, history: argv.includes("--history"), maxFacts: Infinity }));
   const report = { stack: scope.stack, environment: scope.config.name, scope: "account", ...projection };
   if (argv.includes("--human")) {
     console.log(`Account facts: ${terminalText(scope.stack)} / ${terminalText(scope.config.name)}. Authored account guidance, not API-wide truth.`);
@@ -3706,11 +3753,10 @@ function showAccountFacts(argv) {
       const state = fact.credential_state === "changed" ? "credential changed since observed"
         : fact.credential_state === "unconfirmed" ? "not confirmed for this machine's credential"
           : fact.credential_state === "missing" ? "credential unavailable; cannot confirm applicability" : "credential unchanged since confirmation";
-      console.log(`  ${terminalText(fact.text)}\n    ${terminalText(fact.id)}; ${terminalText(fact.at ?? "unknown date")}; ${fact.shared ? "shared" : "private"}; ${terminalText(fact.credential_reference)}; ${state}${fact.superseded ? "; superseded" : ""}`);
+      console.log(`  ${terminalText(fact.text)}${noteNameLine(fact) ? `\n    ${noteNameLine(fact)}` : ""}${argv.includes("--history") && changesLine(fact) ? `\n    ${terminalText(changesLine(fact))}` : ""}\n    ${terminalText(fact.id)}; ${terminalText(fact.at ?? "unknown date")}; ${fact.shared ? "shared" : "private"}; ${terminalText(fact.credential_reference)}; ${state}${fact.superseded ? "; superseded" : ""}`);
       for (const evidence of fact.evidence ?? []) console.log(`    Evidence ${terminalText(evidence.run_id)}: attachment-time state ${terminalText(evidence.state)}; current receipt availability not checked. This link does not verify the explanation.`);
     }
     if (!projection.records.length) console.log("  No applicable account facts.");
-    if (projection.omitted) console.log(`Omitted ${projection.omitted} account fact(s). ${terminalText(projection.show_command)}`);
     for (const issue of projection.issues ?? []) console.log(`  ${terminalText(issue.code ?? issue)}: account history or confirmation needs attention.`);
   } else console.log(JSON.stringify(report, null, 1));
   if (projection.issues?.length) process.exitCode = 1;
@@ -4089,6 +4135,12 @@ function draftNoteArguments(root, argv) {
   return { argv: expanded, draft, textDigest };
 }
 
+// The note's own name beside the revision's hash: its stored identifier and
+// which revision the hash names. Absent when the history is not readable.
+function noteNameReceipt(record) {
+  return record?.identifier ? { identifier: record.identifier, revision: record.revision, revisions: record.revisions } : {};
+}
+
 async function cmdNote(argv) {
   const migration = stacksMigrationRequired(repoRoot());
   if (migration) noteRefusal({ refused: migration.code, reason: migration.message, next: migration.command });
@@ -4109,7 +4161,6 @@ async function cmdNote(argv) {
     return;
   }
   if (by !== undefined || actor !== undefined) {
-    if (scope !== 'operation') noteArgumentError('NOTE_OPTION_INVALID', '--by and --actor currently apply to operation notes.');
     try { validateReviewActor(by ?? provenanceStamp(repoRoot()).by, actor === 'imported' ? 'agent' : actor ?? 'agent'); }
     catch (error) { reviewWriteError(error); }
   }
@@ -4163,7 +4214,9 @@ async function cmdNote(argv) {
 
   const root = repoRoot();
   if (scope === "account") {
-    const bound = currentStackScope(), cfg = bound.config, stamp = { ...provenanceStamp(root), ...basisStamp };
+    const bound = currentStackScope(), cfg = bound.config, stamp = { ...provenanceStamp(root), ...basisStamp, recorded_at: new Date().toISOString() };
+    if (by !== undefined) stamp.by = by;
+    if (actor !== undefined) stamp.actor = actor;
     let evidenceWarnings = [];
     if (evidence.length) {
       try {
@@ -4185,7 +4238,8 @@ async function cmdNote(argv) {
     }
     const recorded = result.history?.records.find(record => record.id === result.note_id)?.provenance;
     console.log(JSON.stringify({ key: result.key, stack: bound.stack, environment: cfg.name, shared,
-      note_id: result.note_id, ...(result.unchanged ? { unchanged: "that active account fact is already recorded" } : { recorded: text }),
+      note_id: result.note_id, ...noteNameReceipt(result.history?.records.find(record => record.id === result.note_id)),
+      ...(result.unchanged ? { unchanged: "that active account fact is already recorded" } : { recorded: text }),
       reconfirmed: result.reconfirmed ?? false, credential_state: result.credential_state,
       by: recorded?.by ?? stamp.by, at: recorded ? writtenDate(recorded.at) : stamp.at, ...(recorded && writtenDate(recorded.at) === null ? { history_issue: NOTE_DATE_ISSUE } : {}), file: result.file,
       evidence: recorded?.evidence ?? [], ...(recorded?.basis ? { basis: recorded.basis, source: recorded.source } : {}),
@@ -4218,9 +4272,10 @@ async function cmdNote(argv) {
   Object.assign(stamp, basisStamp);
   // Keep the established authored date (and its presentation order). The
   // precise creation time lets self-trust distinguish a later same-day run.
-  if (scope === 'operation') stamp.recorded_at = new Date().toISOString();
+  // Every kind of note records it. An author kind is stored only when given.
+  stamp.recorded_at = new Date().toISOString();
   if (by !== undefined) stamp.by = by;
-  if (actor !== undefined || by !== undefined) stamp.actor = actor ?? 'agent';
+  if (actor !== undefined) stamp.actor = actor;
   let evidenceWarnings = [];
   if (evidence.length) {
     const cfg = resolveConfig(root);
@@ -4258,7 +4313,7 @@ async function cmdNote(argv) {
     ...(scope === "stack" ? { key: noteKey, stack: currentStackScope().stack } : { op: result.target }),
     ...(result.unchanged ? { unchanged: "that active note is already recorded" } : { recorded: text }),
     ...(result.confirmed ? { confirmed: true, ...result.confirmed } : {}),
-    ...draftReceipt, note_id: result.note_id, by: recordedStamp?.by ?? null, at: writtenDate(recordedStamp?.at), ...(recordedStamp && writtenDate(recordedStamp.at) === null ? { history_issue: NOTE_DATE_ISSUE } : {}), file: contextFile(),
+    ...draftReceipt, note_id: result.note_id, ...noteNameReceipt(savedRecord), by: recordedStamp?.by ?? null, at: writtenDate(recordedStamp?.at), ...(recordedStamp && writtenDate(recordedStamp.at) === null ? { history_issue: NOTE_DATE_ISSUE } : {}), file: contextFile(),
     evidence: recordedStamp?.evidence ?? [], ...(recordedStamp?.basis ? { basis: recordedStamp.basis, source: recordedStamp.source } : {}),
     evidence_attachment: result.confirmed
       ? "the note's own references are unchanged; requested references were attached to the confirmation only"
@@ -6719,6 +6774,38 @@ async function cmdDoctor(argv, { collect = false } = {}) {
   if (["malformed", "unusable"].includes(noteContext.state))
     add("note-history", "FAIL", "The knowledge file is unreadable or has an unusable shape.", "Preserve the file and repair its JSON/operations structure; doctor does not rewrite history.");
   else if (noteContext.state === "healthy") {
+    const operationContext = loadContext(root);
+    const observations = inspectOperationContext(operationContext);
+    const recorded = recordedRepairs(operationContext);
+    // The whole latest apply (one record per action), labels only in the
+    // shape the product writes (recordedRepairs refuses any other), UTC time.
+    const latestApply = latestRepairApply(recorded.repairs);
+    const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+    const repairNote = latestApply.length ? (() => {
+      const sum = key => latestApply.reduce((n, item) => n + item[key], 0);
+      const quarantines = latestApply.filter(item => item.action === 'quarantine').length, trims = latestApply.length - quarantines;
+      const labels = [...new Set(latestApply.map(item => item.operation).filter(Boolean))];
+      const unnamed = latestApply.filter(item => !item.operation).length;
+      const others = latestApply.filter(item => item.failed_entry === 'other').length;
+      const actions = [quarantines ? `removed ${plural(quarantines, 'damaged entry', 'damaged entries')}` : null, trims ? `trimmed ${plural(trims, 'history', 'histories')}` : null].filter(Boolean).join(' and ');
+      const names = [...labels.slice(0, 5), ...(labels.length > 5 ? [`${labels.length - 5} more`] : []), ...(unnamed ? [`${plural(unnamed, 'entry', 'entries')} with no printable operation`] : [])].join(', ');
+      return ` ${plural(recorded.repairs.length, 'repair record')} kept; the latest apply, at ${latestApply[0].at.slice(0, 16).replace('T', ' ')} UTC, ${actions} (${names}), `
+        + `removing ${plural(sum('observations_removed'), 'observation')} and dropping ${plural(sum('claims_dropped'), 'claim')}`
+        + `${others ? `; ${others === 1 ? 'one removed entry was' : `${others} removed entries were`} another entry claiming an operation, not the operation's own entry` : ''}`
+        + `${latestApply.length >= 20 ? '; the file keeps the newest 20 records, so an apply with more actions is counted here only in part' : ''}.`;
+    })() : '';
+    if (!observations.issues.length) add('operation-context', 'PASS', `${observations.valid_entries} operation histories have valid structure.${repairNote}`);
+    if (recorded.state === 'damaged') add('operation-context', 'WARN', 'The list of recorded context repairs is damaged; reads and requests are not affected.',
+      `The next ${CLI_NAME} context repair --apply keeps the records that still validate. The backups named by earlier repairs are unchanged.`);
+    const declaredEnvironments = Object.keys(currentStackScope()?.document?.environments ?? {});
+    for (const raw of observations.issues) {
+      const issue = presentRepairIssue(raw, { environments: declaredEnvironments });
+      const named = [issue.operation, issue.environment ? `in ${issue.environment}` : null].filter(Boolean).join(' ');
+      add('operation-context', 'FAIL',
+      `${issue.failed_entry === 'other' ? `${issue.stray_entry}, an entry claiming operation ${issue.operation_id}${named ? ` (${named})` : ''}`
+        : `${issue.operation_id ?? 'store'}${named ? ` (${named})` : ''}`}: ${issue.code}; ${issue.message}`,
+      `Preview recovery with ${CLI_NAME} context repair${currentStackScope()?.stack ? ` --stack ${currentStackScope().stack}` : ''}; apply only after reviewing its backup and actions.`);
+    }
     const histories = noteEntries(loadContext(root)).map(({ key, entry }) => ({ ...inspectNoteHistory(entry, noteKeyLabel(key)), key }));
     const problematic = histories.filter(history => history.issues.length);
     if (!problematic.length) add("note-history", "PASS", `${histories.length} note histories have valid structure and recorded or empty baselines.`);
@@ -7062,7 +7149,7 @@ function printCommandHelp(name) {
     : name === "protocol"
     ? `\n\nUsage:\n  ${CLI_NAME} protocol <request.json> [--env <name>]\n\nThe input is one request, or an envelope whose requests each name a protocol.\nProtocols: http, graphql, jsonrpc, grpc, websocket. GraphQL subscriptions select graphql-transport-ws automatically.\nA write (an HTTP write, a mutation or a non-read effect) to an operation with saved notes is held until the request names their digest in notes_digest.\nOutput is JSON; failures, partial results and incomplete captures exit nonzero. Requests use configured targets and authentication.\nDocs: docs/protocols.md`
     : name === "context"
-    ? `\n\nRead saved onboarding evidence without requests:\n  ${CLI_NAME} context query --onboarding [--human]\nThe default is JSON; --human prints a historical terminal summary, not a new doctor run.\nSubcommands:\n  ${CLI_NAME} context capture <input.json>    record an external observation or author claim\n  ${CLI_NAME} context query <query.json>      read matching local and granted-provider context\n  ${CLI_NAME} context search "<text>" [--stack <name>] [--limit <n>]  look up saved notes, stack facts, lessons and registered references by topic\n  ${CLI_NAME} context migrate <input.json>    explicitly bind legacy HTTP operation identities\n  ${CLI_NAME} context keys [--dry-run] [--json]  link path and query keys to the earlier response fields that supplied them, from local evidence (names only)\n\nThese commands execute no API requests. Capture retains bounded structure, evidence identities and provenance. External claims do not become client verification.\nDocs: docs/protocols.md`
+    ? `\n\nRead saved onboarding evidence without requests:\n  ${CLI_NAME} context query --onboarding [--human]\nThe default is JSON; --human prints a historical terminal summary, not a new doctor run.\nSubcommands:\n  ${CLI_NAME} context repair [--dry-run] [--json]  preview invalid observation entries\n  ${CLI_NAME} context repair --apply --if-digest <digest> [--accept-claims] [--backup <file>]  save a private backup, bound overfull histories, quarantine other invalid entries\n  ${CLI_NAME} context capture <input.json>    record an external observation or author claim\n  ${CLI_NAME} context query <query.json>      read matching local and granted-provider context\n  ${CLI_NAME} context search "<text>" [--stack <name>] [--limit <n>]  look up saved notes, stack facts, lessons and registered references by topic\n  ${CLI_NAME} context migrate <input.json>    explicitly bind legacy HTTP operation identities\n  ${CLI_NAME} context keys [--dry-run] [--json]  link path and query keys to the earlier response fields that supplied them, from local evidence (names only)\n\nBefore it removes anything, the repair checks each lesson and each saved-note contradiction in what it would remove against what it keeps. When they say the same, the apply goes ahead. When they do not, the preview lists the claims at risk and the apply is refused with CONTEXT_REPAIR_CLAIMS_AT_RISK, changing no file, unless --accept-claims is given. Run the operation again or save the lesson as a note, then preview again. Each apply leaves a record in the knowledge file (api_context.repairs, the newest 20) that doctor names.\n\nThese commands execute no API requests. Capture retains bounded structure, evidence identities and provenance. External claims do not become client verification.\nDocs: docs/protocols.md`
     : name === "show"
     ? `\n\nStack discovery:\n  ${CLI_NAME} show --stack <name> [--human] [--history]\nLists the selected stack's saved inventory, active notes and bounded scoped observations; omissions are named. JSON is the default. Observed responses remain separate from execution verification. Add an operation for full detail: ${CLI_NAME} show --stack <name> "GET /path". This command sends no API requests.`
     : name === "graph"
@@ -7094,14 +7181,14 @@ function printCommandHelp(name) {
     detail += `\n\nRequest environment:\n  --env <name>          select a named config environment (also --env=<name>); outranks API_ENV/default\n  API_BASE_URL          legacy layout only: overrides the selected environment's URL; output labels the override\n  Explicit stacks       use their configured environment URLs; API_BASE_URL does not override them`;
   if (["stack", "stacks", "init", "note", "show", "learn", "context", "request"].includes(name)) detail += `\n\nStack selection:\n  --stack <name>        choose one API stack; --env selects an environment within it\n  See docs/stacks.md for routing, isolation and legacy compatibility.`;
   if (name === "note") detail += `\n\nConfirm a saved note:\n  ${CLI_NAME} note "<METHOD /path>" --confirms <note-id> [--evidence run-<id>]\nSaving the exact text of an active note again, or naming it with --confirms, adds no note: it records when the note was last confirmed and how many times. The note's id, text, evidence and review label do not change; a superseded note is refused with NOTE_CONFIRM_SUPERSEDED and its replacement.`;
-  if (name === "note") detail += `\n\nStack facts:\n  ${CLI_NAME} note --stack <name> --scope stack "<lesson>" [--operations "GET /path" "POST /path"] [--evidence run-<id>]\nThe same relationship flags and history apply. Without --operations the fact applies throughout that stack. Five facts precede operation notes; omitted facts name show --stack <name>.`;
+  if (name === "note") detail += `\n\nStack facts:\n  ${CLI_NAME} note --stack <name> --scope stack "<lesson>" [--operations "GET /path" "POST /path"] [--evidence run-<id>]\nThe same relationship flags and history apply. Without --operations the fact applies throughout that stack. Every applicable fact precedes operation notes on a request; there is no count limit. show --stack <name> prints them all.`;
   if (name === "note") detail += `\n\nDraft acceptance:\n  ${CLI_NAME} note --stack <name> [--env <name>] --accept-draft <id> ["<edited wording>"] [--alongside | --supersedes <note-id>]\nDrafts are local suggestions bound to their original stack, environment, contract and evidence. They never write knowledge automatically; acceptance uses the normal secret, history and relationship rules.`;
   if (name === "note") detail += `\n\nAccount facts:\n  ${CLI_NAME} note --stack <name> --env <name> --scope account "<fact>" [--evidence run-<id>] [--shared]\nPrivate and local by default, scoped to the configured credential reference. --shared explicitly saves the fact and reference in committed knowledge. Credential fingerprints stay private. Rotation marks existing facts as changed until you explicitly repeat or correct each fact; reads never confirm them. Existing history and relationship flags apply. This records an authored claim, not an API verification.`;
   if (name === "show") detail += `\n\nAccount facts:\n  ${CLI_NAME} show --stack <name> --env <name> --scope account [--human] [--history]\nReads only facts for that environment's current credential reference. Changed, missing and unconfirmed credentials are named. No requests are sent; private account facts are excluded from ordinary shared views.`;
   if (name === "review") detail += `\n\nStack history: review --stack <name> --scope stack --accept-notes --if-notes <digest from show --stack <name>>`;
   if (name === 'review') detail += `\n\nPer-note decisions:\n  ${CLI_NAME} review "METHOD /path" --note sha256:<full-note-digest> --decision trusted|disputed|run-requested --by NAME --actor person|agent [--limits TEXT] [--reason TEXT] [--evidence run-ID] [--stack NAME] --json\nRepeat --note for an explicit batch, and --evidence for multiple run IDs. Disputes and run requests require a reason. Batch trust holds back authored-replaced notes and names their replacements. Latest decision wins; history is retained and exact retries are idempotent. Overturning trusted guidance takes a run for both people and agents. Agent self-trust needs new locally available covering evidence. Actor/by are caller-selected attribution, not authenticated identity. Text is data, never execution authority. A run request also writes one handoff with the verify prompt to the repository run-request inbox, for an agent to find with api_workbench status, read and ack; an exact retry adds none and nothing executes. If the inbox write fails, the decision stays saved and the receipt's handoff names the code. Show displays the latest review label, with a run request's status: open, acknowledged or run attached. Stable refusal codes and MCP equivalents: docs/note-history.md.`;
   if (name === 'note') detail += `\n\nBasis on new provenance:\n  --basis KIND [--source REF]\nKinds: ${NOTE_BASIS_KINDS.join(', ')}. Source is a run ID, repository-relative contract/source file and optional digest, or documentation URL without query values. Sources are data and are never fetched. Existing provenance is immutable; duplicate retries report the original basis. Legacy opening-word inference appears only on reads, explicitly marked inferred. --actor imported attributes import/summary tools separately from people and agents.\n` ;
-  if (name === 'note') detail += `\n\nRetirement:\n  ${CLI_NAME} note "METHOD /path" "REASON TEXT" --retires sha256:<full-note-digest> --reason false|removed|replaced-by-version|no-longer-applies|other [--actor person|agent] [--by NAME] [--evidence run-ID] [--stack NAME] --json\nAppends a retirement note naming the original identity and a replacement link with a separate reason-class record. Original text and provenance remain in history. Trusted guidance requires an attached run, including ordinary supersession. Actor defaults to agent; by uses the local note author marker. Both are attribution, not authentication. Operation notes also accept --by and --actor when first authored. Never select notes by array position. Docs: docs/note-history.md.`;
+  if (name === 'note') detail += `\n\nRetirement:\n  ${CLI_NAME} note "METHOD /path" "REASON TEXT" --retires sha256:<full-note-digest> --reason false|removed|replaced-by-version|no-longer-applies|other [--actor person|agent] [--by NAME] [--evidence run-ID] [--stack NAME] --json\nAppends a retirement note naming the original identity and a replacement link with a separate reason-class record. Original text and provenance remain in history. Trusted guidance requires an attached run, including ordinary supersession. Actor defaults to agent; by uses the local note author marker. Both are attribution, not authentication. Operation notes, stack facts and account facts also accept --by and --actor when first authored; without --actor no author kind is stored. Never select notes by array position. Docs: docs/note-history.md.`;
   if (name === "import") detail += `\n\nAfter an import:\n  ${CLI_NAME} import conversions <collection.json|collection.yaml> [--suite <name>] [--values <postman-env.json>] [--json]\nLists every script the import quarantined, with its request, its reason and a pointer into the source file.\nReads only: nothing is written, no request is sent and no script text is printed. Postman collections only.`;
   if (name === "import") detail += `\n\nPostman environments:\n  --environment-file <postman-environment.json>  one per environment or globals export (repeat the flag); each becomes a stack environment\n  --stack <name>                 the stack that receives them (default: the default or only stack, or a new one named from the collection)\n  --production <environment>     confirm an environment is production; --not-production <environment> says it is not\n  --replace-edited <environment> let the import overwrite the base URL, auth, envFile and production of an environment changed by hand\n  --copy-plain-values            copy values Postman types default, that neither read nor look like a credential, into the private file\nThe base URL and the credential reference go to stack.json. A variable Postman types default goes by name onto that environment's localVariables in stack.json and into ${LAYOUT.collection}/<stack>/local/<environment>.env, which Git ignores.\nA request reads a line of that file only when localVariables lists its name; the import never lists a variable typed secret.\nThe plan is printed before anything is written; --dry-run and --json write nothing.\n\n  ${CLI_NAME} import readiness [--suite <name>] [--stack <name>] [--env <name>] [--json]\nPer environment: which names are set on this machine, which are missing or not listed, and which requests that blocks. Reads only; prints no value.`;
   if (name === "import") detail += `\n\nRequests with no test (Postman collections):\n  --environment-name <name>      name an environment when there is no export to pass (a collection that spells out its host); not combined with --environment-file\n  --requests-environment <name>  the environment the saved requests are bound to (default: the stack's default environment)\nA request with a test becomes a suite step. A complete request with no test stays in the todo file and is also written as a saved request under ${LAYOUT.requests}/<suite>/, with the values the collection gave it in ${LAYOUT.collection}/<stack>/local/requests/, which Git ignores. One printed command sends it; sending is an observation, not a test.\nThis needs an environment: --environment-file or --environment-name. With neither, the report says how many requests could be saved. A collection with no test at all then imports without a suite file.\nImporting again never overwrites a saved request a person changed and never rewrites a value in a values file.`;

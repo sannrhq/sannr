@@ -10,6 +10,105 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
 
 ## [Unreleased]
 
+- Saved notes are no longer cut or withheld to fit the response budget. Every
+  request, refusal and batch refusal delivers each applicable note whole, with
+  its review label, at any `API_BUDGET`. The budget now counts the envelope
+  without the notes, stack facts, account facts, their receipts, the compact
+  review labels and note-history warning, and `known.from` when notes are
+  present; the rest of `known` and the response are trimmed as before, and
+  `budget_min` uses the same measure. A batch refusal carries every held
+  step's `notes_digest` with its notes, so the `notes: { omitted: true }`
+  form is gone. Notes are bounded when they are written instead: every note,
+  stack fact and account fact longer than 8,192 characters is refused on
+  every path, and nothing is saved. Most paths answer `NOTE_TOO_LONG`; a
+  retirement or a Workbench supersession answers `NOTE_REVIEW_TEXT_INVALID`,
+  and a stack fact saved through `api_context_record` keeps its 1,000-character
+  limit. A stored note already over 8,192 characters (edited by hand or saved
+  by an older version) stays valid; a request delivers it cut, with a line
+  naming the cut (`NOTE_CUT`) and the `show` command that prints all of it, at
+  most 8,192 characters in all. An account fact stored over 16,384 characters
+  is still withheld whole at reading (`ACCOUNT_NOTE_WITHHELD`). The cut is taken
+  after configured credentials are masked and never divides a mask. Notes
+  that `learn` writes show the base URL and redirect paths up to 2,000
+  characters each, marked as shortened, so they always fit. There is no count
+  limit on a request: every applicable stack fact and every account fact for
+  the account is delivered on every path (HTTP, protocol, a held write, a held
+  batch step, a refusal before anything is sent, the CLI and MCP), and a held
+  write shows the same facts its `notes_digest` covers. The receipts keep
+  `total`, `shown`, `omitted` and `show_command`; `omitted` is 0 except when a
+  stack-fact history needs review. `api_note_context` shows everything the
+  `notes_digest` it hands out covers: every saved note for the operation and
+  every applicable stack fact, whole. It no longer stops at 5 facts or 100
+  notes, and `max_bytes` now bounds only the rest of the answer. A damaged
+  observation entry no longer hides the saved notes, and a secret-shaped
+  record is shown as the placeholder a request shows. If the answer cannot
+  show everything the digest covers, it carries no digest and says so
+  (`notes_digest_withheld`, code `NOTES_DIGEST_NOT_SHOWN`). One exception, as
+  before: when the stack facts were changed outside the tool, they are
+  withheld until reviewed, both here and on a held write, while the digest
+  still covers them and a write sent with it goes through. `context query`
+  shows every applicable stack fact, within its byte bound. `show --scope
+  account` prints every account fact. A cut note never ends on half of a
+  surrogate pair. What bounds a note is its length when written: 8,192
+  characters.
+- A saved note now keeps one name through its corrections. Every note has an
+  `identifier`, computed on read from its stack, place and first revision; a
+  `--supersedes` correction is the next revision of the same note, and every
+  answer that returns a note record gives its `identifier` and `revision`
+  (`show`, `context query`, `context search`, `api_note_context`, the full form
+  of `known` on a request, note, review and retirement receipts). A compacted
+  `known` is as before: note texts, review labels, the imported notes' sources
+  and hashes, the retired notes' hashes, texts and reasons, and the account
+  facts, which now also carry their identifier. `show --history` shows what
+  changed from each revision to the one before, by word, in JSON (`changes`)
+  and human form. `sha256:` values still work everywhere and now name one
+  revision. An ordinary write stores no identifier: only `stack move` and
+  `stack import` write a row (in a new `note_identifiers` list beside
+  `note_replacements`) so a moved or imported note keeps its name; such a note
+  whose row is lost reads with a different identifier. Nothing existing is
+  rewritten and the history check stays clean.
+- `--by` and `--actor` are accepted on stack facts and account facts, and every
+  new note of the three kinds records a precise `recorded_at` time.
+  **Behavior change:** `--by` without `--actor` no longer stores
+  `actor: agent`; a note saved without `--actor` stores no author kind.
+- A stack created by this version has an `origin`: a random UUID stored once
+  in `.sannr/stacks/<name>/origin.json` and shown by `stacks --json`. `stack
+  import` carries the source's origin and its notes' identifiers. A stack
+  created before this version, or migrated from an older layout, has none and
+  keeps none (`null`); no command gives it one. Earlier versions ignore the
+  file. See [stacks](docs/stacks.md).
+- Three fixes from using the client in a real project. One damaged operation
+  history no longer fails reads and captures for the stack's other operations:
+  queries leave the entry out and name it, `doctor` and feedback report it,
+  and a successful request whose observation could not be saved says so in
+  `context_capture` (`state: "failed"`, `persistence: "failed"`) without
+  changing `ok`. New `context repair --stack <name>` previews a recovery and
+  writes nothing; `--apply --if-digest <digest>` applies it after an exclusive
+  private backup of the original file. A history over 20 observations keeps
+  its last 20, counting the rest from 0 when the count is missing; any other
+  invalid entry is removed from the committed file and kept only in that
+  backup. Each action names the entry that failed validation and acts on that
+  entry only. Before it removes anything, the repair checks each lesson and
+  each saved-note contradiction in what it would remove against what it keeps.
+  When something is at risk, the preview lists it and the apply is refused
+  with `CONTEXT_REPAIR_CLAIMS_AT_RISK` unless `--accept-claims` is given. A
+  refused apply changes no file. Each apply leaves a record in
+  `api_context.repairs` (the newest 20), which `doctor` names. The check
+  compares only with the entry a request for the same identity would read,
+  contract digest included; a lesson is shown as a request shows it, with
+  credentials replaced in place; and a name from a damaged entry is shown or
+  stored only when it is an operation name in the form the product writes for
+  its protocol. A response with a status of 400 or more now
+  carries `provider_error`: the provider's `code`, `type` and `message`,
+  bounded, read from a JSON body's top level or its `error` object, with
+  configured credentials removed before anything is shortened. On such a
+  response other saved context is trimmed ahead of the body only when that
+  lets the body be returned whole; saved notes and stack facts are never
+  trimmed (see the first entry in this list). A passing read of up to 1,024
+  response characters compacts `known` when its saved context is larger than
+  that, keeping note texts, review labels and note-history warnings, and adds
+  `known.show_command`, the command that prints the full form.
+
 - Saved notes now arrive by task instead of in every session. The managed
   block that `connect` writes into `AGENTS.md` and `CLAUDE.md` no longer
   copies any saved note, stack fact or inherited lesson; it lists each stack's

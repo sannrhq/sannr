@@ -197,7 +197,8 @@ test('CLI explicit batch trust holds back authored replacements and reports thei
   const args = review(first.note_id, 'trusted', ['--note', corrected.note_id, '--note', alongside.note_id, '--limits', 'as documented']);
   const result = await ok(f, args);
   assert.equal(result.added, 2);
-  assert.deepEqual(result.held_back, [{ note_id: first.note_id, code: 'NOTE_REVIEW_REPLACED', replacement: corrected.note_id }]);
+  assert.deepEqual(result.held_back, [{ note_id: first.note_id, identifier: result.held_back[0]?.identifier, revision: 1, code: 'NOTE_REVIEW_REPLACED', replacement: corrected.note_id }]);
+  assert.match(result.held_back[0].identifier, /^[0-9a-f]{8}-/u);
   assert.deepEqual(new Set(f.entry().note_reviews.map(row => row.note_id)), new Set([corrected.note_id, alongside.note_id]));
   const bytes = f.raw();
   await ok(f, args);
