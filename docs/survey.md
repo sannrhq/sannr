@@ -84,9 +84,9 @@ matches stay unresolved. Every reference is a location the current scan found;
 the file stored by name at setup is never one.
 
 A survey written by an earlier build can still hold such a file as a reference
-in state `remembered` or `not found at the working tree`. `survey query` and
-`show --json` return the saved survey as it is, and the Workbench does not draw
-those references. Run `sannr survey generate` to replace it.
+in state `remembered` or `not found at the working tree`. `survey query`,
+`show --json` and `map` return the saved survey as it is, and the Workbench does
+not draw those references. Run `sannr survey generate` to replace it.
 
 The survey does not cover imports, frameworks its scanner does not parse,
 runtime route registration or call tracing, and it does not author new operator

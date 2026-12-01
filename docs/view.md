@@ -120,8 +120,9 @@ The stack section lists all matching host references, including references that
 do not identify an operation. The code index shows counts and lists for both
 sides of an unmatched join: routes or hosts without a stack, and stack operations
 without code. Every location is one the current scan found; the file stored by
-name at setup is not shown. Secret-shaped file paths read `withheld`, and the
-section counts them.
+name at setup is not shown as a location. An operation's freshness reason can
+still name it, because the staleness grade reads it. Secret-shaped file paths
+read `withheld`, and the section counts them.
 
 The HTML contains no source code or editor links. It keeps the same script-free,
 offline rendering and theme controls. Regenerate the snapshot to reflect moved

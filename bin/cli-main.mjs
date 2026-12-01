@@ -634,9 +634,11 @@ function inventoryContext(root, { write = true, contractPath = findContract(root
 
   // The hint is stored only for a stack this repository serves (one writer,
   // shared with stack import). Operations already stored are never rewritten.
+  // The single store's configuration may name a base URL and no contract; its
+  // environment then uses the contract being inventoried, as its requests do.
   const missing = ops.filter(({ op }) => !ctx.operations[op]);
-  const hints = missing.length ? sourceHints(root, { ...scopeBinding(root, currentStackScope(), currentStackScope() ? null : resolveConfig(root)),
-    contract: contractPath }, missing) : new Map();
+  const hints = missing.length ? sourceHints(root, { ...scopeBinding(root, currentStackScope(),
+    currentStackScope() ? null : { ...resolveConfig(root), contract: contractPath }), contract: contractPath }, missing) : new Map();
   let added = 0, omitted = 0;
   let hasOperations = Object.keys(ctx.operations).length > 0;
   for (const { op } of ops) {

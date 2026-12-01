@@ -104,9 +104,10 @@ test('a stored hint is shown as a code location by no reader; a scanned call kee
   const f = repo(t); addUpstream(f); oldHints(f.root);
   const activate = 'POST /rollouts/{id}/activate';
   const human = f.must('show', '--stack', 'rollouts', activate, '--human');
-  assert.match(human, /^Code locations: the source scan found none for this operation\.$/mu);
+  // One line that says there are none: not a bare heading, and no location line.
+  assert.match(human, /^Code locations: .*\bnone\b/mu);
   assert.doesNotMatch(human, /^Code locations \(declared by code/mu, 'no bare heading');
-  assert.doesNotMatch(human, /(?:defined_in|called_from): src\/rollouts\.mjs/u);
+  assert.doesNotMatch(human, /^\s*(?:defined_in|called_from):/mu);
   const shown = JSON.parse(f.must('show', '--stack', 'rollouts', activate, '--json'));
   assert.deepEqual(locations(shown.code), []);
   assert.equal(shown.source_file, 'src/rollouts.mjs', 'show --json keeps the stored field as it is');
@@ -237,6 +238,21 @@ test('init and connect on the repository\'s own contract store the file the scan
   }
 });
 
+test('an existing single store still gets the hint for its own contract when only a base URL is configured', t => {
+  const cases = [
+    ['a base URL from the environment', () => {}, { API_BASE_URL: 'http://127.0.0.1:9' }],
+    ['a base URL from the environments file', root => write(root, LAYOUT.environments, { v: 1, default: 'local', environments: { local: { baseUrl: 'http://127.0.0.1:9' } } }), {}],
+  ];
+  for (const [label, prepare, extra] of cases) {
+    const f = repo(t, { own: true }), file = join(f.root, LAYOUT.collection, 'sannr.json');
+    write(f.root, join(LAYOUT.collection, 'sannr.json'), { v: 1, api: { name: 'Console', contract: 'openapi.json', contract_digest: null }, operations: {} });
+    prepare(f.root); Object.assign(f.env, extra);
+    assert.equal(JSON.parse(f.must('init')).source_mapped, '2/2', label);
+    assert.deepEqual(Object.fromEntries(Object.entries(json(file).operations).map(([op, entry]) => [op, entry.source_file])),
+      { 'GET /health': 'src/server.mjs', 'GET /sites/{id}': 'src/server.mjs' }, label);
+  }
+});
+
 test('its own contract and an upstream stack in one repository', t => {
   const f = repo(t, { own: true });
   f.must('init'); addUpstream(f);
@@ -309,7 +325,7 @@ test('the store keeps its fields, and an empty repository or one with no source 
   rmSync(join(bare.root, 'src'), { recursive: true });
   addUpstream(bare);
   assert.deepEqual(hintsOf(bare.root, 'rollouts'), Object.fromEntries(UPSTREAM_OPS.map(op => [op, null])));
-  assert.match(bare.must('show', '--stack', 'rollouts', 'GET /health', '--human'), /the source scan found none/u);
+  assert.match(bare.must('show', '--stack', 'rollouts', 'GET /health', '--human'), /^Code locations: .*\bnone\b/mu);
   bare.must('survey', 'generate');
   const bareMap = JSON.parse(bare.must('map', '--json'));
   assert.equal(bareMap.code?.summary.defined_locations ?? 0, 0);
