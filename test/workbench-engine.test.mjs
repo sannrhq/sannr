@@ -2,7 +2,7 @@ import './helpers/isolated-home.mjs';
 import { unsafeAliasSync } from './helpers/unsafe-alias.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -14,7 +14,7 @@ import { createWorkbenchAgent } from '../lib/workbench-agent.mjs';
 import { appendWorkbenchEvent } from '../lib/workbench-handoff.mjs';
 import { inspectRecordedResponse } from '../lib/response-inspection.mjs';
 import { sanitizeEvidenceBody } from '../lib/response-redaction.mjs';
-import { createFixtureStack, fixtureEvidencePath, fixtureContextFile } from './helpers/stack-fixture.mjs';
+import { createFixtureStack, createSizedStack, fixtureEvidencePath, fixtureContextFile } from './helpers/stack-fixture.mjs';
 import { LAYOUT, layoutFor } from '../lib/layout.mjs';
 import { HOME_ENV_NAME } from '../lib/brand.mjs';
 const fixture = t => {
@@ -22,9 +22,11 @@ const fixture = t => {
   t.after(() => rmSync(root, { recursive: true, force: true }));
   return root;
 };
-function isolatedSnapshot(root) {
+function isolatedSnapshot(root, stack) {
   const home = join(root, 'test-home'); mkdirSync(home, { recursive: true });
-  const source = `const {workbenchSnapshot}=await import(${JSON.stringify(new URL('../lib/workbench-engine.mjs', import.meta.url).href)}); console.log(JSON.stringify(await workbenchSnapshot(process.cwd())));`;
+  // With a stack, the Request view's list of that stack's rows instead.
+  const read = stack === undefined ? 'await engine.workbenchSnapshot(process.cwd())' : `engine.workbenchStackOperations(process.cwd(), ${JSON.stringify(stack)})`;
+  const source = `const engine=await import(${JSON.stringify(new URL('../lib/workbench-engine.mjs', import.meta.url).href)}); console.log(JSON.stringify(${read}));`;
   return JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', source], { cwd: root,
     env: { PATH: process.env.PATH, HOME: home, [HOME_ENV_NAME]: join(root, 'test-machine'), API_CONTEXT_DIR: root,
       API_USAGE_LOG: join(root, 'test-machine', 'usage.jsonl'), API_FRICTION_OFF: '1' }, encoding: 'utf8', maxBuffer: 2 * 1024 * 1024 }));
@@ -170,7 +172,7 @@ test('API index distinguishes retained failures and notes from absent or unreada
   writeFileSync(fixtureContextFile(root), JSON.stringify({ v: 0, api: { name: 'Index fixture' }, operations: {
     'GET /uncalled': { notes: ['Keep this note visible without a call.'], notes_provenance: [{ by: 'agent', at: '2026-10-22' }] },
   } }));
-  const before = isolatedSnapshot(root), get = (snapshot, op) => snapshot.stacks[0].operations.find(row => row.operation === op);
+  const before = isolatedSnapshot(root, 'fixture'), get = (list, op) => list.operations.find(row => row.operation === op);
   assert.equal(get(before, 'GET /failed').has_recorded_activity, true);
   assert.equal(get(before, 'GET /failed').has_recorded_failure, true);
   assert.equal(get(before, 'GET /failed').recorded_call_state, 'recorded');
@@ -178,23 +180,25 @@ test('API index distinguishes retained failures and notes from absent or unreada
   assert.equal(get(before, 'GET /uncalled').recorded_call_state, 'not-recorded');
   assert.equal(get(before, 'GET /uncalled').has_recorded_failure, false);
   writeFileSync(join(root, fixtureEvidencePath(), 'run-unreadable.json'), '{');
-  const after = isolatedSnapshot(root);
+  const after = isolatedSnapshot(root, 'fixture');
   assert.equal(get(after, 'GET /uncalled').recorded_call_state, 'unknown', 'an unreadable receipt cannot prove no calls were retained');
   assert.ok(!JSON.stringify(after).includes('BODY_MUST_NOT_REACH_INDEX'));
 });
 
-test('snapshot byte fallback keeps exact navigation identities and truthful totals for long operation inventories', t => {
+test('a stack list past the byte budget keeps exact navigation identities and truthful totals for long operation inventories', t => {
   const root = fixture(t), paths = {};
   for (let index = 0; index < 500; index++) paths[`/route-${index}/${'segment/'.repeat(145)}resource`] = { get: { responses: { 200: { description: 'ok' } } } };
   writeFileSync(join(root, 'openapi.json'), JSON.stringify({ openapi: '3.0.3', info: { title: 'Long path fixture', version: '1' }, paths }));
   createFixtureStack(root, { contract: 'openapi.json' });
-  const snapshot = isolatedSnapshot(root), stack = snapshot.stacks[0];
+  const snapshot = isolatedSnapshot(root);
   assert.ok(Buffer.byteLength(JSON.stringify({ ok: true, result: snapshot })) <= WORKBENCH_SNAPSHOT_BYTES);
-  assert.equal(snapshot.snapshot_limits.byte_fallback, true);
-  assert.equal(stack.operations_total, 500); assert.ok(stack.operations.length > 0 && stack.operations.length < 500);
-  assert.equal(stack.operations_omitted, 500 - stack.operations.length);
-  for (const row of stack.operations) assert.ok(Object.hasOwn(paths, row.operation.slice(4)), 'navigation retains the complete canonical path');
-  assert.match(snapshot.activity.display_basis, /byte budget/);
+  assert.equal(snapshot.stacks[0].operations_total, 500, 'the snapshot carries the total without the rows');
+  const list = isolatedSnapshot(root, 'fixture'), bytes = Buffer.byteLength(JSON.stringify({ ok: true, result: list }));
+  assert.ok(bytes <= WORKBENCH_SNAPSHOT_BYTES && bytes <= WORKBENCH_LIMITS.responseBytes, `the list fits its response; received ${bytes} bytes`);
+  assert.equal(list.list_limits.byte_fallback, true);
+  assert.equal(list.operations_total, 500); assert.ok(list.operations.length > 0 && list.operations.length < 500);
+  assert.equal(list.operations_omitted, 500 - list.operations.length);
+  for (const row of list.operations) assert.ok(Object.hasOwn(paths, row.operation.slice(4)), 'navigation retains the complete canonical path');
 });
 
 test('snapshot inbox and optional presence fit the reserved bytes while polling retains the wider presence list', async t => {
@@ -285,7 +289,7 @@ test('operation detail lists scoped retained responses outside the activity wind
   for (const privateValue of ['REQUEST_PRIVATE_VALUE', 'RESPONSE_PRIVATE_VALUE', 'FIXTURE_CREDENTIAL', 'obs-another-stack'])
     assert.ok(!serialized.includes(privateValue), privateValue);
   assert.equal(inspectRecordedResponse(root, { stack: 'fixture', runId: detail.items[1].run_id }).status, 200);
-  const compact = isolatedSnapshot(root).stacks.find(stack => stack.name === 'fixture').operations.find(row => row.operation === operation);
+  const compact = isolatedSnapshot(root, 'fixture').operations.find(row => row.operation === operation);
   assert.deepEqual(compact.latest_status_codes, [200]);
   assert.equal(compact.latest_observed_at, responses[2].observed_at);
   assert.equal(compact.has_recorded_activity, true);
@@ -346,4 +350,60 @@ test('the snapshot and the presence poll carry the latest agent session with the
   retainedCall(root, { id: 'agent-3', at: '2026-10-22T11:00:09Z', initiator: 'mcp.api_request', session, status: 200 });
   assert.equal((await fresh.agent({})).latest_session.calls, 2, 'within the cache window the poll repeats the last read');
   assert.equal(isolatedSnapshot(root).activity.latest_session.calls, 3, 'the snapshot reads the ledger again');
+});
+
+// The Request view's list for one stack: alpha 450, beta 80 and gamma 40, so
+// the repository holds 570 operations, more than one stack's bound of 500.
+function threeStacks(t) {
+  const root = fixture(t);
+  return { root, alpha: createSizedStack(root, 'alpha', 450), beta: createSizedStack(root, 'beta', 80), gamma: createSizedStack(root, 'gamma', 40) };
+}
+
+test('each stack lists its own operations whatever the other stacks hold', async t => {
+  const f = threeStacks(t), handlers = workbenchHandlers(f.root);
+  for (const name of ['gamma', 'beta', 'alpha']) {
+    const list = await handlers.stackOperations.run({ stack: name });
+    assert.equal(list.stack, name);
+    assert.deepEqual(list.operations.map(row => row.operation).sort(), [...f[name]].sort(), `${name} lists every one of its operations`);
+    assert.deepEqual([list.operations_total, list.operations_omitted], [f[name].length, 0]);
+  }
+});
+
+test('a stack with no operations lists none and a repository with no stack offers no list', async t => {
+  const root = fixture(t); createSizedStack(root, 'empty', 0);
+  const list = await workbenchHandlers(root).stackOperations.run({ stack: 'empty' });
+  assert.deepEqual([list.operations.length, list.operations_total, list.operations_omitted], [0, 0, 0]);
+  const bare = fixture(t), snapshot = await workbenchSnapshot(bare);
+  assert.equal(snapshot.setup.state, 'not configured'); assert.deepEqual(snapshot.stacks, []);
+  await assert.rejects(workbenchHandlers(bare).stackOperations.run({ stack: 'missing' }), { code: 'WORKBENCH_STACK_MISSING' });
+});
+
+test('the snapshot carries every stack\'s true total and leaves the rows to each stack\'s own read', async t => {
+  const f = threeStacks(t), handlers = workbenchHandlers(f.root);
+  const snapshot = await handlers.snapshot({});
+  assert.deepEqual(snapshot.stacks.map(stack => [stack.name, stack.operations_total]), [['alpha', 450], ['beta', 80], ['gamma', 40]]);
+  assert.ok(snapshot.stacks.every(stack => !Object.hasOwn(stack, 'operations')), 'no rows ride on the snapshot');
+  assert.deepEqual(snapshot.saved.requests, []); assert.equal(snapshot.saved.omitted, 0);
+  assert.equal(snapshot.snapshot_limits.byte_fallback, false);
+  for (const stack of snapshot.stacks) {
+    const list = await handlers.stackOperations.run({ stack: stack.name });
+    assert.equal(list.operations_total, stack.operations_total, `${stack.name} counts the same in both reads`);
+  }
+  // Listing reads, and only reads: nothing is written under the repository.
+  assert.equal(existsSync(join(f.root, LAYOUT.requests)), false);
+  assert.equal(existsSync(join(f.root, LAYOUT.evidence, 'workbench')), false);
+});
+
+test('reading the snapshot and every stack\'s rows leaves the repository store byte for byte unchanged', async t => {
+  const f = threeStacks(t), handlers = workbenchHandlers(f.root), store = join(f.root, LAYOUT.directory);
+  const tree = dir => readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name)).flatMap(entry => {
+    const path = join(dir, entry.name);
+    return entry.isDirectory() ? [[`${path}/`, null], ...tree(path)]
+      : [[path, createHash('sha256').update(readFileSync(path)).digest('hex')]];
+  });
+  const before = tree(store);
+  assert.ok(before.some(([, digest]) => digest), 'the fixture store holds files');
+  const snapshot = await handlers.snapshot({});
+  for (const stack of snapshot.stacks) await handlers.stackOperations.run({ stack: stack.name });
+  assert.deepEqual(tree(store), before);
 });

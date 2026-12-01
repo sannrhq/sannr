@@ -141,6 +141,11 @@ see [SUPPORT.md](../SUPPORT.md).
   time, without assertions. It treats an empty field as missing, so it cannot
   send an empty string as a value. Activity lists only requests made through
   Sannr on this machine.
+- The Request view lists a stack's first 500 operations. The rest open only
+  through **Another endpoint**, by method and path; there is no filter yet.
+  The Request view offers at most 32 stacks, and it does not say when a
+  repository has more. The Workbench view and the Map keep read bounds of
+  their own, which this list does not change.
 - Native installers, import editing, suite and batch launch controls, surveys
   and in-flight recording are not in this release.
 
