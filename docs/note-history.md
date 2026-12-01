@@ -66,18 +66,22 @@ no longer the current one refuses with `NOTE_ALREADY_SUPERSEDED`, as before.
 A note is bounded when it is written: an operation note, a stack fact or an
 account fact longer than 8,192 characters is refused on every path (the CLI,
 MCP, the Workbench, an import, an accepted draft, a correction or a
-retirement), and nothing is saved. The refusal is `NOTE_TOO_LONG`, except
-where a path already refused by another name: a retirement or a Workbench
-supersession answers `NOTE_REVIEW_TEXT_INVALID`, and a stack fact saved
-through `api_context_record` keeps its 1,000-character limit. A stored note already over
-that length, edited by hand or saved by an older version, stays valid and its
-history state does not change. A request delivers at most its first 8,192 characters
-followed by a line that starts `[NOTE_CUT:` and names the `show` command that
-prints all of it. The cut is taken on the text the reader is given: the whole
-note is scrubbed of configured credentials first, and the cut never divides a
-mask. Notes that `learn` writes show the base URL and redirect paths up to
-2,000 characters each, marked `[shortened from N characters]`, so they are
-always inside the limit.
+retirement), and nothing is saved. Most paths answer `NOTE_TOO_LONG`. A
+retirement or a Workbench supersession answers `NOTE_REVIEW_TEXT_INVALID`, as
+before, and a stack fact saved through `api_context_record` keeps its
+1,000-character limit (`GRAPH_RECORD_INVALID`).
+
+A stored note already over 8,192 characters, edited by hand or saved by an
+older version, stays valid and its history state does not change. A request
+delivers it cut: its first characters, then a line that starts `[NOTE_CUT:`
+and names the `show` command that prints all of it, at most 8,192 characters
+in all. The cut is taken on the text the reader is given: the whole note is
+scrubbed of configured credentials first, and the cut never divides a mask.
+An account fact stored over 16,384 characters is not delivered at all: it is
+withheld whole at reading and named in `account_facts.issues` as
+`ACCOUNT_NOTE_WITHHELD`, as before. Notes that `learn` writes show the base URL
+and redirect paths up to 2,000 characters each, marked `[shortened from N
+characters]`, so they are always inside the limit.
 
 An identifier is computed on every read, never stored by an ordinary write. It
 is derived from the stack's name, where the note sits (its operation, `stack`

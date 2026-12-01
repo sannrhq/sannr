@@ -19,11 +19,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
   `budget_min` uses the same measure. A batch refusal carries every held
   step's `notes_digest` with its notes, so the `notes: { omitted: true }`
   form is gone. Notes are bounded when they are written instead: every note,
-  stack fact and account fact longer than 8,192 characters is refused with
-  `NOTE_TOO_LONG`, on every path, and nothing is saved. A stored note already
-  over that length (edited by hand or saved by an older version) stays valid;
-  a request delivers at most its first 8,192 characters and names the cut
-  (`NOTE_CUT`) with the `show` command that prints all of it. The cut is taken
+  stack fact and account fact longer than 8,192 characters is refused on
+  every path, and nothing is saved. Most paths answer `NOTE_TOO_LONG`; a
+  retirement or a Workbench supersession answers `NOTE_REVIEW_TEXT_INVALID`,
+  and a stack fact saved through `api_context_record` keeps its 1,000-character
+  limit. A stored note already over 8,192 characters (edited by hand or saved
+  by an older version) stays valid; a request delivers it cut, with a line
+  naming the cut (`NOTE_CUT`) and the `show` command that prints all of it, at
+  most 8,192 characters in all. An account fact stored over 16,384 characters
+  is still withheld whole at reading (`ACCOUNT_NOTE_WITHHELD`). The cut is taken
   after configured credentials are masked and never divides a mask. Notes
   that `learn` writes show the base URL and redirect paths up to 2,000
   characters each, marked as shortened, so they always fit. Five stack

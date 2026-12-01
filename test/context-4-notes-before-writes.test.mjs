@@ -1665,3 +1665,35 @@ test('CONTEXT-4 a refused redirect at API_BUDGET=100 carries the destination\'s 
   assert.ok(budgetTokens(out) <= 100 || out.budget_min);
   assert.deepEqual(f.counted(), ['POST /orders-api/legacy-orders'], 'only the redirecting request was sent');
 });
+
+// A10: a stored note over the limit is cut once, to at most 8,192 characters
+// with its cut line, and the paths that cut twice (a known carried inside a
+// batch refusal or a refused redirect) leave it exactly as the first cut made it.
+test('CONTEXT-4 a stored over-long note is cut once and carried unchanged by a batch refusal and a refused redirect', async t => {
+  const f = await fixture(t);
+  await f.json('note', '--stack', 'orders', 'POST /legacy-orders', 'The legacy route forwards to orders. marker-source-legacy', '--json');
+  const file = fixtureContextFile(f.root, 'orders');
+  const store = JSON.parse(readFileSync(file, 'utf8'));
+  const entry = store.operations['POST /orders'];
+  const long = `${TEXT.post} ${'x'.repeat(12000)} marker-long-end`;
+  entry.notes[entry.notes.indexOf(TEXT.post)] = long;
+  delete entry.note_integrity;
+  baselineNoteHistory(entry);
+  writeFileSync(file, JSON.stringify(store));
+  const single = await request(f, { method: 'POST', path: '/orders', body: {} });
+  assert.equal(single.error?.code, 'WRITE_HELD_FOR_NOTES', JSON.stringify(single.error));
+  const once = single.known.notes[1];
+  assert.ok(once.length <= 8192 && once.startsWith(TEXT.post) && once.includes('\n[NOTE_CUT:') && !once.includes('marker-long-end'), `${once.length}`);
+  const digest = single.error.details.notes_digest;
+
+  const batch = await request(f, { requests: [{ id: 'create', method: 'POST', path: '/orders', body: {} }] });
+  assert.equal(batch.error?.code, 'WRITE_HELD_FOR_NOTES', JSON.stringify(batch.error));
+  assert.deepEqual(batch.error.details.known[digest].notes, [TEXT.fact, once], 'the batch refusal carries the note as the first cut made it');
+
+  const legacy = (await f.mcp('api_note_context', { operation: 'POST /legacy-orders', stack: 'orders' })).notes_digest;
+  const redirected = await request(f, { method: 'POST', path: '/legacy-orders', body: {}, notes_digest: legacy });
+  assert.equal(redirected.error?.code, 'NOTES_HOLD_REDIRECT_REFUSED', JSON.stringify(redirected.error));
+  assert.deepEqual(redirected.error.details.known[redirected.error.details.notes_digest].notes, [TEXT.fact, once],
+    'the refused redirect carries the destination\'s note as the first cut made it');
+  assert.deepEqual(f.counted(), ['POST /orders-api/legacy-orders']);
+});

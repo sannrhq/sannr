@@ -3,13 +3,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createFixtureStack } from './helpers/stack-fixture.mjs';
 import { resolveStack } from '../lib/stacks.mjs';
 import { HOME_ENV_NAME } from '../lib/brand.mjs';
 import { budgetTokens, budgetView } from '../lib/budget-measure.mjs';
+import { getNoteEntry } from '../lib/note-key.mjs';
+import { baselineNoteHistory } from '../lib/note-history.mjs';
 
 async function fixture(t, { scheme = 'bearer:ACCOUNT_FIXTURE_TOKEN', budget = 16000, off = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'account-facts-client-'));
@@ -137,6 +139,28 @@ test('CONTEXT-2b a protocol call at API_BUDGET=100 keeps its account facts whole
   assert.deepEqual(records(out).map(row=>row.text).sort(),[...texts].sort());
   assert.equal(out.known.account_facts.shown,2);
   assert.ok(Buffer.byteLength(JSON.stringify(budgetView(out)))<=400||out.budget_min);
+});
+
+
+// A11: an account fact stored over the write limit (edited by hand or saved
+// by an older version) is delivered cut to at most 8,192 characters; one over
+// 16,384 characters is withheld whole at reading and named, as before.
+test('CONTEXT-2b stored account facts over the limit: cut up to 16,384 characters, withheld whole beyond it',async t=>{
+  const f=await fixture(t);
+  const edit=(saved,text)=>{const file=join(f.root,saved.file),store=JSON.parse(readFileSync(file,'utf8'));
+    const entry=getNoteEntry(store,saved.key);entry.notes[entry.notes.length-1]=text;delete entry.note_integrity;baselineNoteHistory(entry);
+    writeFileSync(file,JSON.stringify(store));};
+  edit(f.note('Placeholder fact one.'),`Long account fact. ${'a'.repeat(12000)} marker-account-end`);
+  const out=await f.request();
+  assert.equal(out.status,200);
+  const [cut]=records(out);
+  assert.ok(cut.text.startsWith('Long account fact.')&&cut.text.length<=8192&&cut.text.includes('\n[NOTE_CUT:')&&!cut.text.includes('marker-account-end'),`${cut.text.length}`);
+  assert.match(cut.text,/Read all of it with .*show --stack one --env local --scope account\.\]$/u);
+  edit({...f.note('Placeholder fact two.'),},`Very long account fact. ${'b'.repeat(17000)}`);
+  const withheld=await f.request();
+  assert.ok(!records(withheld).some(row=>row.text.startsWith('Very long account fact.')),'the fact over 16,384 characters is not delivered');
+  assert.ok(withheld.known.account_facts.issues?.includes('ACCOUNT_NOTE_WITHHELD'),JSON.stringify(withheld.known.account_facts));
+  t.diagnostic(JSON.stringify({ records: records(withheld).map(row=>row.text.length), total: withheld.known.account_facts.total, shown: withheld.known.account_facts.shown, issues: withheld.known.account_facts.issues }));
 });
 
 
