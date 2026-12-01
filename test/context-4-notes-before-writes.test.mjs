@@ -383,17 +383,22 @@ test('CONTEXT-4 saved run on the CLI is held like request and sent with --notes-
   assert.deepEqual(f.counted(), ['POST /orders-api/orders']);
 });
 
-test('CONTEXT-4 api_note_context at a small byte cap stays within it, keeps the digest and dates every record it returns', async t => {
+test('CONTEXT-4 api_note_context at a small byte cap shows every note and fact whole, bounds the rest, keeps the digest and dates every record', async t => {
   const f = await fixture(t);
   await f.json('note', '--stack', 'orders', 'POST /orders', TEXT.post, '--json');
   const full = await f.mcp('api_note_context', { operation: 'POST /orders', stack: 'orders' });
   const records = value => [...(value.note_context?.records ?? []), ...(value.stack_facts?.records ?? [])];
   for (const max_bytes of [512, 900]) {
     const small = await f.mcp('api_note_context', { operation: 'POST /orders', stack: 'orders', max_bytes });
-    assert.ok(Buffer.byteLength(JSON.stringify(small)) <= max_bytes, `${max_bytes}: ${JSON.stringify(small)}`);
+    // L9 (brief of November 30, 2026, round 2): max_bytes bounds the answer
+    // apart from the notes and stack facts, which the digest covers and the
+    // answer always shows whole.
+    const { note_context: _notes, stack_facts: _facts, ...rest } = small;
+    assert.ok(Buffer.byteLength(JSON.stringify(rest)) <= max_bytes, `${max_bytes}: ${JSON.stringify(rest)}`);
     assert.equal(small.notes_digest, full.notes_digest);
     for (const record of records(small)) for (const field of ['written_at', 'last_confirmed_at', 'confirmations']) assert.ok(Object.hasOwn(record, field), field);
-    assert.ok(records(small).length < records(full).length ? Object.values(small.omissions ?? {}).some(Boolean) || small.note_context?.omitted || small.stack_facts?.omitted : true, 'trimmed records are counted');
+    assert.deepEqual(records(small).map(row => row.id), records(full).map(row => row.id), 'every note and fact is shown');
+    assert.equal(small.note_context.omitted, 0); assert.equal(small.stack_facts.omitted, 0);
   }
   assert.ok(records(full).length >= 2);
   for (const record of records(full)) assert.equal(typeof record.confirmations, 'number');

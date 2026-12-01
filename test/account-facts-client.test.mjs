@@ -97,13 +97,14 @@ test('CONTEXT-2b header, query, Basic and OAuth credential references deliver an
     });
 });
 
-test('CONTEXT-2b account-fact caps and a small request budget preserve exact recovery and changed-credential warning',async t=>{
+test('CONTEXT-2b a small request budget delivers every account fact with exact recovery and the changed-credential warning',async t=>{
   const f=await fixture(t,{budget:650});
   for(let n=0;n<8;n++)f.note(`Trial account restriction ${n}: ${'Read the account permission configuration. '.repeat(8)}`);
   f.rotate();const out=await f.request({capture_context:false});
   const receipt=out.known?.account_facts;assert.ok(receipt,'fact-only context survives compaction');
   assert.equal(receipt.total,8);assert.equal(receipt.shown,receipt.records?.length??0);
-  assert.equal(receipt.omitted,8-receipt.shown);assert.ok(receipt.omitted>0);
+  // No count limit on a request: every fact is shown and none is omitted.
+  assert.equal(receipt.shown,8);assert.equal(receipt.omitted,0);
   assert.match(receipt.show_command,/show --stack one --env local --scope account/);
   assert.ok(records(out).some(row=>row.credential_state==='changed')||receipt.credential_changed>0,'omissions must not erase credential drift');
   assert.ok(budgetTokens(out)<=650 || out.budget_min,'budget is bounded or names mandatory minimum');
@@ -124,7 +125,7 @@ test('CONTEXT-2b protocol requests receive labeled account facts and preserve th
   assert.equal(records(await f.request({...args,path:f.origin+'/sibling/rpc'})).length,0);
   for(let n=0;n<8;n++)f.note(`RPC account limit ${n}: ${'Use the trial project. '.repeat(15)}`);
   f.rotate();const small=await f.request(args);const receipt=small.known?.account_facts;
-  assert.equal(receipt.total,9);assert.equal(receipt.omitted,9-receipt.shown);
+  assert.equal(receipt.total,9);assert.equal(receipt.shown,9);assert.equal(receipt.omitted,0);
   assert.match(receipt.show_command,/show --stack one --env local --scope account/);
   assert.ok(receipt.credential_changed>0);assert.ok(budgetTokens(small)<=800||small.budget_min);
 });
@@ -172,12 +173,14 @@ test('CONTEXT-2b an in-flight credential rotation is compared with the credentia
   assert.equal(records(await f.request())[0]?.credential_state,'changed','next dispatch sees rotated file');
 });
 
-test('CONTEXT-2b a refused request keeps bounded account recovery instead of unbounded private notes',async t=>{
+test('CONTEXT-2b a refused request keeps every account fact, with its recovery command, inside the budget measure',async t=>{
   const f=await fixture(t,{budget:500});
   for(let n=0;n<8;n++)f.note(`Account limit ${n}: ${'Read account permission settings. '.repeat(20)}`);
   f.rotate();const out=await f.request({headers:{authorization:'Bearer literal-synthetic-value'}});
   assert.equal(out.mode,'refused');assert.equal(out.known.account_facts.total,8);
-  assert.ok(out.known.account_facts.omitted>0);assert.ok(out.known.account_facts.credential_changed>0);
+  // No count limit on a request (brief of November 30, 2026, L1 and L3).
+  assert.equal(out.known.account_facts.shown,8);assert.equal(out.known.account_facts.omitted,0);assert.equal(records(out).length,8);
+  assert.ok(out.known.account_facts.credential_changed>0);
   assert.match(out.known.account_facts.show_command,/show --stack one --env local --scope account/);
   assert.ok(budgetTokens(out)<=500||out.budget_min);
 });
@@ -199,4 +202,21 @@ test('CONTEXT-2b an unreadable account store is named without changing the reque
     assert.match(out.known.account_facts.show_command,/show --stack one --env local --scope account/);
     assert.equal(JSON.stringify(out).includes('not valid private data'),false);
   }
+});
+
+test('LT3: more than five account facts are all delivered on HTTP, on a refusal before sending and on JSON-RPC',async t=>{
+  const f=await fixture(t,{budget:100});
+  const texts=Array.from({length:12},(_,n)=>`Account fact ${n}: this credential reaches the trial tier only. marker-account-${n}`);
+  for(const text of texts)f.note(text);
+  const check=(out,label)=>{
+    assert.deepEqual(records(out).map(row=>row.text).sort(),[...texts].sort(),`${label}: ${JSON.stringify(out.known?.account_facts)}`);
+    assert.equal(out.known.account_facts.total,12,label);assert.equal(out.known.account_facts.shown,12,label);
+    assert.equal(out.known.account_facts.omitted,0,label);
+    assert.match(out.known.account_facts.show_command,/show --stack one --env local --scope account/,label);
+  };
+  check(await f.request({capture_context:false}),'HTTP read');
+  const refused=await f.request({headers:{authorization:'Bearer literal-synthetic-value'}});
+  assert.equal(refused.mode,'refused');check(refused,'refused before sending');
+  const rpc=await f.request({protocol:'jsonrpc',path:'/rpc',rpc:{method:'account.read',id:'probe'}});
+  check(rpc,'JSON-RPC');
 });

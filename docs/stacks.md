@@ -321,9 +321,10 @@ grant-based context reads retain their existing boundary. Private evidence can c
 values; Git ignore rules do not protect copied or uploaded folders.
 
 Stack-wide lessons use `sannr note --stack <name> --scope stack "<lesson>"`.
-Use `--operations "METHOD /path"` to restrict a lesson. The first five applicable
-facts precede operation notes on requests, with an omission count and an exact
-`show --stack` command for the rest. See [note history](note-history.md) for
+Use `--operations "METHOD /path"` to restrict a lesson. Every applicable fact
+precedes operation notes on requests. There is no count limit; a fact is bounded
+when it is written (8,192 characters). The receipt names the exact `show --stack`
+command. See [note history](note-history.md) for
 supersession, evidence, query and mixed-version behavior.
 
 Stack summaries expose `counts.evidence_classes` with one current class per

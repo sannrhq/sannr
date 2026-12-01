@@ -30,8 +30,18 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
   is still withheld whole at reading (`ACCOUNT_NOTE_WITHHELD`). The cut is taken
   after configured credentials are masked and never divides a mask. Notes
   that `learn` writes show the base URL and redirect paths up to 2,000
-  characters each, marked as shortened, so they always fit. Five stack
-  facts and five account facts per request stay the limit.
+  characters each, marked as shortened, so they always fit. There is no count
+  limit on a request: every applicable stack fact and every account fact for
+  the account is delivered on every path (HTTP, protocol, a held write, a held
+  batch step, a refusal before anything is sent, the CLI and MCP), and a held
+  write shows the same facts its `notes_digest` covers. The receipts keep
+  `total`, `shown`, `omitted` and `show_command`; `omitted` is 0 except when a
+  stack-fact history needs review. `api_note_context` shows everything the
+  `notes_digest` it hands out covers: every saved note for the operation and
+  every applicable stack fact, whole. It no longer stops at 5 facts or 100
+  notes, and `max_bytes` now bounds only the rest of the answer. `context
+  query` shows every applicable stack fact, within its byte bound. What bounds
+  a note is its length when written: 8,192 characters.
 - A saved note now keeps one name through its corrections. Every note has an
   `identifier`, computed on read from its stack, place and first revision; a
   `--supersedes` correction is the next revision of the same note, and every

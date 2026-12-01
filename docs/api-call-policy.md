@@ -299,7 +299,7 @@ operation it found and gives no digest.
   operation's. The refusal gives the destination's `notes_digest` only with
   the destination's notes: `error.details.known`, keyed by that digest,
   carries what a write held at the destination carries (its notes and its
-  stack's applicable facts, with the same caps and receipts), alone and as a
+  stack's applicable facts, all of them, with the same receipts), alone and as a
   batch step's result; the result's own `known` stays the context of the
   operation the request reached. When the destination's knowledge cannot be
   carried (stack facts withheld until reviewed), the refusal gives no digest

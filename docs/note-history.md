@@ -436,8 +436,10 @@ immutable note identity and integrity baseline. Older clients (0.1.0-alpha.10)
 read the file and keep this field during ordinary writes, but do not deliver
 stack facts; upgrade them to receive stack facts. No migration is required.
 
-Requests put up to five applicable stack facts before operation notes in `known`.
-The receipt counts omitted facts and names the exact `show --stack` command.
+Requests put every applicable stack fact before operation notes in `known`.
+There is no count limit on a request. The receipt gives the total, the number
+shown and the exact `show --stack` command; `omitted` is 0 unless the history
+needs review. A fact is bounded when it is written: 8,192 characters.
 Managed stack sections put those facts first without changing operation lines.
 Changed or malformed stack history withholds its facts from requests until
 reviewed; an edited operation list must not silently broaden applicability.
@@ -484,9 +486,10 @@ have separate histories: omitting `--shared` later does not remove or demote an
 existing shared claim. Keep `--shared` when correcting or reconfirming that
 shared record; an explicit private write may coexist with it.
 
-Requests return up to five facts matching their stack, environment and credential
+Requests return every fact matching their stack, environment and credential
 reference, labeled as account facts with the authored date and linked evidence.
-Omitted facts retain their count and the exact scoped `show` command.
+There is no count limit on a request. The receipt gives the total and the exact
+scoped `show` command.
 A retained observation supports only the request recorded in that environment;
 it does not prove an account tier or permission explanation. No account facts
 are inferred or accepted automatically.

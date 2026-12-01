@@ -523,6 +523,7 @@
     "test/name-registration.test.mjs",
     "test/name-state.test.mjs",
     "test/native-platform.test.mjs",
+    "test/no-fact-count-limit.test.mjs",
     "test/node-runtime.test.mjs",
     "test/node-version.test.mjs",
     "test/note-evidence.test.mjs",

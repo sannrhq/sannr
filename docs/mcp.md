@@ -548,9 +548,11 @@ already sent named. `api_note_context`
 returns the same `notes_digest` for the operation it reads (a concrete path
 reads the saved operation a request to it reaches, as `show` does), and each
 note record it returns carries `written_at`, `last_confirmed_at` (null when
-never confirmed) and `confirmations`. The whole answer stays within
-`max_bytes`; the digest is always present, and records that do not fit are
-counted as omitted. A topic search returns the same three fields on each note
+never confirmed) and `confirmations`. The answer shows everything the digest
+covers: every saved note for the operation and every stack fact that applies
+to it, whole, with no count limit. `max_bytes` bounds the rest of the answer
+(observations, issues and metadata), not the notes, the facts or their
+receipts, and never drops the digest; what it leaves out of the rest is counted. A topic search returns the same three fields on each note
 and no digest: a write needs the digest of its own operation.
 `api_saved_requests` run takes the
 same `notes_digest`. See
@@ -573,7 +575,8 @@ API_CONTRACT. Stack names in the tool description are a startup inventory;
 routing reads updated files on each call. Knowledge remains in the repository.
 
 `api_note_context` reads active operation notes with the Workbench closed:
-provide `operation`, optional `stack`, and optional `max_bytes` (512–1048576).
+provide `operation`, optional `stack`, and optional `max_bytes` (512–1048576),
+which bounds the answer apart from the notes and stack facts.
 Given `search` (topic text) in place of `operation`, it is the topic lookup
 that `context search` runs: operation notes, stack facts, shared account facts,
 scoped observation lessons and registered reference files, across stacks
