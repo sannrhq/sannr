@@ -39,9 +39,18 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
   stack-fact history needs review. `api_note_context` shows everything the
   `notes_digest` it hands out covers: every saved note for the operation and
   every applicable stack fact, whole. It no longer stops at 5 facts or 100
-  notes, and `max_bytes` now bounds only the rest of the answer. `context
-  query` shows every applicable stack fact, within its byte bound. What bounds
-  a note is its length when written: 8,192 characters.
+  notes, and `max_bytes` now bounds only the rest of the answer. A damaged
+  observation entry no longer hides the saved notes, and a secret-shaped
+  record is shown as the placeholder a request shows. If the answer cannot
+  show everything the digest covers, it carries no digest and says so
+  (`notes_digest_withheld`, code `NOTES_DIGEST_NOT_SHOWN`). One exception, as
+  before: when the stack facts were changed outside the tool, they are
+  withheld until reviewed, both here and on a held write, while the digest
+  still covers them and a write sent with it goes through. `context query`
+  shows every applicable stack fact, within its byte bound. `show --scope
+  account` prints every account fact. A cut note never ends on half of a
+  surrogate pair. What bounds a note is its length when written: 8,192
+  characters.
 - A saved note now keeps one name through its corrections. Every note has an
   `identifier`, computed on read from its stack, place and first revision; a
   `--supersedes` correction is the next revision of the same note, and every

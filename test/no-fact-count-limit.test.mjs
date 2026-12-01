@@ -365,3 +365,80 @@ test('LT9: 25 stack facts on a JSON-RPC call and a GraphQL query are all in know
   const graphql = await f.request({ protocol: 'graphql', path: '/graphql', graphql: { document: 'query { item { id } }' } }, '100');
   assertEveryFact(graphql.known, 25, 'GraphQL query');
 });
+
+// Round 3 (L12, L15, L16): the read tool shows the hold's own list, or hands
+// out no digest.
+const OPERATION_NOTES = Array.from({ length: 3 }, (_, n) => `Write lesson ${n + 1}. marker-write-${n + 1}`);
+async function damagedReadMatchesHold(f, label) {
+  const { read, held } = await readAndHold(f);
+  assert.deepEqual([...texts(read.note_context?.records)].sort(), [...OPERATION_NOTES].sort(), `${label}: all saved notes shown`);
+  assert.equal(held.error.details.notes, 3);
+  assert.ok(read.issues.some(issue => issue.code === 'CONTEXT_INVALID'), `${label}: ${JSON.stringify(read.issues)}`);
+  const sent = await f.request({ method: 'POST', path: '/write', body: { title: 'x' }, notes_digest: read.notes_digest });
+  assert.equal(sent.status, 201, JSON.stringify(sent.error));
+}
+
+test('L12: an observation entry whose identity does not validate hides no saved note from api_note_context', async t => {
+  const f = await fixture(t, { count: 2, operations: { 'POST /write': history(OPERATION_NOTES) } });
+  const ctx = JSON.parse(readFileSync(f.store, 'utf8'));
+  ctx.api_context = { v: 1, operations: { 'not-an-id': { identity: { nonsense: true }, observations: [], omitted_observations: 0 } } };
+  writeFileSync(f.store, JSON.stringify(ctx));
+  await damagedReadMatchesHold(f, 'damaged identity');
+});
+
+test('L12: an over-long observation history for the operation read hides no saved note from api_note_context', async t => {
+  const f = await fixture(t, { count: 2, operations: { 'POST /write': history(OPERATION_NOTES) } });
+  // A real capture gives the operation a valid entry; it is then made too long by hand.
+  const held = await f.request({ method: 'POST', path: '/write', body: { title: 'x' } });
+  const sent = await f.request({ method: 'POST', path: '/write', body: { title: 'x' }, notes_digest: held.error.details.notes_digest });
+  assert.equal(sent.status, 201, JSON.stringify(sent.error));
+  const ctx = JSON.parse(readFileSync(f.store, 'utf8'));
+  const [id, entry] = Object.entries(ctx.api_context.operations).find(([, value]) => value.identity.operation === 'POST /write');
+  entry.observations = Array.from({ length: 25 }, () => structuredClone(entry.observations[0]));
+  ctx.api_context.operations[id] = entry;
+  writeFileSync(f.store, JSON.stringify(ctx));
+  await damagedReadMatchesHold(f, 'over-long history');
+});
+
+test('L12: an answer that cannot show everything its digest covers carries no digest and names why', async t => {
+  const f = await fixture(t, { count: 2, operations: { 'POST /write': history(OPERATION_NOTES) } });
+  const { readNoteContext } = await import('../lib/note-review-actions.mjs');
+  const { notesDigestFor, resolveStoredOperation } = await import('../lib/client.mjs');
+  const target = { operation: 'POST /write', stack: 'fixture' };
+  const previous = process.env.API_CONTEXT_DIR;
+  process.env.API_CONTEXT_DIR = f.root;
+  t.after(() => { if (previous === undefined) delete process.env.API_CONTEXT_DIR; else process.env.API_CONTEXT_DIR = previous; });
+  const whole = readNoteContext(f.root, target, { notesDigestFor, resolveStoredOperation });
+  assert.match(whole.notes_digest ?? '', /^notes:v1:/u, JSON.stringify(whole.notes_digest_withheld));
+  // The same answer checked against a list naming one more note than it shows.
+  const wider = input => { const resolved = resolveStoredOperation(input);
+    return { ...resolved, knowledge: { ...resolved.knowledge, covers: { ...resolved.knowledge.covers,
+      notes: [...resolved.knowledge.covers.notes, `sha256:${'0'.repeat(64)}`] } } }; };
+  const partial = readNoteContext(f.root, target, { notesDigestFor, resolveStoredOperation: wider });
+  assert.equal(partial.notes_digest, undefined);
+  assert.equal(partial.notes_digest_withheld.code, 'NOTES_DIGEST_NOT_SHOWN');
+  assert.equal(partial.note_context.records.length, 3);
+});
+
+test('L15: a secret-shaped saved note is shown by api_note_context as the placeholder a request shows', async t => {
+  const secretShaped = ['Write lesson with password', 'synthetic-value-123'].join('=');
+  const f = await fixture(t, { count: 2, operations: { 'POST /write': history([...OPERATION_NOTES, secretShaped]) } });
+  const { read, held } = await readAndHold(f);
+  assert.equal(read.note_context.records.length, 4);
+  assert.equal(held.error.details.notes, 4);
+  assert.ok(texts(read.note_context.records).has('[withheld: secret-shaped metadata]'));
+  assert.ok(!JSON.stringify(read).includes('synthetic-value-123'));
+});
+
+test('L16: a stored note of 4,200 emoji is cut without ending on half of a surrogate pair, at most 8,192 in all', async t => {
+  for (const note of ['\u{1F600}'.repeat(4200), `a${'\u{1F600}'.repeat(4200)}`]) {
+    const f = await fixture(t, { count: 0, stackFacts: history([]), operations: { 'GET /items/{id}': history([note]) } });
+    const result = await f.request({ path: '/items/42', capture_context: false });
+    const [cut] = result.known.notes;
+    assert.ok(cut.length <= 8192, `${cut.length}`);
+    const kept = cut.slice(0, cut.indexOf('\n[NOTE_CUT:'));
+    const last = kept.charCodeAt(kept.length - 1);
+    assert.ok(!(last >= 0xD800 && last <= 0xDBFF), 'no lone high surrogate at the cut');
+    assert.ok(note.startsWith(kept));
+  }
+});

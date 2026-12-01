@@ -3745,7 +3745,7 @@ function showAccountFacts(argv) {
       }
     } else die("SHOW_OPTION_INVALID", "Account facts use --scope account, --env, --human, --history or --json; they do not take an operation.");
   }
-  const projection = typedNoteDates(readAccountFacts(repoRoot(), { scope, history: argv.includes("--history"), maxFacts: 100 }));
+  const projection = typedNoteDates(readAccountFacts(repoRoot(), { scope, history: argv.includes("--history"), maxFacts: Infinity }));
   const report = { stack: scope.stack, environment: scope.config.name, scope: "account", ...projection };
   if (argv.includes("--human")) {
     console.log(`Account facts: ${terminalText(scope.stack)} / ${terminalText(scope.config.name)}. Authored account guidance, not API-wide truth.`);
@@ -3757,7 +3757,6 @@ function showAccountFacts(argv) {
       for (const evidence of fact.evidence ?? []) console.log(`    Evidence ${terminalText(evidence.run_id)}: attachment-time state ${terminalText(evidence.state)}; current receipt availability not checked. This link does not verify the explanation.`);
     }
     if (!projection.records.length) console.log("  No applicable account facts.");
-    if (projection.omitted) console.log(`Omitted ${projection.omitted} account fact(s). ${terminalText(projection.show_command)}`);
     for (const issue of projection.issues ?? []) console.log(`  ${terminalText(issue.code ?? issue)}: account history or confirmation needs attention.`);
   } else console.log(JSON.stringify(report, null, 1));
   if (projection.issues?.length) process.exitCode = 1;

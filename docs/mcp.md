@@ -550,7 +550,13 @@ reads the saved operation a request to it reaches, as `show` does), and each
 note record it returns carries `written_at`, `last_confirmed_at` (null when
 never confirmed) and `confirmations`. The answer shows everything the digest
 covers: every saved note for the operation and every stack fact that applies
-to it, whole, with no count limit. `max_bytes` bounds the rest of the answer
+to it, whole, with no count limit. A damaged observation entry does not hide
+them, and a secret-shaped record is shown as the placeholder a request shows.
+If the answer cannot show everything the digest covers, it carries no digest
+and names why in `notes_digest_withheld` (code `NOTES_DIGEST_NOT_SHOWN`). One
+exception: when the stack facts were changed outside the tool, they are
+withheld until reviewed, here and on a held write, and the digest still covers
+them, so a write sent with it goes through. `max_bytes` bounds the rest of the answer
 (observations, issues and metadata), not the notes, the facts or their
 receipts, and never drops the digest; what it leaves out of the rest is counted. A topic search returns the same three fields on each note
 and no digest: a write needs the digest of its own operation.

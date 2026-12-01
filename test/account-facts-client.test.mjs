@@ -220,3 +220,24 @@ test('LT3: more than five account facts are all delivered on HTTP, on a refusal 
   const rpc=await f.request({protocol:'jsonrpc',path:'/rpc',rpc:{method:'account.read',id:'probe'}});
   check(rpc,'JSON-RPC');
 });
+
+test('L14: show --scope account prints every one of 105 account facts, with and without --history, as a request delivers them',async t=>{
+  const f=await fixture(t,{budget:100});
+  const texts=Array.from({length:105},(_,n)=>`Account fact ${n}: this credential reaches the trial tier only. marker-show-${n}`);
+  for(const text of texts)f.note(text);
+  const delivered=await f.request({capture_context:false});
+  assert.equal(records(delivered).length,105);
+  const cli=new URL('../bin/cli.mjs',import.meta.url).pathname;
+  const env={PATH:process.env.PATH,HOME:join(f.root,'home'),[HOME_ENV_NAME]:join(f.root,'machine'),API_CONTEXT_DIR:f.root,API_FRICTION_OFF:'1',NO_COLOR:'1',SANNR_TELEMETRY:'0',DO_NOT_TRACK:'1'};
+  for(const extra of [[],['--history']]){
+    const run=spawn(process.execPath,[cli,'show','--stack','one','--env','local','--scope','account','--json',...extra],{cwd:f.root,env,stdio:['ignore','pipe','pipe']});
+    let stdout='';run.stdout.on('data',b=>stdout+=b);await once(run,'close');
+    const shown=JSON.parse(stdout);
+    assert.deepEqual(shown.records.map(row=>row.text).sort(),[...texts].sort(),extra.join(' '));
+    assert.equal(shown.omitted,0);
+    const human=spawn(process.execPath,[cli,'show','--stack','one','--env','local','--scope','account','--human',...extra],{cwd:f.root,env,stdio:['ignore','pipe','pipe']});
+    let text='';human.stdout.on('data',b=>text+=b);await once(human,'close');
+    for(const fact of texts)assert.ok(text.includes(fact),`${extra.join(' ')}: ${fact}`);
+    assert.doesNotMatch(text,/Omitted/u);
+  }
+});
