@@ -48,9 +48,12 @@ A stack can have an `origin`: a UUID stored in `origin.json` beside its
 `stack.json` and shown by `sannr stacks --json`. It gets one in exactly two
 ways:
 
-- When this version creates the stack, with `stack add`, `connect`, or
-  `init`/`start` with a contract: a random UUID, so two stacks created
-  separately have different ones.
+- When this version creates the stack, with `stack add`, `connect`,
+  `init`/`start` with a contract, or an `import` with `--environment-file`
+  or `--environment-name` that finds no stack under the name: a random UUID,
+  so two stacks created separately have different ones. An import that
+  changes a stack that already exists leaves its origin as it is, including
+  none.
 - When `stack import` installs it: its source's origin (see the import
   section below). Copies of one source stack, such as two imports under
   `--as`, and forks of the repository that holds it share that origin.

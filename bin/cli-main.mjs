@@ -4791,7 +4791,12 @@ async function prepareEnvironmentWrites(root, plan, valuesFiles = []) {
   }
 }
 function writeEnvironmentFiles(root, plan) {
-  if (plan.stackPlan) { writeStackDocument(plan.stackPlan); console.log(`wrote ${plan.stackPlan.stackFile}`); }
+  if (plan.stackPlan) {
+    const written = writeStackDocument(plan.stackPlan);
+    console.log(`wrote ${written.stackFile}`);
+    // A stack this import created gets its origin with its first stack.json.
+    if (written.originFile) console.log(`wrote ${written.originFile}`);
+  }
   for (const template of plan.templates) {
     const path = join(root, LAYOUT.collection, plan.stack, template.path);
     safeOutputPath(dirname(path), { directory: true });
