@@ -14,6 +14,7 @@ import { createMcpSession } from '../lib/mcp-transport.mjs';
 import { createFixtureStack, fixtureContextFile } from './helpers/stack-fixture.mjs';
 import { baselineNoteHistory } from '../lib/note-history.mjs';
 import { operationId } from '../lib/operation-context.mjs';
+import { budgetTokens } from '../lib/budget-measure.mjs';
 
 // CONTEXT-4: saved notes arrive before a hand-issued write, and saving a note
 // that is already saved confirms it. The fixture is built through the
@@ -107,7 +108,7 @@ async function fixture(t, { production = false } = {}) {
   const mcpDefault = (name, args) => mcpWith({ API_BUDGET: undefined }, name, args);
   const counted = () => seen.splice(0);
   const show = async op => json('show', '--stack', 'orders', op);
-  return { root, env, origin, cli, json, mcp, mcpDefault, counted, show, git };
+  return { root, env, origin, cli, json, mcp, mcpDefault, mcpWith, counted, show, git };
 }
 const request = (f, args) => f.mcp(TOOL_NAME, { stack: 'orders', ...args });
 const noteRecord = (detail, text) => detail.note_projection.records.find(record => record.text === text);
@@ -382,17 +383,22 @@ test('CONTEXT-4 saved run on the CLI is held like request and sent with --notes-
   assert.deepEqual(f.counted(), ['POST /orders-api/orders']);
 });
 
-test('CONTEXT-4 api_note_context at a small byte cap stays within it, keeps the digest and dates every record it returns', async t => {
+test('CONTEXT-4 api_note_context at a small byte cap shows every note and fact whole, bounds the rest, keeps the digest and dates every record', async t => {
   const f = await fixture(t);
   await f.json('note', '--stack', 'orders', 'POST /orders', TEXT.post, '--json');
   const full = await f.mcp('api_note_context', { operation: 'POST /orders', stack: 'orders' });
   const records = value => [...(value.note_context?.records ?? []), ...(value.stack_facts?.records ?? [])];
   for (const max_bytes of [512, 900]) {
     const small = await f.mcp('api_note_context', { operation: 'POST /orders', stack: 'orders', max_bytes });
-    assert.ok(Buffer.byteLength(JSON.stringify(small)) <= max_bytes, `${max_bytes}: ${JSON.stringify(small)}`);
+    // L9 (brief of November 30, 2026, round 2): max_bytes bounds the answer
+    // apart from the notes and stack facts, which the digest covers and the
+    // answer always shows whole.
+    const { note_context: _notes, stack_facts: _facts, ...rest } = small;
+    assert.ok(Buffer.byteLength(JSON.stringify(rest)) <= max_bytes, `${max_bytes}: ${JSON.stringify(rest)}`);
     assert.equal(small.notes_digest, full.notes_digest);
     for (const record of records(small)) for (const field of ['written_at', 'last_confirmed_at', 'confirmations']) assert.ok(Object.hasOwn(record, field), field);
-    assert.ok(records(small).length < records(full).length ? Object.values(small.omissions ?? {}).some(Boolean) || small.note_context?.omitted || small.stack_facts?.omitted : true, 'trimmed records are counted');
+    assert.deepEqual(records(small).map(row => row.id), records(full).map(row => row.id), 'every note and fact is shown');
+    assert.equal(small.note_context.omitted, 0); assert.equal(small.stack_facts.omitted, 0);
   }
   assert.ok(records(full).length >= 2);
   for (const record of records(full)) assert.equal(typeof record.confirmations, 'number');
@@ -636,32 +642,27 @@ test('CONTEXT-4 a batch step the production guard refuses is reported as that re
   assert.deepEqual(f.counted(), []);
 });
 
-test('CONTEXT-4 a batch refusal carries one capped known per operation and stays within the budget', async t => {
+test('CONTEXT-4 a batch refusal carries one capped known per operation at every budget', async t => {
   const f = await fixture(t);
   for (let i = 0; i < 26; i++)
     await f.json('note', '--stack', 'orders', 'POST /orders', `Synthetic lesson ${i}: ${'an order line with a long explanation of a fixture behaviour '.repeat(4)}marker-many-${i}`, '--alongside', '--json');
   const steps = Array.from({ length: 5 }, (_, i) => ({ id: `s${i}`, method: 'POST', path: '/orders', body: {} }));
   const truth = (await f.mcp('api_note_context', { operation: 'POST /orders', stack: 'orders' })).notes_digest;
-  // At 2,000 the one operation's notes do not fit: no step carries a digest
-  // and none appears anywhere (N5). At 16,000 they fit: one known, keyed by
-  // the digest every step names, holding the last note.
-  for (const [budget, fitsHere] of [['2000', false], ['16000', true]]) {
+  // Saved notes are outside the response budget (decision 0037): at 2,000
+  // and at 16,000 alike there is one known, keyed by the digest every step
+  // names, holding the last note. What the budget still counts fits, or the
+  // refusal names its minimum.
+  for (const budget of ['2000', '16000']) {
     const out = await f.cli(['request', 'envelope', JSON.stringify({ stack: 'orders', requests: steps })], { API_BUDGET: budget });
     const held = out.value;
     assert.equal(held.error.code, 'WRITE_HELD_FOR_NOTES', out.stdout + out.stderr);
     const keys = Object.keys(held.error.details.known);
     const listed = held.error.details.held_steps;
     assert.equal(listed.length, 5);
-    if (fitsHere) {
-      assert.deepEqual(keys, [truth]);
-      assert.ok(listed.every(step => step.notes_digest === truth && step.known === truth), JSON.stringify(listed));
-      assert.match(JSON.stringify(held.error.details.known[truth]), /marker-many-25/u);
-    } else {
-      assert.deepEqual(keys, []);
-      assert.ok(listed.every(step => step.notes_digest === undefined && step.notes?.omitted === true), JSON.stringify(listed));
-      assert.ok(!JSON.stringify(held).includes(truth), 'no digest without its notes');
-    }
-    assert.ok(Buffer.byteLength(JSON.stringify(held)) <= Number(budget) * 4, `refusal is ${Buffer.byteLength(JSON.stringify(held))} bytes`);
+    assert.deepEqual(keys, [truth]);
+    assert.ok(listed.every(step => step.notes_digest === truth && step.known === truth), JSON.stringify(listed));
+    assert.match(JSON.stringify(held.error.details.known[truth]), /marker-many-25/u);
+    assert.ok(budgetTokens(held) <= Number(budget) || held.budget_min, `refusal measures ${budgetTokens(held)} tokens`);
     assert.deepEqual(f.counted(), []);
   }
 });
@@ -1347,7 +1348,7 @@ function checkDigestsHaveNotes(refusal, texts, truth) {
   }
   return left.map(step => step.id);
 }
-test('CONTEXT-4 at the default budget a batch refusal gives a digest only with its notes, a step left out carries none, and after a read both steps send once', async t => {
+test('CONTEXT-4 at the default budget a batch refusal gives every held step its digest with its notes, long notes included, and resending with them sends both steps once', async t => {
   const f = await fixture(t);
   const texts = { create: 'marker-orders-post', patch: 'marker-orders-patch' };
   const batch = digests => ({ stack: 'orders', requests: [
@@ -1356,7 +1357,7 @@ test('CONTEXT-4 at the default budget a batch refusal gives a digest only with i
   const truthNow = async () => ({
     create: (await f.mcpDefault('api_note_context', { operation: 'POST /orders', stack: 'orders' })).notes_digest,
     patch: (await f.mcpDefault('api_note_context', { operation: 'PATCH /orders/{id}', stack: 'orders' })).notes_digest });
-  // Two one-line notes (with the stack fact), then notes that cannot fit.
+  // Two one-line notes (with the stack fact), then long notes that once did not fit.
   for (const round of ['one-line', 'long']) {
     if (round === 'long') for (let i = 0; i < 6; i++) for (const op of ['POST /orders', 'PATCH /orders/{id}'])
       await f.json('note', '--stack', 'orders', op, `Synthetic long ${op} lesson ${i}: ${'a fixture explanation that takes room in the refusal '.repeat(6)}marker-long-${i}`, '--alongside', '--json');
@@ -1366,7 +1367,8 @@ test('CONTEXT-4 at the default budget a batch refusal gives a digest only with i
     assert.deepEqual(f.counted(), []);
     assert.deepEqual(held.error.details.held_steps.map(step => step.id), ['create', 'patch']);
     const left = checkDigestsHaveNotes(held, texts, truth);
-    if (round === 'long') assert.ok(left.length >= 1, 'at least one step is left out at the default budget');
+    // Decision 0037: notes are outside the budget, so no held step is left out.
+    assert.deepEqual(left, [], 'every held step carries its notes and its digest at the default budget');
     // Each step left out is read with api_note_context, which gives the digest.
     const digests = Object.fromEntries(held.error.details.held_steps.map(step => [step.id, step.notes_digest]));
     for (const id of left) digests[id] = truth[id];
@@ -1598,4 +1600,105 @@ test('CONTEXT-4 without the GraphQL package a batch with a mutation is refused u
   assert.equal(batch.attempted, 0);
   assert.deepEqual(batch.error?.details?.held_steps?.map(step => [step.id, step.code]), [['cancel', 'NOTES_TARGET_UNRESOLVED']], JSON.stringify(batch));
   assert.ok(!JSON.stringify(batch).includes('notes:v1:'), 'no digest is offered');
+});
+
+// Decision 0037 (T4, T5, T6): saved notes are outside the response budget, so
+// a tiny API_BUDGET never takes a note or its digest out of a refusal or an
+// answer.
+test('CONTEXT-4 at API_BUDGET=100 a held write and a batch with two held steps carry their notes and digests, and resending with them sends', async t => {
+  const f = await fixture(t);
+  const small = (name, args) => f.mcpWith({ API_BUDGET: '100' }, name, args);
+  const single = await small(TOOL_NAME, { stack: 'orders', method: 'POST', path: '/orders', body: {} });
+  assert.equal(single.error?.code, 'WRITE_HELD_FOR_NOTES', JSON.stringify(single));
+  assert.deepEqual(single.known.notes, [TEXT.fact, TEXT.post]);
+  const digest = single.error.details.notes_digest;
+  assert.match(digest, /^notes:v1:/u);
+  assert.ok(budgetTokens(single) <= 100 || single.budget_min);
+  assert.deepEqual(f.counted(), []);
+  const sent = await small(TOOL_NAME, { stack: 'orders', method: 'POST', path: '/orders', body: {}, notes_digest: digest });
+  assert.equal(sent.ok, true, JSON.stringify(sent));
+  assert.deepEqual(f.counted(), ['POST /orders-api/orders']);
+
+  const batch = digests => ({ stack: 'orders', requests: [
+    { id: 'create', method: 'POST', path: '/orders', body: {}, ...(digests ? { notes_digest: digests.create } : {}) },
+    { id: 'patch', method: 'PATCH', path: '/orders/1', body: {}, ...(digests ? { notes_digest: digests.patch } : {}) }] });
+  const held = await small(TOOL_NAME, batch());
+  assert.equal(held.error?.code, 'WRITE_HELD_FOR_NOTES', JSON.stringify(held));
+  assert.deepEqual(f.counted(), []);
+  const steps = held.error.details.held_steps;
+  assert.deepEqual(steps.map(step => step.id), ['create', 'patch']);
+  for (const [step, text] of [[steps[0], TEXT.post], [steps[1], TEXT.patch]]) {
+    assert.match(step.notes_digest ?? '', /^notes:v1:/u, JSON.stringify(step));
+    assert.equal(step.notes, undefined, 'no step says its notes were omitted');
+    assert.deepEqual(held.error.details.known[step.notes_digest].notes, [TEXT.fact, text]);
+  }
+  assert.ok(budgetTokens(held) <= 100 || held.budget_min);
+  const resent = await small(TOOL_NAME, batch(Object.fromEntries(steps.map(step => [step.id, step.notes_digest]))));
+  assert.equal(resent.ok, true, JSON.stringify(resent.error ?? resent.results?.map(row => row.error)));
+  assert.deepEqual(f.counted(), ['POST /orders-api/orders', 'PATCH /orders-api/orders/1']);
+});
+
+test('CONTEXT-4 a GraphQL call at API_BUDGET=100 keeps its saved notes', async t => {
+  const f = await fixture(t);
+  const out = await f.mcpWith({ API_BUDGET: '100' }, TOOL_NAME, { stack: 'orders', protocol: 'graphql', path: '/graphql', graphql: { document: 'query { order { id } }' } });
+  assert.equal(out.status, 200, JSON.stringify(out));
+  assert.ok(out.known?.notes?.includes(TEXT.fact), JSON.stringify(out.known));
+  assert.equal(out.known.stack_facts.shown, 1);
+  assert.ok(budgetTokens(out) <= 100 || out.budget_min);
+  assert.deepEqual(f.counted(), ['POST /orders-api/graphql']);
+});
+
+test('CONTEXT-4 a request refused before anything is sent keeps the operation\'s notes at API_BUDGET=100', async t => {
+  const f = await fixture(t);
+  const out = await f.mcpWith({ API_BUDGET: '100' }, TOOL_NAME, { stack: 'orders', method: 'GET', path: '/orders/1', headers: { authorization: 'Bearer literal-synthetic-value' } });
+  assert.equal(out.mode, 'refused', JSON.stringify(out));
+  assert.deepEqual(out.known?.notes, [TEXT.fact, TEXT.get], JSON.stringify(out.known));
+  assert.ok(budgetTokens(out) <= 100 || out.budget_min);
+  assert.deepEqual(f.counted(), []);
+});
+
+test('CONTEXT-4 a refused redirect at API_BUDGET=100 carries the destination\'s notes under the digest it gives', async t => {
+  const f = await fixture(t);
+  await f.json('note', '--stack', 'orders', 'POST /legacy-orders', 'The legacy route forwards to orders. marker-source-legacy', '--json');
+  const small = (name, args) => f.mcpWith({ API_BUDGET: '100' }, name, args);
+  const legacy = (await small('api_note_context', { operation: 'POST /legacy-orders', stack: 'orders' })).notes_digest;
+  const out = await small(TOOL_NAME, { stack: 'orders', method: 'POST', path: '/legacy-orders', body: {}, notes_digest: legacy });
+  assert.equal(out.error?.code, 'NOTES_HOLD_REDIRECT_REFUSED', JSON.stringify(out));
+  const digest = out.error.details.notes_digest;
+  assert.match(digest, /^notes:v1:/u);
+  assert.deepEqual(out.error.details.known[digest].notes, [TEXT.fact, TEXT.post]);
+  assert.ok(budgetTokens(out) <= 100 || out.budget_min);
+  assert.deepEqual(f.counted(), ['POST /orders-api/legacy-orders'], 'only the redirecting request was sent');
+});
+
+// A10: a stored note over the limit is cut once, to at most 8,192 characters
+// with its cut line, and the paths that cut twice (a known carried inside a
+// batch refusal or a refused redirect) leave it exactly as the first cut made it.
+test('CONTEXT-4 a stored over-long note is cut once and carried unchanged by a batch refusal and a refused redirect', async t => {
+  const f = await fixture(t);
+  await f.json('note', '--stack', 'orders', 'POST /legacy-orders', 'The legacy route forwards to orders. marker-source-legacy', '--json');
+  const file = fixtureContextFile(f.root, 'orders');
+  const store = JSON.parse(readFileSync(file, 'utf8'));
+  const entry = store.operations['POST /orders'];
+  const long = `${TEXT.post} ${'x'.repeat(12000)} marker-long-end`;
+  entry.notes[entry.notes.indexOf(TEXT.post)] = long;
+  delete entry.note_integrity;
+  baselineNoteHistory(entry);
+  writeFileSync(file, JSON.stringify(store));
+  const single = await request(f, { method: 'POST', path: '/orders', body: {} });
+  assert.equal(single.error?.code, 'WRITE_HELD_FOR_NOTES', JSON.stringify(single.error));
+  const once = single.known.notes[1];
+  assert.ok(once.length <= 8192 && once.startsWith(TEXT.post) && once.includes('\n[NOTE_CUT:') && !once.includes('marker-long-end'), `${once.length}`);
+  const digest = single.error.details.notes_digest;
+
+  const batch = await request(f, { requests: [{ id: 'create', method: 'POST', path: '/orders', body: {} }] });
+  assert.equal(batch.error?.code, 'WRITE_HELD_FOR_NOTES', JSON.stringify(batch.error));
+  assert.deepEqual(batch.error.details.known[digest].notes, [TEXT.fact, once], 'the batch refusal carries the note as the first cut made it');
+
+  const legacy = (await f.mcp('api_note_context', { operation: 'POST /legacy-orders', stack: 'orders' })).notes_digest;
+  const redirected = await request(f, { method: 'POST', path: '/legacy-orders', body: {}, notes_digest: legacy });
+  assert.equal(redirected.error?.code, 'NOTES_HOLD_REDIRECT_REFUSED', JSON.stringify(redirected.error));
+  assert.deepEqual(redirected.error.details.known[redirected.error.details.notes_digest].notes, [TEXT.fact, once],
+    'the refused redirect carries the destination\'s note as the first cut made it');
+  assert.deepEqual(f.counted(), ['POST /orders-api/legacy-orders']);
 });

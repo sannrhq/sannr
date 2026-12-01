@@ -97,6 +97,8 @@ to inspect and reconcile context, not a schema verdict or a new lesson: record a
 scoped correction with `api_context_record` when the evidence warrants it.
 Small response budgets shorten the notice and name omitted details; a requested
 budget below the remaining response minimum is reported with `budget_min`.
+Saved notes, stack and account facts and their receipts are not counted
+against the budget; they are bounded when they are written.
 
 HTTP failures before a response is received are reported through the existing
 error path; this capture bridge does not create a shared observation for them.
@@ -191,14 +193,12 @@ operation it found and gives no digest.
   input). Nothing is sent before a hold the client can know before the batch
   runs; it predicts nothing a captured value decides. One refusal, `WRITE_HELD_FOR_NOTES` with `attempted: 0`, lists
   every held step in `error.details.held_steps` (index, phase, id, code,
-  operation and, where its notes are shown, `notes_digest`), with one capped `known` per distinct
-  operation in `error.details.known` keyed by digest; the whole refusal stays
-  within the token budget. A refusal gives a step's `notes_digest` only with
-  that step's notes: a held step whose notes do not fit is still listed with
-  its code and operation, but its digest appears nowhere in the refusal, and
-  its `notes` (`omitted: true`) says how to read them: `api_note_context` or
-  `show` for an HTTP operation, which return the notes and the digest
-  together, or the step sent on its own for a protocol call. Resend the batch
+  operation and `notes_digest`), with one capped `known` per distinct
+  operation in `error.details.known` keyed by digest. A refusal gives a
+  step's `notes_digest` only with that step's notes, and at every token budget
+  it carries both: saved notes and their receipts are outside the budget.
+  The rest of each `known` stays under the budget; if the refusal still does
+  not fit, it names its measured minimum in `budget_min`. Resend the batch
   with each step carrying its own `notes_digest`.
   - The pre-check gives the run's own refusal, before anything is sent and
     with no digest offered for the step, for this named list, from the
@@ -299,7 +299,7 @@ operation it found and gives no digest.
   operation's. The refusal gives the destination's `notes_digest` only with
   the destination's notes: `error.details.known`, keyed by that digest,
   carries what a write held at the destination carries (its notes and its
-  stack's applicable facts, with the same caps and receipts), alone and as a
+  stack's applicable facts, all of them, with the same receipts), alone and as a
   batch step's result; the result's own `known` stays the context of the
   operation the request reached. When the destination's knowledge cannot be
   carried (stack facts withheld until reviewed), the refusal gives no digest

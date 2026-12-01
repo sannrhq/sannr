@@ -29,6 +29,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { HOME_ENV_NAME, TOOL_NAME } from "../lib/brand.mjs";
+import { budgetTokens } from "../lib/budget-measure.mjs";
 import { CONTEXT_FILE } from "../lib/context.mjs";
 import { emptyRegistry, loadRegistry, registerRepo, saveRegistry, grant as addGrant } from "../lib/registry.mjs";
 
@@ -572,11 +573,11 @@ test("a cross-enriched envelope carries the provider file's content and nothing 
 
 // --- 7. budget symmetry under provider-inflated knowledge ----------------------
 
-test("an oversized known block is trimmed symmetrically local and cross, with withholding named", async () => {
+test("an oversized known block is measured symmetrically local and cross, and its notes arrive whole in both", async () => {
   const home = freshHome();
-  // 60 notes ~55 chars each: far past a 300-token budget on its own. Both
-  // delivery arms must apply the same cheapest-value-first known trim rather
-  // than letting a provider inflate every matching consumer envelope.
+  // 60 notes ~55 chars each: far past a 300-token budget on its own. Saved
+  // notes are outside the budget (decision 0037), so both arms deliver every
+  // note whole and apply the same rule to what the budget still counts.
   const notes = Array.from({ length: 60 }, (_, i) =>
     `note ${i}: the pagination cursor invalidates after use ${i}`);
   const a = repo({ name: "storefront", ops: { "GET /big-local": op({ notes }) } });
@@ -597,39 +598,27 @@ test("an oversized known block is trimmed symmetrically local and cross, with wi
     assert.equal(cross.env.status, 200);
     assert.equal(local.env.status, 200);
     for (const [label, env] of [["cross", cross.env], ["local", local.env]]) {
-      assert.ok((env.known?.notes?.length ?? 0) < notes.length, `${label}: oversized notes must be trimmed`);
-      assert.ok(env.known?.withheld?.notes > 0, `${label}: trimmed notes must be reported as withheld`);
+      assert.deepEqual(env.known?.notes, notes, `${label}: every note arrives whole`);
+      assert.equal(env.known?.withheld?.notes, undefined, `${label}: no note is withheld`);
       assert.equal(env.known?.note_history?.state, 'unbaselined');
       assert.ok(env.known.note_history.issues.some(issue => issue.code === 'NOTE_BASELINE_MISSING'));
-      assert.ok(cross.text.length <= BUDGET * 4 && local.text.length <= BUDGET * 4,
-        `${label}: known trimming must keep the whole envelope within budget`);
+      assert.ok(budgetTokens(env) <= BUDGET || env.budget_min,
+        `${label}: what the budget counts stays within it, or the minimum is named`);
     }
     assert.equal(cross.env.known?.from?.repo, "billing-api");
 
-    // Identical trim rule and grading, with provenance allowed to consume
-    // extra budget: the shared prefix survives in both arms, while the
-    // provenance-bearing arm may withhold additional tail notes.
+    // Identical rule and grading on both sides under the same pressure.
     const { from, op: crossOp, ...crossRest } = cross.env.known;
     const { op: localOp, ...localRest } = local.env.known;
     assert.equal(crossRest.confidence, localRest.confidence);
     assert.equal(crossRest.verified_at, localRest.verified_at);
-    const sharedNotes = Math.min(crossRest.notes?.length ?? 0, localRest.notes?.length ?? 0);
-    assert.deepEqual((crossRest.notes ?? []).slice(0, sharedNotes), (localRest.notes ?? []).slice(0, sharedNotes),
-      "the same cheapest-value-first note prefix must survive in both arms");
-
-    // Same trim ladder applied to both sides under the same pressure: neither
-    // arm can escape the cap or silently drop the reason it trimmed.
     assert.equal(JSON.stringify(cross.env.data), JSON.stringify(local.env.data),
       "budget pressure must trim the payload identically");
     assert.equal(Boolean(cross.env.discovery?.truncated), Boolean(local.env.discovery?.truncated));
-    assert.ok(cross.env.known.withheld.notes >= local.env.known.withheld.notes,
-      "the provenance-bearing arm may withhold more, never less, under equal pressure");
-
-    // And the wire difference is the provenance block alone (plus op-name
-    // difference), within a small tolerance.
-    const provenance = JSON.stringify({ from: cross.env.known.from }).length;
+    // Provenance is outside the budget with the notes, so the two arms
+    // measure the same apart from the operation name.
     const opDelta = Math.abs(crossOp.length - localOp.length);
-    assert.ok(Math.abs(cross.text.length - local.text.length) <= provenance + opDelta + 16,
-      `cross ${cross.text.length} vs local ${local.text.length} chars should differ only by provenance (${provenance})`);
+    assert.ok(Math.abs(budgetTokens(cross.env) - budgetTokens(local.env)) <= Math.ceil(opDelta / 4) + 4,
+      `cross ${budgetTokens(cross.env)} vs local ${budgetTokens(local.env)} tokens should measure alike`);
   } finally { s.close(); await f.close(); }
 });

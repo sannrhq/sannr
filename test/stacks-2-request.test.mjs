@@ -10,6 +10,7 @@ import { createMcpSession } from '../lib/mcp-transport.mjs';
 import { HOME_ENV_NAME, TOOL_NAME } from '../lib/brand.mjs';
 import { createFixtureStack, fixtureContextFile } from './helpers/stack-fixture.mjs';
 import { buildApiMapModel } from '../lib/api-map.mjs';
+import { budgetTokens } from '../lib/budget-measure.mjs';
 
 const packageRoot = fileURLToPath(new URL('../', import.meta.url));
 const op = 'GET /users';
@@ -291,7 +292,7 @@ test('Requests receive only their operation code locations, capped and disabled 
   const off = passed(await request({ ...f, env: { ...f.env, API_CONTEXT_OFF: '1' } }, '/users', ['--stack', 'beta']));
   assert.equal(off.known, null);
   const bounded = passed(await request({ ...f, env: { ...f.env, API_BUDGET: '500' } }, '/users', ['--stack', 'beta']));
-  assert.ok(Math.ceil(JSON.stringify(bounded).length / 4) <= 500 || bounded.budget_min);
+  assert.ok(budgetTokens(bounded) <= 500 || bounded.budget_min);
   if (!bounded.known?.code) assert.ok(bounded.known?.withheld?.code || bounded.known?.withheld?.known);
 });
 

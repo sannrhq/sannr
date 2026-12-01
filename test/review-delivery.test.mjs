@@ -186,7 +186,11 @@ test('a clone with no browser or private runs receives the same active review da
   const undated = context => ({ ...context, records: context.records.map(({ written_at: _w, last_confirmed_at: _l, confirmations: _c, ...rest }) => rest) });
   assert.deepEqual(queried.note_context, undated(cloned.note_context));
   const bounded = await mcp(clone, 'api_note_context', { operation: OP, stack: 'fixture', max_bytes: 512 });
-  assert.ok(bounded.note_context?.omitted > 0 || bounded.omissions.notes > 0, 'small budgets count omitted notes, never strip review labels');
+  // L9 (brief of November 30, 2026, round 2): a small max_bytes never drops a
+  // note the digest covers, and every note keeps its review label.
+  assert.deepEqual(bounded.note_context.records.map(row => row.id), cloned.note_context.records.map(row => row.id), 'small budgets keep every note');
+  assert.equal(bounded.note_context.omitted, 0);
+  assert.ok(bounded.note_context.records.every(row => row.review?.label), 'never strip review labels');
 });
 
 test('only a later covering complete run contradicts trust, and its ledger comparison survives a clone', async t => {
@@ -244,7 +248,10 @@ test('only a later covering complete run contradicts trust, and its ledger compa
   assert.ok(!JSON.stringify(read).includes('PRIVATE_VALUE_NOT_FOR_CONTEXT'));
   assert.ok(!clone.raw().includes('PRIVATE_VALUE_NOT_FOR_CONTEXT'));
   const small = await mcp(clone, 'api_note_context', { operation: OP, stack: 'fixture', max_bytes: 512 });
-  assert.ok(Buffer.byteLength(JSON.stringify(small)) <= 540, 'the public query honors its byte budget plus the no-request receipt');
+  // The byte budget bounds the answer apart from the notes and stack facts (L9).
+  const { note_context: _notes, stack_facts: _facts, ...rest } = small;
+  assert.ok(Buffer.byteLength(JSON.stringify(rest)) <= 540, 'the public query honors its byte budget plus the no-request receipt');
+  assert.equal(small.note_context.records.length, read.note_context.records.length, 'every note is shown');
 });
 
 test('ordinary MCP requests retain bounded review labels and capture later covering contradictions', async t => {
@@ -335,7 +342,8 @@ test('authored correction conflicts have an executable retirement path and prose
   const prose = await ok(f, ['note', OP, 'This corrects the earlier pagination advice.', '--alongside', '--basis', 'documentation', '--source', source]);
   const batch = await ok(f, ['review', OP, '--note', old.note_id, '--note', correction.note_id, '--note', prose.note_id,
     '--decision', 'trusted', '--by', 'Reviewer', '--actor', 'person', '--limits', 'as documented']);
-  assert.deepEqual(batch.held_back, [{ note_id: old.note_id, code: 'NOTE_REVIEW_REPLACED', replacement: correction.note_id }]);
+  assert.deepEqual(batch.held_back, [{ note_id: old.note_id, code: 'NOTE_REVIEW_REPLACED', replacement: correction.note_id,
+    identifier: batch.held_back[0]?.identifier, revision: 1 }]);
   const before = f.raw(), shown = await ok(f, ['show', OP]);
   const linked = shown.note_projection.records.find(row => row.id === correction.note_id);
   assert.deepEqual(linked.corrections, [{ note_id: old.note_id }]);
