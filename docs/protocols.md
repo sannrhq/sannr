@@ -564,17 +564,57 @@ sannr context repair --stack billing --json
 
 The preview returns the file's `digest` and proposed actions. An otherwise valid
 history longer than 20 observations keeps its last 20 entries in append order
-and adds the removed count to `omitted_observations`. Other invalid entries are
-quarantined by removing them from active history only after backing up the entire
-original file. Original observation IDs, evidence references, unknown fields and
-note history are preserved in the backup. Whole-store format/version damage
-requires manual inspection and is not automatically repaired.
+and adds the removed count to `omitted_observations`. When that count is
+missing, it starts from 0; when it is present and invalid, the entry is
+quarantined. Other invalid entries are quarantined by removing them from active
+history only after backing up the entire original file. Each action names the
+entry that failed validation and acts on that entry only, never on a valid entry
+for the same operation. Original observation IDs, evidence references, unknown
+fields and note history are preserved in the backup. Whole-store format/version
+damage requires manual inspection and is not automatically repaired.
+
+Before it removes anything, the repair checks every claim in what it would
+remove against what it keeps for the same operation:
+
+- Each lesson of a removed observation is the same when the same text (spaces
+  aside) is a lesson of a kept observation, a saved note for the operation or a
+  stack fact that applies to it.
+- For each saved note and stack fact that applies, the kinds of contradiction
+  (`status`, `error-code`) the removed observations hold are the same when kept
+  observations hold them too. This is the comparison a request uses.
+
+An entry whose identity does not validate has no known operation, so all of its
+lessons are at risk. Only an observation that passes validation by itself is
+read. Others supply no claim and no text; the preview counts them as
+`unreadable_observations`. The preview's `claims` gives the number checked, the
+number that are the same, and up to 50 claims at risk with the count of the
+rest. Each lesson at risk is shown as saved lessons are shown, with credential
+values masked, and says it comes from history that failed validation and is not
+evidence. Each claim at risk names what to do next: run the operation again,
+save the lesson as a note, or accept the loss. After a note is saved, preview
+again.
 
 Apply the reviewed preview using its exact digest:
 
 ```sh
 sannr context repair --stack billing --apply --if-digest sha256:<preview-digest>
 ```
+
+When nothing is at risk, the apply goes ahead. When a claim is at risk, the
+apply is refused with `CONTEXT_REPAIR_CLAIMS_AT_RISK` and the same list in
+`error.details.claims`, unless you add `--accept-claims`. Then the apply goes
+ahead and its output lists the dropped claims in `claims_dropped`. A refused
+apply (a malformed or stale digest, nothing to repair, or claims at risk)
+changes no file.
+
+Each apply adds one record per action to `api_context.repairs` in the knowledge
+file, newest last, keeping the newest 20: when, the action, the operation id, the
+validated identity when there is one, how many observations were removed, how many
+claims were dropped, and the digest of the backup. Later writes keep the list.
+`doctor` names the count and the latest repair in its `operation-context` row and
+stays PASS when the structure is valid. A damaged list is a `doctor` warning and
+never blocks a read or a request; the next apply keeps the records that still
+validate. The preview lists recorded repairs in `recorded_repairs`.
 
 The normal write lock protects the read and update. A changed file requires a new
 preview. Before changing it, recovery writes the original bytes to an exclusive

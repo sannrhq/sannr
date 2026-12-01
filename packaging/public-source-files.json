@@ -337,6 +337,7 @@
     "test/context-4-notes-before-writes.test.mjs",
     "test/context-concurrency.test.mjs",
     "test/context-freshness.test.mjs",
+    "test/context-repair-claims.test.mjs",
     "test/context.test.mjs",
     "test/cross-context-qa.test.mjs",
     "test/cross-context.test.mjs",

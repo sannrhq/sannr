@@ -76,8 +76,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
   changing `ok`. New `context repair --stack <name>` previews a recovery and
   writes nothing; `--apply --if-digest <digest>` applies it after an exclusive
   private backup of the original file. A history over 20 observations keeps
-  its last 20; any other invalid entry is removed from the committed file and
-  kept only in that backup. A response with a status of 400 or more now
+  its last 20, counting the rest from 0 when the count is missing; any other
+  invalid entry is removed from the committed file and kept only in that
+  backup. Each action names the entry that failed validation and acts on that
+  entry only. Before it removes anything, the repair checks each lesson and
+  each saved-note contradiction in what it would remove against what it keeps.
+  When something is at risk, the preview lists it and the apply is refused
+  with `CONTEXT_REPAIR_CLAIMS_AT_RISK` unless `--accept-claims` is given. A
+  refused apply changes no file. Each apply leaves a record in
+  `api_context.repairs` (the newest 20), which `doctor` names. A response with a status of 400 or more now
   carries `provider_error`: the provider's `code`, `type` and `message`,
   bounded, read from a JSON body's top level or its `error` object, with
   configured credentials removed before anything is shortened. On such a
