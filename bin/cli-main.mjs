@@ -9,7 +9,7 @@
 // No execution happens in `init`. `learn` executes GET/HEAD only, never writes.
 
 import { codePathWithheld, forOperationCode, withCodeLocations } from '../lib/code-locations.mjs';
-import { accessSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -17,24 +17,27 @@ import { createHash } from "node:crypto";
 import {
   CONTEXT_FILE as LEGACY_CONTEXT_FILE, MAX_CONTEXT_BYTES, readContract, operationsFrom, responseSchema, mapSourceFiles,
   sourceFileFor, emptyContext, loadContext, loadContextSnapshot, inspectContext,
-  saveContext, saveContextNote, acceptNoteHistory, inspectNoteHistory, baselineNoteHistory, indexOf,
+  saveContext, saveContextNote, confirmContextNote, acceptNoteHistory, inspectNoteHistory, baselineNoteHistory, indexOf,
   freshnessFor, learnFromResponse, promotionPreview, liveContractDigest,
   noOperationsReason, provenanceStamp, ageReason, activeNotes,
   recordReachabilityFailure, recordLearnFailure, mergeVerifiedEntry,
 } from "../lib/context.mjs";
 import { noteEntries, noteKeyLabel, validNoteOperations } from "../lib/note-key.mjs";
+import { noteRevisionView } from "../lib/note-history.mjs";
 import { recordNoteReview, retireNote, noteReviewFailure } from '../lib/note-review-actions.mjs';
 import { reviewError, validateReviewActor } from '../lib/note-reviews.mjs';
 import { readAccountFacts, writeAccountFact } from "../lib/account-facts.mjs";
 import { contextFileFor, currentStackScope, withStackScope } from "../lib/stack-scope.mjs";
 import { projectPathProblem as setupPathProblem } from "../lib/connect.mjs";
-import { stackCatalog, resolveStack, stackScope, createStack, planStack, stackNameFromTitle, isBuiltinStack, isBuiltinFeedbackTarget, assertWritableStack } from "../lib/stacks.mjs";
+import { stackCatalog, resolveStack, stackScope, createStack, planStack, stackNameFromTitle, isBuiltinStack, isBuiltinFeedbackTarget, assertWritableStack, stackOrigin } from "../lib/stacks.mjs";
 import { detectFirstStack, stackNameFromHost } from "../lib/first-stack.mjs";
+import { importRecord, parseImportSource, openImportSource, planImport, applyImport, importReceipt } from "../lib/stack-import.mjs";
 import { resolveConfig, authReadiness, credentialEnvironment, FALLBACK_BASE_URL, BUILTIN_DEFAULTS } from "../lib/config.mjs";
 import { parseAuthReference } from "../lib/auth-reference.mjs";
 import {
   PRODUCT, CLI_NAME, MCP_SERVER_KEY, LEGACY_MCP_SERVER_KEYS, LEGACY_SKILL_NAMES, POINTER_BEGIN, POINTER_END, HOME_ENV_NAME, NPM_PACKAGE,
   CI_TARBALL_BASENAME, CI_WORKFLOW_BASENAME, GRAPH_MANIFEST_BASENAME, FEEDBACK_STACK_NAME, CONTEXT_BASENAME,
+  TELEMETRY_ENV_NAME, PROSE_PRODUCT_TITLE,
 } from "../lib/brand.mjs";
 import { loadRegistry, saveRegistry, registerRepo, resolveRef, registryPath,
   grant as addGrant, revoke as dropGrant, crossLookup } from "../lib/registry.mjs";
@@ -66,19 +69,21 @@ import { safeMcpValue } from "../lib/mcp-facts.mjs";
 import { renderMcpReport } from "../lib/mcp-report.mjs";
 import { inspectedToolFor, renderInlineMcp } from "../lib/mcp-delivery.mjs";
 import { blockText, blockCode, hasCommentMarkup, assertManagedBody, BLOCK_TEXT_MAX } from "../lib/block-text.mjs";
-import { registeredContextTools, renderInheritedLessons, renderStackContext } from "../lib/pointer-context.mjs";
+import { registeredContextTools } from "../lib/pointer-context.mjs";
+import { lookupTopic } from "../lib/topic-lookup.mjs";
+import { addReference, removeReference, loadReferences, REFERENCES_FILE, MAX_REFERENCE_BYTES } from "../lib/references.mjs";
 import { safeOutputPath as inspectOutputPath, writeOutputFile } from '../lib/output-path.mjs';
 import { auditMcpDeclarations } from "../lib/mcp-audit.mjs";
 import { resolveOutputPath } from "../lib/output-path.mjs";
 import { evidenceDirectory, retainViewModel, writeViewFile, secretOnPage } from "../lib/view-records.mjs";
-import { buildApiMapModel, renderApiMapHtml, renderApiMapText, apiMapSummary, selectContractFile } from "../lib/api-map.mjs";
+import { buildApiMapModel, renderApiMapHtml, renderApiMapText, apiMapSummary, selectContractFile, mergeWithheld } from "../lib/api-map.mjs";
 import { setupGuidance, setupReceipt, renderSetupReceipt } from "../lib/onboarding.mjs";
 import { installPointerSentence, doctorSummaryLine, renderDoctorZen } from "../lib/install-voice.mjs";
 import { doctorTargetUrl, queryDoctorObservation, recordDoctorObservation, renderDoctorObservation } from "../lib/doctor-observation.mjs";
 import { currentSetupBinding } from "../lib/setup-binding.mjs";
 import { planSetupContract } from "../lib/setup-contract.mjs";
 import { emptyApiDiscoveryNext, emptyContractDiscoveryNext } from '../lib/discovery-guidance.mjs';
-import { captureOperationContext, queryOperationContext, migrateOperationContext } from "../lib/operation-context.mjs";
+import { captureOperationContext, queryOperationContext, migrateOperationContext, inspectOperationContext, latestRepairApply, presentRepairIssue, recordedRepairs, repairOperationContext } from "../lib/operation-context.mjs";
 import { contextCommandError } from "../lib/context-errors.mjs";
 import { backfillKeySources, renderKeySourceReport } from "../lib/key-source-evidence.mjs";
 import { importedClaimBindings, prepareImportedTestClaims, saveImportedTestClaims,
@@ -86,10 +91,11 @@ import { importedClaimBindings, prepareImportedTestClaims, saveImportedTestClaim
 import { resolveNoteEvidence } from '../lib/note-evidence.mjs';
 import { noteBasisStamp, NOTE_BASIS_KINDS } from '../lib/note-basis.mjs';
 import { noteDataText, noteCorrectionConflicts, NOTE_DATA_MEANING, decorateNoteRecord } from '../lib/note-projection.mjs';
+import { noteConfirmationView, confirmationLine, typedNoteDates, writtenDate, NOTE_DATE_ISSUE } from '../lib/note-confirmations.mjs';
 import { loadNoteReadContext, reviewLaneSummary, reviewAuthorSummary } from '../lib/note-read-model.mjs';
 import { configuredHttpContracts, loadHttpContract, httpContractMountInfo } from '../lib/http-operation-context.mjs';
 import { showObservationSummary, observationConfidence } from '../lib/show-observations.mjs';
-import { planPointers, refreshNotePointers, inspectPointerFiles, pointerPathProblem, writableDestinationProblem, containsMachineLocalPath } from '../lib/note-pointers.mjs';
+import { planPointers, refreshNotePointers, stackRefreshLines, stackRefreshAdvice, inspectPointerFiles, pointerPathProblem, writableDestinationProblem, containsMachineLocalPath, printableOperationKey } from '../lib/note-pointers.mjs';
 import { stacksMigrationRequired } from '../lib/stack-migration-state.mjs';
 import { readDraftNote, markDraftNoteAccepted } from '../lib/draft-notes.mjs';
 import { stackEvidenceClasses, formatEvidenceClassCounts, evidenceClass, projectKnownNotes, rankNoteRecords } from '../lib/evidence-confidence.mjs';
@@ -99,6 +105,7 @@ function requireStackMigrationBeforeWriting(root) {
   if (refusal) die(refusal.code, refusal.message, refusal.command);
 }
 
+import { cliStart, noticeText, printOnNotice, takeConnectNotice, telemetryStatus, telemetryShow, telemetryOff, telemetryOn, telemetryReset, renderStatus, renderShow } from '../lib/telemetry.mjs';
 import { LAYOUT, LEGACY_LAYOUT, layoutFor, planLayout, ensureLayout, inspectLayoutReadme, legacyLayoutEntries, migrateLayout, projectedLayoutFiles } from "../lib/layout.mjs";
 
 const PACKAGE_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -316,16 +323,117 @@ async function cmdProtocol(argv) {
   if (!stackCatalog(repoRoot()).stacks.length && !isBuiltinStack(input.stack))
     selectRequestConfig(repoRoot(), environment ?? input.environment);
   if (environment !== undefined) input.environment = environment;
-  const { apiRequest, runEnvelope, transportError } = await import("../lib/client.mjs");
+  const { apiRequest, runEnvelope, transportFailure, missingCredentialWarnings } = await import("../lib/client.mjs");
   let result;
   try { result = Object.hasOwn(input, "requests") ? await runEnvelope(input, { initiator: "cli.protocol" }) : await apiRequest(input, { initiator: "cli.protocol" }); }
-  catch (error) { result = { ok: false, error: transportError(error), attempted: error.requestAttempts ?? 0 }; }
+  catch (error) { result = transportFailure(error, { ok: false, attempted: error.requestAttempts ?? 0 }); }
   console.log(JSON.stringify(result, null, 1));
+  for (const line of missingCredentialWarnings(result)) console.error(line);
   process.exitCode = result.ok ? 0 : 1;
+}
+
+// Registered reference files (lib/references.mjs). The registry holds paths,
+// titles and stacks, never file text; registering or removing one refreshes
+// managed blocks that already exist.
+function refreshReferencePointers(root) {
+  const saved = "The reference registry was saved";
+  const retry = `The reference registry is saved. Fix the named file, then run ${CLI_NAME} connect to refresh the managed instructions.`;
+  const catalog = stackCatalog(root);
+  let pointers;
+  if (!catalog.stacks.length) pointers = refreshNotePointers(root, retry, { saved, onlyWithBlock: true });
+  else {
+    const name = catalog.defaults.default_stack ?? catalog.stacks.map(row => row.name).sort()[0];
+    pointers = refreshStackPointers(root, () => stackScope(root, { stack: name }), saved);
+  }
+  if (pointers.state !== "failed") return pointers;
+  // The same advice the stack commands give, in reference wording.
+  return { ...pointers, retry, failures: pointers.failures.map(failure => ({ ...failure,
+    next: (failure.next ?? stackRefreshAdvice(failure, CLI_NAME)).replaceAll("the stack change is saved", "the reference registry is saved")
+      .replaceAll("The stack change is saved", "The reference registry is saved") })) };
+}
+function cmdReference(argv) {
+  const [, action, ...rest] = argv;
+  const usage = `Use: ${CLI_NAME} reference add <path> --title "<title>" [--stack <name>] | ${CLI_NAME} reference list | ${CLI_NAME} reference remove <path>`;
+  const positional = [], options = {};
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i];
+    if (arg === "--json") continue;
+    const match = /^--(title|stack)(?:=(.*))?$/su.exec(arg);
+    if (match) {
+      const value = match[2] ?? rest[++i];
+      if (value === undefined || options[match[1]] !== undefined) die("REFERENCE_ARGUMENTS_INVALID", `Provide --${match[1]} once with a value.`, usage);
+      options[match[1]] = value;
+    } else if (arg.startsWith("--")) die("REFERENCE_ARGUMENTS_INVALID", `Unknown reference flag.`, usage);
+    else positional.push(arg);
+  }
+  const root = repoRoot();
+  const refuse = error => {
+    const code = /^REFERENCE_[A-Z_]+$/u.test(error.code ?? "") ? error.code : "REFERENCE_FAILED";
+    console.error(JSON.stringify({ error: { code, message: code === "REFERENCE_FAILED" ? "The reference registry could not be changed." : error.message,
+      next: code === "REFERENCE_SECRET" ? "Remove the credential from the file, or register a different file. Nothing was registered." : usage } }, null, 1));
+    process.exit(["REFERENCE_SECRET", "REFERENCE_PATH_SECRET"].includes(code) ? 2 : 1);
+  };
+  if (action === "list") {
+    if (positional.length || Object.keys(options).length) die("REFERENCE_ARGUMENTS_INVALID", "reference list takes no arguments.", usage);
+    // Tolerant, so a person can see a bad entry and remove it by its path.
+    const registry = loadReferences(root, { tolerant: true });
+    console.log(JSON.stringify({ file: REFERENCES_FILE, references: registry.references,
+      ...(registry.problems.length ? { problems: registry.problems } : {}), max_bytes: MAX_REFERENCE_BYTES, requests_executed: 0 }, null, 1));
+    return;
+  }
+  if (action === "add") {
+    if (positional.length !== 1 || options.title === undefined) die("REFERENCE_ARGUMENTS_REQUIRED", "Provide one repository-relative path and --title.", usage);
+    let result;
+    try { result = addReference(root, { path: positional[0], title: options.title, stack: options.stack,
+      knownStacks: stackCatalog(root).stacks.map(row => row.name) }); }
+    catch (error) { refuse(error); }
+    const pointers = result.state === "unchanged" ? null : refreshReferencePointers(root);
+    console.log(JSON.stringify({ ...result, file: REFERENCES_FILE, ...(pointers ? { pointers } : {}), requests_executed: 0 }, null, 1));
+    if (pointers?.state === "failed") process.exitCode = 1;
+    return;
+  }
+  if (action === "remove") {
+    if (positional.length !== 1 || Object.keys(options).length) die("REFERENCE_ARGUMENTS_REQUIRED", "Provide the registered path to remove.", usage);
+    let result;
+    try { result = removeReference(root, positional[0]); } catch (error) { refuse(error); }
+    const pointers = refreshReferencePointers(root);
+    console.log(JSON.stringify({ ...result, file: REFERENCES_FILE, file_untouched: true, pointers, requests_executed: 0 }, null, 1));
+    if (pointers.state === "failed") process.exitCode = 1;
+    return;
+  }
+  die("REFERENCE_ACTION_UNKNOWN", "Choose reference add, list or remove.", usage);
 }
 
 function cmdContext(argv) {
   const [, action, file, ...extra] = argv;
+  if (action === 'repair') {
+    const flags = argv.slice(2), options = {};
+    for (let i = 0; i < flags.length; i++) {
+      const flag = flags[i];
+      if (flag === '--apply') options.apply = true;
+      else if (flag === '--accept-claims') options.acceptClaims = true;
+      else if (flag === '--json' || flag === '--dry-run') continue;
+      else if (['--if-digest', '--backup'].includes(flag) && flags[i + 1] && !flags[i + 1].startsWith('--'))
+        options[flag === '--backup' ? 'backup' : 'expectedDigest'] = flags[++i];
+      else die('CONTEXT_ARGUMENTS_INVALID', 'Unsupported context repair argument.', `Use: ${CLI_NAME} context repair [--apply --if-digest <digest> [--accept-claims]] [--backup <file>] [--json]`);
+    }
+    if (flags.includes('--dry-run') && options.apply)
+      die('CONTEXT_ARGUMENTS_INVALID', '--dry-run and --apply cannot be combined.');
+    if (options.acceptClaims && !options.apply)
+      die('CONTEXT_ARGUMENTS_INVALID', '--accept-claims applies only with --apply.');
+    try { console.log(JSON.stringify(repairOperationContext(repoRoot(), options), null, 1)); }
+    catch (error) {
+      const diagnostic = contextCommandError(error);
+      // The refusal carries the same claims list as the preview: validated
+      // identities, fixed sentences and lessons from readable observations only.
+      if (diagnostic.code === 'CONTEXT_REPAIR_CLAIMS_AT_RISK') {
+        console.error(JSON.stringify({ error: { ...diagnostic, details: error.details } }, null, 1));
+        process.exit(1);
+      }
+      die(diagnostic.code, diagnostic.message, diagnostic.next);
+    }
+    return;
+  }
   if (action === "query" && file === "--onboarding" && (!extra.length || extra.length === 1 && extra[0] === "--human")) {
     try {
       const receipt = queryDoctorObservation(repoRoot());
@@ -333,6 +441,35 @@ function cmdContext(argv) {
     }
     catch (error) { die(error.code?.startsWith("ONBOARDING_") ? error.code : "ONBOARDING_OBSERVATION_INVALID",
       "The saved onboarding observation is unavailable or damaged.", "Review the local onboarding evidence; retrieval never sends a request."); }
+    return;
+  }
+  if (action === "search") {
+    // One lookup by topic over every saved note and registered reference. No
+    // operation, no request, no file written.
+    const rest = argv.slice(2);
+    const texts = [];
+    let stack, limit;
+    for (let i = 0; i < rest.length; i++) {
+      const arg = rest[i];
+      if (arg === "--json") continue;
+      if (arg === "--stack" || arg === "--limit") {
+        const value = rest[++i];
+        if (value === undefined || value.startsWith("--")) die("CONTEXT_ARGUMENTS_INVALID", `Provide ${arg} with a value.`, `Use: ${CLI_NAME} context search "<text>" [--stack <name>] [--limit <n>]`);
+        if (arg === "--stack") stack = value; else limit = /^\d+$/u.test(value) ? Number(value) : NaN;
+      } else if (arg.startsWith("--stack=")) stack = arg.slice(8);
+      else if (arg.startsWith("--limit=")) limit = /^\d+$/u.test(arg.slice(8)) ? Number(arg.slice(8)) : NaN;
+      else if (arg.startsWith("--")) die("CONTEXT_ARGUMENTS_INVALID", "context search accepts only --stack, --limit and --json.", `Use: ${CLI_NAME} context search "<text>" [--stack <name>] [--limit <n>]`);
+      else texts.push(arg);
+    }
+    if (texts.length !== 1) die("CONTEXT_ARGUMENTS_REQUIRED", "Provide the search text as one quoted argument.", `Use: ${CLI_NAME} context search "<text>" [--stack <name>]`);
+    let result;
+    try { result = typedNoteDates(lookupTopic(repoRoot(), { search: texts[0], stack, ...(limit !== undefined ? { limit } : {}), cli: CLI_NAME })); }
+    catch (error) {
+      const code = /^(?:TOPIC_|STACK_|REFERENCE_)[A-Z_]+$/u.test(error.code ?? "") ? error.code : "CONTEXT_SEARCH_FAILED";
+      die(code, code === "CONTEXT_SEARCH_FAILED" ? "The saved notes could not be searched." : error.message,
+        code === "STACK_NOT_FOUND" ? `List stacks with ${CLI_NAME} stacks.` : `Use: ${CLI_NAME} context search "<text>" [--stack <name>]`);
+    }
+    console.log(JSON.stringify(result, null, 1));
     return;
   }
   if (action === "keys") {
@@ -353,7 +490,7 @@ function cmdContext(argv) {
   }
   const commands = { capture: captureOperationContext, query: queryOperationContext, migrate: migrateOperationContext };
   if (action && !Object.hasOwn(commands, action))
-    die("CONTEXT_ACTION_UNKNOWN", "The context action is not supported.", `Use: ${CLI_NAME} context <capture|query|migrate> input.json, or ${CLI_NAME} context keys`);
+    die("CONTEXT_ACTION_UNKNOWN", "The context action is not supported.", `Use: ${CLI_NAME} context <capture|query|migrate> input.json, ${CLI_NAME} context search "<text>", or ${CLI_NAME} context keys`);
   if (!action || !file || extra.length)
     die("CONTEXT_ARGUMENTS_REQUIRED", "Provide a context action and one JSON input file.", `Use: ${CLI_NAME} context <capture|query|migrate> input.json`);
   const input = commandJsonInput(file);
@@ -562,7 +699,7 @@ function firstStack(root, { name, contract, baseUrl: explicitBaseUrl, auth: expl
   return createStack(root, name, { title, contract, ...(baseUrl ? { baseUrl, auth: cfg.auth, environment: cfg.name ?? "default", production: cfg.production } : {}) });
 }
 function cmdStack(argv) {
-  if (argv[1] !== 'add') die('STACK_ARGUMENT_INVALID', `Use ${CLI_NAME} stack add <name> --base-url <url>.`);
+  if (argv[1] !== 'add') die('STACK_ARGUMENT_INVALID', `Use ${CLI_NAME} stack add <name> --base-url <url>, ${CLI_NAME} stack import <source> or ${CLI_NAME} stack move --to <stack> "<METHOD /path>".`);
   const name = argv[2];
   const allowed = ['--base-url', '--auth', '--contract', '--env', '--title'];
   for (let i = 3; i < argv.length; i++) {
@@ -583,19 +720,55 @@ function cmdStack(argv) {
       if (inventory.error) die(inventory.error.code, inventory.error.message, inventory.error.next);
     } else saveContext(root, emptyContext({ name: created.document.title, contractPath: null, contractDigest: null }));
   });
-  const report = { stack: created.stack, wrote: created.stackFile, context: created.contextFile, files: created.created };
-  console.log(argv.includes('--json') ? JSON.stringify(report, null, 2) : `${created.stack}: ${created.stackFile}\nKnowledge: ${created.contextFile}`);
+  const pointers = refreshStackPointers(root, () => created.scope);
+  const report = { stack: created.stack, wrote: created.stackFile, context: created.contextFile, files: created.created, pointers };
+  console.log(argv.includes('--json') ? JSON.stringify(report, null, 2)
+    : `${created.stack}: ${created.stackFile}\nKnowledge: ${created.contextFile}${stackPointerLine(pointers)}`);
+  if (pointers.state === 'failed') process.exitCode = 1;
+}
+// The managed blocks connect wrote into AGENTS.md and CLAUDE.md list the
+// stacks. A command that adds a stack or moves an operation between stacks
+// refreshes them the way a second connect would (the same refresh a note
+// runs), so the agent is never told there is no stack when there is. Only
+// blocks that already exist are rewritten; a repository that never ran
+// connect gets no agent file, and text outside the block is left as it is.
+// Every stack-changing command (stack add, stack move, stack import, init)
+// gives the same advice: the change is saved, so fix the named file and run
+// connect. Repeating the command is not offered: on init's first-stack path
+// it would refuse with CONTRACT_SELECTION_CONFLICT. Each failure carries its
+// own advice as `next`, so --json and init's JSON output say it too.
+const STACK_REFRESH_RETRY = `The stack change is saved. Fix the named file, then run ${CLI_NAME} connect to refresh the managed instructions.`;
+function withStackAdvice(pointers) {
+  return pointers.state !== 'failed' ? pointers : { ...pointers, retry: STACK_REFRESH_RETRY,
+    failures: pointers.failures.map(failure => ({ ...failure, next: stackRefreshAdvice(failure, CLI_NAME) })) };
+}
+function refreshStackPointers(root, selectScope, saved = 'The stack change was saved') {
+  let scope;
+  try { scope = selectScope(); }
+  catch (error) { return withStackAdvice({ state: 'failed', files: [], failures: [{ code: error.code ?? 'POINTER_WRITE_FAILED',
+    reason: `${saved}, but the managed instruction blocks could not be refreshed.` }] }); }
+  return withStackAdvice(withStackScope(scope, () => refreshNotePointers(root, STACK_REFRESH_RETRY, { saved, onlyWithBlock: true })));
+}
+// The report and per-failure advice live in lib/note-pointers.mjs so they
+// can be tested without running a command.
+function stackPointerLine(pointers) {
+  const lines = stackRefreshLines(pointers, CLI_NAME);
+  return lines.length ? `\n${lines.join('\n')}` : '';
 }
 function cmdStacks(argv) {
   if (argv.some((value, i) => i && value !== '--json')) die('STACK_ARGUMENT_INVALID', `Use ${CLI_NAME} stacks [--json].`);
   const root = repoRoot(), catalog = stackCatalog(root, { includeBuiltin: true });
-  const stacks = catalog.problems.length ? catalog.stacks.map(row => ({ name: row.name,
+  // `origin` is the stack's stored origin (lib/stack-origin.mjs), or null for
+  // a stack that has none.
+  const stacks = catalog.problems.length ? catalog.stacks.map(row => ({ name: row.name, origin: stackOrigin(row),
     environments: Object.keys(row.document.environments), contract: { state: 'unavailable' }, counts: null }))
     : catalog.stacks.map(row => withStackScope(stackScope(root, { stack: row.name }), () => {
     const ctx = loadContext(root), records = Object.values(ctx?.api_context?.operations ?? {});
     const cfg = resolveConfig(root);
     const confidence = stackEvidenceClasses(root, ctx ?? {}, { config: cfg, commits: false });
-    return { name: row.name, environments: Object.keys(row.document.environments),
+    const origin = importRecord(ctx);
+    return { name: row.name, origin: stackOrigin(row), environments: Object.keys(row.document.environments),
+      ...(origin ? { imported: { source: origin.source, ...(origin.commit ? { commit: origin.commit } : {}), at: origin.imported_at } } : {}),
       contract: { state: cfg.contract ? (existsSync(cfg.contract) ? 'bound' : 'missing') : 'not_bound',
         ...(cfg.contract ? { path: relative(root, cfg.contract) } : {}) },
       counts: { operations: confidence.operations.size, evidence_classes: confidence.counts,
@@ -605,7 +778,7 @@ function cmdStacks(argv) {
   const report = { stacks, ...(catalog.defaults?.default_stack ? { default_stack: catalog.defaults.default_stack } : {}),
     ...(catalog.problems.length ? { problems: catalog.problems } : {}) };
   console.log(argv.includes('--json') ? JSON.stringify(report, null, 2) : [
-    ...stacks.map(row => `${row.name}: ${row.environments.join(', ') || 'no environments'}; contract ${row.contract.state}; `
+    ...stacks.map(row => `${row.name}: ${row.imported ? `imported from ${row.imported.source}${row.imported.commit ? ` at commit ${row.imported.commit.slice(0, 12)}` : ''} on ${row.imported.at}; ` : ''}${row.environments.join(', ') || 'no environments'}; contract ${row.contract.state}; `
       + (row.counts ? `${row.counts.operations} operations; ${formatEvidenceClassCounts(row.counts.evidence_classes)}; ${row.counts.observations} observations, ${row.counts.notes} notes` : 'counts unavailable')),
     ...catalog.problems.map(problem => `${problem.code}: ${problem.message}`),
   ].join('\n') || 'No explicit stacks; existing installations use their legacy configuration.');
@@ -659,6 +832,11 @@ function cmdInit(argv) {
     `Make that project target writable, then re-run ${commandResolution.local.command} init --agents.`);
   saveContext(root, ctx);
   const pointers = applyPointerPlans(pointerPlans);
+  // Without --agents, init still changed the stack's knowledge (and on the
+  // first-stack path created the stack), so blocks connect already wrote are
+  // refreshed as after stack add. --agents has just written them in full.
+  const refreshed = argv.includes("--agents") ? null
+    : refreshStackPointers(root, () => currentStackScope(), "The stack's knowledge was saved");
   const omitted = argv.includes("--agents")
     ? pointerOmissions(commandResolution, POINTER_FILES) : [];
 
@@ -669,22 +847,26 @@ function cmdInit(argv) {
     ...(r.skippedRoutes.length ? { skipped_routes: r.skippedRoutes } : {}),
     source_mapped: `${mapped}/${Object.keys(ctx.operations).length}`,
     pointers_written: pointers,
+    ...(refreshed ? { pointers: refreshed } : {}),
     omitted,
     command_resolution: publicCommandResolution(commandResolution),
     next: `${CLI_NAME} learn — execute safe reads and record what is actually true.`,
   }, null, 1));
+  if (refreshed?.state === "failed") process.exitCode = 1;
 }
 
 // Pointer blocks.
 //
-// AGENTS.md is the canonical instruction file. Existing CLAUDE.md files get
-// the same managed block; a new one is only an import bridge for older hosts.
+// AGENTS.md is the canonical instruction file. An existing CLAUDE.md gets the
+// same managed block unless it imports AGENTS.md (an exact `@AGENTS.md` line)
+// and AGENTS.md holds the block; a new one is only an import bridge.
 //
-// The split inside the block matters as much as the location. An agent will look
-// up an enum when it needs one; it will never look up "is anything weird about
-// this endpoint", because it does not know to ask. So gotchas are PUSHED into
-// the auto-loaded file, and everything else is PULLED from sannr.json when
-// there is an actual question.
+// The block says what saved knowledge exists and how to fetch it, never the
+// knowledge itself: which operations have notes (identifiers and counts), the
+// how many references are registered, and the retrieval paths. Notes arrive with the
+// request that needs them (`known`) or through one topic lookup
+// (`context search`, `api_note_context` with `search`), so every session does
+// not pay for every note, and the block asks for that lookup before advice.
 // POINTER_FILES is owned by lib/capabilities.mjs and imported above, so the
 // capabilities manifest and the code that writes these blocks name the SAME set.
 // The delimiters come from lib/brand.mjs, not from a literal here: unwire finds
@@ -970,6 +1152,89 @@ async function cmdMigrate(argv) {
       + `\n${report.next}`);
 }
 
+// Import a stack from another repository. Planning validates the whole source
+// and writes nothing; --dry-run stops there. The only network use is the
+// user's own git for a Git source, named on stderr before it runs.
+async function cmdStackImport(argv) {
+  const usage = `${CLI_NAME} stack import <source> [--stack <name>]... [--all] [--as <name>] [--ref <git-ref>] [--dry-run] [--json]`;
+  const asJson = argv.includes('--json'), stacks = [];
+  let source, as, ref, all = false, dryRun = false;
+  for (let i = 2; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--json') continue;
+    if (arg === '--all') { all = true; continue; }
+    if (arg === '--dry-run') { dryRun = true; continue; }
+    const match = /^(--stack|--as|--ref)(?:=(.*))?$/.exec(arg);
+    if (match) {
+      const value = match[2] ?? argv[++i];
+      if (!value || value.startsWith('--') || match[1] === '--as' && as !== undefined || match[1] === '--ref' && ref !== undefined)
+        die('STACK_ARGUMENT_INVALID', `${match[1]} needs one value${match[1] === '--stack' ? '' : ' and may appear once'}.`, usage);
+      if (match[1] === '--stack') stacks.push(value); else if (match[1] === '--as') as = value; else ref = value;
+    } else if (!arg.startsWith('-') && source === undefined) source = arg;
+    else die('STACK_ARGUMENT_INVALID', 'Unknown stack import option; its value is not displayed.', usage);
+  }
+  if (!source) die('STACK_ARGUMENT_INVALID', 'Name the source: a local path or a Git URL.', usage);
+  const root = repoRoot();
+  let opened, receipt;
+  try {
+    opened = await openImportSource(root, parseImportSource(source, { ref }),
+      { announce: line => console.error(`Network: running ${line} (your own git; no API request is sent)`) });
+    const plan = planImport(root, opened, { stacks, all, as });
+    receipt = importReceipt(plan, { dryRun });
+    if (dryRun) receipt.pointers = { state: 'not-run', files: [] };
+    else {
+      const applied = applyImport(plan);
+      // A stack that could not be written stops the run. The receipt then
+      // covers only the stacks that are in place, and names the one that failed.
+      if (applied.failed) receipt = { ...importReceipt(plan, { written: applied.written }), ...(applied.written.length ? {} : { layout_files: [] }),
+        failed: applied.failed, not_attempted: applied.not_attempted };
+      receipt.pointers = applied.scope ? refreshStackPointers(root, () => applied.scope)
+        : { state: 'not-run', files: [] };
+    }
+    opened.release();
+  } catch (error) {
+    opened?.release();
+    const code = error.code ?? 'STACK_IMPORT_FAILED';
+    // The note contract's exit codes: 2 for a secret, 3 for a note policy.
+    if (code === 'SECRET_IN_NOTE' || /^(?:NOTE_|MARKUP_IN_NOTE$)/.test(code)) {
+      (asJson ? console.log : console.error)(JSON.stringify({ refused: code, reason: error.message,
+        ...(typeof error.operation === 'string' ? { target: error.operation } : {}),
+        next: 'Nothing was written. Correct the source stack, or import a different one.' }, null, 1));
+      process.exit(code === 'SECRET_IN_NOTE' ? 2 : 3);
+    }
+    die(code, error.message, error.next);
+  }
+  if (asJson) console.log(JSON.stringify(receipt, null, 2));
+  else {
+    const where = `${receipt.source.location}${receipt.source.ref ? ` (${receipt.source.ref})` : ''}${receipt.source.commit ? ` at commit ${receipt.source.commit.slice(0, 12)}` : ', no commit recorded'}`;
+    const lines = [];
+    for (const row of receipt.stacks) {
+      const verb = dryRun ? (row.action === 'update' ? 'Would update' : 'Would import') : row.action === 'update' ? 'Updated' : 'Imported';
+      lines.push(`${verb} ${row.stack}${row.from !== row.stack ? ` (${row.from} in the source)` : ''} from ${where}: ${row.operations} operations; notes ${row.notes.added} added, ${row.notes.updated} updated, ${row.notes.retired} retired, ${row.notes.unchanged} unchanged.`);
+      for (const env of row.environments) lines.push(`  Environment ${env.name}${env.default ? ' (default)' : ''}: requests go to ${env.base_url_host}`
+        + `${env.token_url_host ? `; token requests go to ${env.token_url_host}` : ''}; credentials read from ${env.auth_variables.join(', ') || 'no variable'}; production: ${env.production ? 'yes' : 'no'}`);
+      if (row.files.length) lines.push(`  ${dryRun ? 'Would write' : 'Wrote'}: ${row.files.join(', ')}`);
+      if (row.not_imported.length) lines.push(`  Not imported: ${row.not_imported.join('; ')}`);
+      if (row.evidence_unavailable) lines.push(`  Evidence references left in the source (only their count is kept): ${row.evidence_unavailable}`);
+      if (row.skipped.length) lines.push(`  Skipped notes: ${row.skipped.length} (${[...new Set(row.skipped.map(item => item.reason))].join(', ')})`);
+      if (row.held.length) lines.push(`  Locally trusted notes kept beside the upstream change: ${row.held.length}`);
+      if (row.no_longer_upstream.length) lines.push(`  Imported notes no longer active in the source, left as they are: ${row.no_longer_upstream.length}`);
+    }
+    if (receipt.layout_files.length) lines.push(`${dryRun ? 'Would also write' : 'Also wrote'} the managed directory's own files: ${receipt.layout_files.join(', ')}`);
+    if (receipt.failed) lines.push(`Not written: ${[receipt.failed.stack, ...receipt.not_attempted].join(', ')}.`);
+    lines.push(dryRun ? 'Dry run: nothing was written. No API request was sent.' : 'No API request was sent.');
+    // The same file-by-file report and advice as stack add and stack move.
+    if (!dryRun) lines.push(...stackRefreshLines(receipt.pointers.state === 'not-run' ? { state: 'not-run', files: [] } : receipt.pointers, CLI_NAME));
+    console.log(lines.join('\n'));
+  }
+  if (receipt.failed) {
+    console.error(JSON.stringify({ error: { code: receipt.failed.code, stack: receipt.failed.stack, message: `Stack '${receipt.failed.stack}' was not written: ${receipt.failed.message}`,
+      next: `${receipt.stacks.length ? `Already written and kept: ${receipt.stacks.map(row => row.stack).join(', ')}. ` : ''}Resolve the error and run the same import again; stacks already written are updated, not duplicated.` } }, null, 1));
+    process.exitCode = receipt.failed.code === 'SECRET_IN_NOTE' ? 2 : /^NOTE_/.test(receipt.failed.code) ? 3 : 1;
+  }
+  if (receipt.pointers.state === 'failed') process.exitCode = 1;
+}
+
 async function cmdStackMove(argv) {
   const { moveStackOperation } = await import('../lib/stack-migration.mjs');
   let to, from, operation;
@@ -987,12 +1252,15 @@ async function cmdStackMove(argv) {
   }
   if (!to || !operation) die('STACK_MOVE_ARGUMENT_INVALID', 'Name one operation and a destination stack.', `${CLI_NAME} stack move --to <stack> "<METHOD /path>"`);
   assertWritableStack(to); assertWritableStack(from);
-  try {
-    const report = moveStackOperation(repoRoot(), { to, from, operation });
-    console.log(argv.includes('--json') ? JSON.stringify(report, null, 2)
-      : `${report.state}: ${operation} → ${to}. Run ${CLI_NAME} connect to refresh managed instructions.`);
-  } catch (error) { die(error.code ?? 'STACK_MOVE_FAILED', error.message,
+  const root = repoRoot();
+  let report;
+  try { report = moveStackOperation(root, { to, from, operation }); }
+  catch (error) { die(error.code ?? 'STACK_MOVE_FAILED', error.message,
     error.next ?? `Inspect ${CLI_NAME} stacks and name an unambiguous source with --from.`); }
+  report.pointers = refreshStackPointers(root, () => stackScope(root, { stack: to }));
+  console.log(argv.includes('--json') ? JSON.stringify(report, null, 2)
+    : `${report.state}: ${operation} → ${to}.${stackPointerLine(report.pointers)}`);
+  if (report.pointers.state === 'failed') process.exitCode = 1;
 }
 
 async function cmdConnect(argv, { silent = false, selectedContract, createdStackFiles = [], firstStackReport = null } = {}) {
@@ -1189,7 +1457,26 @@ async function cmdConnect(argv, { silent = false, selectedContract, createdStack
   let context = ctx ? "present" : "skipped";
   let inventoryPlan = null;
   let contextProblem = null;
-  if (!argv.includes("--no-pointers")) {
+  // Several stacks and none selected: there is no single knowledge file to
+  // plan, and the legacy path is not one of them. Report each stack's own
+  // store, read from disk, instead of that file as missing.
+  const stackSummary = (row, { planned } = {}) => withStackScope(stackScope(root, { stack: row.name }), () => {
+    const stackCtx = planned ? planned.ctx : loadContext(root), stackCfg = planned ? cfg : resolveConfig(root);
+    const classes = stackEvidenceClasses(root, stackCtx ?? {}, planned ? { config: stackCfg,
+      contract: planned.contract ? loadHttpContract(planned.contract, { pathPrefix: stackCfg.contractPathPrefix }) : null }
+      : { config: stackCfg, commits: false });
+    return { stack: row.name, ...(row.name === stackCatalog(root).defaults?.default_stack ? { default: true } : {}),
+      ...(planned ? { selected: true } : {}), knowledge: contextFile(),
+      state: planned ? planned.state : stackCtx ? "present" : "missing",
+      contract: stackCfg.contract ? (existsSync(stackCfg.contract) ? "bound" : "missing") : "not_bound",
+      base_url: stackCfg.baseUrlSource === "config" ? "configured" : "missing",
+      operations: classes.operations.size, evidence_classes: classes.counts };
+  });
+  let stackSummaries = unselectedStacks ? stackCatalog(root).stacks.map(row => stackSummary(row)) : null;
+  if (stackSummaries) {
+    const missing = stackSummaries.filter(row => row.state !== "present").map(row => row.stack);
+    context = missing.length ? `partial — no knowledge file for ${missing.join(", ")}` : "present";
+  } else if (!argv.includes("--no-pointers")) {
     // The setup plan is authoritative, including a refused or absent contract.
     const r = inventoryContext(root, { write: false, contractPath: cfg.contract });
     if (r.error) {
@@ -1203,6 +1490,12 @@ async function cmdConnect(argv, { silent = false, selectedContract, createdStack
       context = loadContext(root) ? "present" : (dryRun ? "would write" : "wrote");
     }
   }
+
+  // With a stack selected (a default, or --stack) among several, the closing
+  // lines still list every stack; the selected one shows connect's own plan.
+  if (!stackSummaries && currentStackScope() && stackCatalog(root).stacks.length > 1)
+    stackSummaries = stackCatalog(root).stacks.map(row => stackSummary(row, row.name === currentStackScope().stack
+      ? { planned: { ctx, contract: contractPlan.contract, state: context.split(" — ")[0] } } : undefined));
 
   // connect is the documented cold-install entrypoint too. Plan its first
   // inventory in the current layout, using the same creator as init/start.
@@ -1436,6 +1729,7 @@ async function cmdConnect(argv, { silent = false, selectedContract, createdStack
 
   const report = {
     ...(unselectedStacks ? { stack_selection: { state: 'not_selected', code: 'STACK_REQUIRED', available: stackCatalog(root).stacks.map(row => row.name) } } : {}),
+    ...(stackSummaries ? { stacks: stackSummaries } : {}),
     registry: registryStep,
     ...(firstStack_ ? { first_stack: firstStack_ } : {}),
     ...(dryRun ? { dry_run: true } : {}),
@@ -1474,6 +1768,10 @@ async function cmdConnect(argv, { silent = false, selectedContract, createdStack
   process.exitCode = conflicts ? 1 : 0;
   if (silent) return report;
 
+  // The first time Sannr runs on a machine through connect, the telemetry
+  // notice is part of what connect prints, for the agent to relay.
+  const telemetryNotice = dryRun ? null : takeConnectNotice();
+  if (telemetryNotice) report.telemetry_notice = telemetryNotice;
   if (asJson) console.log(JSON.stringify(report, null, 1));
   else {
     const out = [`${localCli} connect — ${root}${dryRun ? "  (dry run: nothing written)" : ""}\n`];
@@ -1517,9 +1815,15 @@ async function cmdConnect(argv, { silent = false, selectedContract, createdStack
     if (registryStep.reason) out.push(`       ${registryStep.reason}`);
     // "skipped" carries its reason after an em dash; render the reason on its
     // own line so the filename stays in the column every other row uses.
-    const [ctxState, ...ctxWhy] = context.split(" — ");
-    out.push(`  ${ctxState.padEnd(9)} ${contextFile()}`);
-    if (ctxWhy.length) out.push(`       ${ctxWhy.join(" — ")}`);
+    if (stackSummaries) for (const row of stackSummaries) {
+      out.push(`  ${row.state.padEnd(9)} ${row.knowledge}${row.default ? "   (default stack)" : ""}`);
+      if (row.selected && context.includes(" — ")) out.push(`       ${context.split(" — ").slice(1).join(" — ")}`);
+    }
+    else {
+      const [ctxState, ...ctxWhy] = context.split(" — ");
+      out.push(`  ${ctxState.padEnd(9)} ${contextFile()}`);
+      if (ctxWhy.length) out.push(`       ${ctxWhy.join(" — ")}`);
+    }
     const unresolved = credentials.filter((c) => c.state !== "envFile");
     if (unresolved.length) {
       out.push("", "  credentials an MCP host will NOT inherit from your shell:");
@@ -1547,6 +1851,7 @@ async function cmdConnect(argv, { silent = false, selectedContract, createdStack
       out.push(`  ${row.action.padEnd(9)} ${terminalText(row.path)}`);
     out.push("", `  ${report.note}`, ...(report.powershell ? [`  ${report.powershell}`] : []), "", renderSetupReceipt(report.setup));
     if (conflicts) out.push(report.next);
+    if (telemetryNotice) out.push("", telemetryNotice);
     console.log(out.join("\n"));
   }
   // exitCode, not exit(): the process ends when the event loop drains, so a
@@ -1828,21 +2133,27 @@ async function cmdLearn(argv) {
 
   let learned = 0, failed = 0, drifted = 0, requestAttempts = 0;
   const preview = [], outcomes = [];
-  const { apiLearnRead, transportError } = reads.length ? await import("../lib/client.mjs") : {};
+  const { apiLearnRead, transportError, missingCredentialWarnings } = reads.length ? await import("../lib/client.mjs") : {};
+  // One standard-error line per variable for the whole command, printed after
+  // the reads: "sent" if any read without it got a response, else "attempted".
+  const credentialNotices = [];
   for (const [op, entry] of reads) {
     const [method, path] = op.split(" ");
     let observation;
     try {
       observation = await apiLearnRead({ method, path, onAttempt: () => { requestAttempts += 1; } });
     } catch (error) {
+      if (error?.authMissing) credentialNotices.push({ auth_missing: error.authMissing });
       const detail = transportError(error).code;
       const transportFailed = ["TRANSPORT_FAILED", "REQUEST_TIMEOUT", "ECONNREFUSED", "ECONNRESET",
         "ENOTFOUND", "EAI_AGAIN", "ETIMEDOUT", "UND_ERR_CONNECT_TIMEOUT"].includes(detail);
       if (transportFailed) failed += 1;
       const receipt = { op, outcome: transportFailed ? "unreachable" : "client_failed", code: detail, verified: false };
-      outcomes.push(receipt);
+      // The report (never the recorded knowledge) says the read went out without its credential.
+      const reported = error?.authMissing ? { ...receipt, auth_missing: error.authMissing } : receipt;
+      outcomes.push(reported);
       if (dryRun) {
-        preview.push(transportFailed ? { op, unreachable: detail } : { ...receipt, status: null,
+        preview.push(transportFailed ? { op, unreachable: detail, ...(reported.auth_missing ? { auth_missing: reported.auth_missing } : {}) } : { ...reported, status: null,
           would_promote: { status_codes: [], fields: {} }, would_refuse: [] });
         continue;
       }
@@ -1855,6 +2166,7 @@ async function cmdLearn(argv) {
     }
 
     const { result, status, drift, body, verified } = observation;
+    if (result.auth_missing) credentialNotices.push(result);
     const redirected = drift.some(item => item.kind === "redirect");
     if (redirected) drifted += 1;
     const outcome = verified ? "verified" : status === 401 || status === 403 ? "authentication_failed"
@@ -1862,19 +2174,21 @@ async function cmdLearn(argv) {
     const receipt = { op, outcome, status, verified, evidence: result.evidence ?? null,
       assertions: result.assertions ? { passed: result.assertions.passed, failed: result.assertions.failed } : null,
       ...(result.error?.code ? { code: result.error.code } : {}) };
-    outcomes.push(receipt);
+    // The report (never the recorded knowledge) says the read went out without its credential.
+    const reported = result.auth_missing ? { ...receipt, auth_missing: result.auth_missing } : receipt;
+    outcomes.push(reported);
     const contract = responseSchema(doc, method, path);
     const environment = { name: cfg.name, production: cfg.production };
 
     if (!verified) {
-      if (dryRun) preview.push({ ...receipt, would_promote: { status_codes: [], fields: {} }, would_refuse: [],
+      if (dryRun) preview.push({ ...reported, would_promote: { status_codes: [], fields: {} }, would_refuse: [],
         ...(drift.length ? { drift } : {}) });
       else ctx.operations[op] = recordLearnFailure(entry, { ...receipt, stamp: learnStamp, drift });
       continue;
     }
     if (dryRun) {
       const { promoted, refused } = promotionPreview({ op, body, status, contract, environment });
-      preview.push({ ...receipt, would_promote: { status_codes: promoted.status_codes, fields: promoted.fields },
+      preview.push({ ...reported, would_promote: { status_codes: promoted.status_codes, fields: promoted.fields },
         would_refuse: refused, ...(drift.length ? { drift } : {}) });
       continue;
     }
@@ -1887,6 +2201,7 @@ async function cmdLearn(argv) {
     delete ctx.operations[op].shape_diverged_at;
     learned += 1;
   }
+  if (reads.length) for (const line of missingCredentialWarnings({ results: credentialNotices })) console.error(line);
 
   if (dryRun) {
     // No saveContext or pointer refresh. Private client evidence is retained.
@@ -2923,7 +3238,14 @@ async function cmdMcp(argv) {
       if (!options.dryRun && report.registrations.some(row => row.code)) process.exitCode = 1;
       return;
     }
-    inspection = await inspectMcp(options);
+    // A tool result that carried the usage notice is shown here, once, after
+    // the inspection: this command keeps no result text (USE-1 A9.3).
+    let noticeShown = false;
+    inspection = await inspectMcp({ ...options, onNotice: () => {
+      if (noticeShown) return;
+      noticeShown = true;
+      process.once("exit", () => { try { writeSync(2, `${noticeText()}\n`); } catch { /* stderr closed */ } });
+    } });
   }
   catch (error) {
     const malformed = Number.isInteger(error.malformed_frames) ? `; malformed_frames: ${error.malformed_frames}` : "";
@@ -3215,10 +3537,32 @@ function cmdRepos(argv) {
 
 function noteProjection(entry, operation, options = {}) {
   const projection = projectKnownNotes(entry, { ...options, operation });
-  for (const record of projection.history.records) Object.assign(record, decorateNoteRecord(record, { ...options, entry, history: projection.history }));
+  // Full records show when each note was written and last confirmed. The
+  // request envelope's known block is a separate projection and is unchanged.
+  const confirmation = record => noteConfirmationView(entry, record, { currentEvidence: options.reviewEvidenceFor });
+  // Each revision after the first carries what changed from the one before,
+  // computed here on every read; nothing is stored for it.
+  const revisions = new Map(projection.history.records.map(record => [record.id, record]));
+  for (const record of projection.history.records) Object.assign(record, decorateNoteRecord(record, { ...options, entry, history: projection.history }),
+    noteRevisionView(record, revisions), { confirmation: confirmation(record) });
+  for (const record of projection.records ?? []) if (record?.id) Object.assign(record, noteRevisionView(record, revisions), { confirmation: confirmation(record) });
   return { active_notes: projection.notes, note_history: projection.history,
     note_projection: { meaning: NOTE_DATA_MEANING, records: projection.records,
       conflicts: noteCorrectionConflicts(entry, projection.history, { operation, stack: currentStackScope()?.stack }) } };
+}
+// One line naming the note a record is a revision of.
+function noteNameLine(record) {
+  if (!record?.identifier) return "";
+  return `note ${record.identifier}${record.identifier_stored ? " (kept from a move or an import)" : ""}; revision ${record.revision} of ${record.revisions}${record.last_changed_at ? `; last changed ${record.last_changed_at}` : ""}`;
+}
+// What a revision changed from the one before: [-removed-] and {+added+} words.
+function changesLine(record) {
+  if (!Array.isArray(record?.changes)) return "";
+  const parts = record.changes.map(part => part.op === "removed" ? `[-${part.text}-]` : part.op === "added" ? `{+${part.text}+}` : part.text);
+  return `Changed from revision ${record.revision - 1}: ${parts.join("")}`;
+}
+function printNoteEvidence(reference) {
+  console.log(`    Evidence ${reference.run_id}: attachment-time state ${reference.state}; current receipt availability not checked; ${reference.provenance?.initiator ?? "unknown"}; ${reference.provenance?.transport ?? "unknown"}; ${reference.provenance?.observed_at ?? "unknown time"}${reference.scope?.operation ? `; ${reference.scope.operation}` : ""}. This link does not verify the explanation.`);
 }
 function printNoteReviewData(record) {
   console.log(`    ${terminalText(noteDataText(record))}`);
@@ -3264,20 +3608,27 @@ function stackFactDetail(ctx, { evidence, operation } = {}) {
     }
   }
   projection.note_projection.records = [...records.values()].map(record => ({ ...record.best,
-    contradictions: [...record.kinds], contradicted_operations: record.operations }));
+    contradictions: [...record.kinds], contradicted_operations: record.operations,
+    confirmation: noteConfirmationView(ctx.stack_facts, record.best) }));
   return { key: { kind: "stack" }, ...projection };
 }
 function printStackFacts(facts, argv) {
   if (!facts) return;
   console.log("Stack facts (authored guidance):");
+  // Each fact's review line and evidence print under that fact, the same
+  // shape as operation notes. Evidence is looked up by id in the history.
+  const evidenceByNote = new Map(facts.note_history.active.map(record => [record.id, record.provenance?.evidence ?? []]));
   for (const note of facts.note_projection?.records ?? facts.note_history.active) {
-    printNoteReviewData(note);
     const operations = note.provenance?.operations;
     const scope = operations === undefined ? "every operation" : validNoteOperations(operations) ? operations.map(terminalText).join(", ") : "invalid scope; review history";
-    console.log(`  ${terminalText(note.text)}\n    ${note.id}; ${terminalText(note.provenance?.by ?? "unknown author")}; ${terminalText(note.provenance?.at ?? "unknown date")}; applies to: ${scope}${note.contradictions?.length ? `; conflicts with latest observation (${note.contradictions.join(", ")}) on ${note.contradicted_operations.map(terminalText).join(", ")}` : ""}`);
+    console.log(`  ${terminalText(note.text)}\n    ${note.id}; ${terminalText(note.provenance?.by ?? "unknown author")}; ${terminalText(note.provenance?.at ?? "unknown date")}; applies to: ${scope}${noteNameLine(note) ? `; ${noteNameLine(note)}` : ""}${note.contradictions?.length ? `; conflicts with latest observation (${note.contradictions.join(", ")}) on ${note.contradicted_operations.map(terminalText).join(", ")}` : ""}`);
+    printNoteReviewData(note);
+    if (note.confirmation) console.log(`    ${terminalText(confirmationLine(note.confirmation))}`);
+    if (argv.includes("--history") && changesLine(note)) console.log(`    ${terminalText(changesLine(note))}`);
+    for (const reference of evidenceByNote.get(note.id) ?? []) printNoteEvidence(reference);
   }
   for (const issue of facts.note_history.issues) console.log(`  ${issue.code}: ${issue.message}`);
-  if (argv.includes("--history")) for (const note of facts.note_history.history) console.log(`  Superseded: ${terminalText(note.text)}; ${note.id}`);
+  if (argv.includes("--history")) for (const note of facts.note_history.history) console.log(`  Superseded: ${terminalText(note.text)}; ${note.id}${noteNameLine(note) ? `\n    ${noteNameLine(note)}` : ""}${changesLine(note) ? `\n    ${terminalText(changesLine(note))}` : ""}`);
   if (facts.note_history.state === "invalid") process.exitCode = 1;
 }
 
@@ -3290,7 +3641,7 @@ function printCodeLocations(code) {
     console.log(`  ${key}: ${terminalText(location.file)}${location.line ? `:${location.line}` : ''}${state}`);
   }
 }
-async function printOperationDetail(detail, argv) {
+async function printOperationDetail(detail, argv, { digest: withDigest = true } = {}) {
   if (!detail.from && /^[A-Z]+ \//u.test(detail.op ?? '')) {
     detail = { ...detail, code: forOperationCode(repoRoot(), currentStackScope()?.stack, detail.op) };
     const { querySurvey } = await import('../lib/survey.mjs');
@@ -3301,8 +3652,22 @@ async function printOperationDetail(detail, argv) {
       detail.why = detail.why?.map(reason => String(reason).split(source).join('withheld'));
     }
   }
+  // The digest a write to this operation must name (null: nothing saved to
+  // read, so a write is not held). The same value a held write's refusal and
+  // api_note_context return; local notes and stack facts only. A caller whose
+  // loose match landed on another operation than the name asked about passes
+  // digest: false, and none is printed.
+  if (!withDigest) detail = { ...detail, notes_digest: null };
+  else if (!detail.from && typeof detail.op === "string") {
+    const { notesDigestFor } = await import("../lib/client.mjs");
+    const digest = notesDigestFor({ stack: currentStackScope()?.stack, environment: currentStackScope()?.config.name, operation: detail.op });
+    detail = { ...detail, notes_digest: digest };
+  }
+  // Every note record's dates are typed before any format prints them.
+  detail = typedNoteDates(detail);
   const history = detail.note_history;
   if (argv.includes("--human")) {
+    if (detail.notes_digest) console.log(`Notes digest for writes: ${detail.notes_digest}`);
     printStackFacts(detail.stack_facts, argv);
     printCodeLocations(detail.code);
     if (detail.survey) console.log(detail.survey.state === 'ready'
@@ -3331,14 +3696,20 @@ async function printOperationDetail(detail, argv) {
       console.log(`Note history: ${history.state}; ${history.digest}`);
       for (const issue of history.issues) console.log(`  ${issue.severity}: ${issue.code} — ${issue.message}`);
       console.log("Active guidance:");
-      for (const record of detail.note_projection?.records ?? history.active) console.log(`  ${record.id}\n    ${terminalText(record.text)}\n    ${record.provenance?.by ?? "unknown author"}; ${record.provenance?.at ?? "unknown date"}; ${record.evidence_class?.class ?? 'written'}${record.contradictions?.length ? `; conflicts with latest observation: ${record.contradictions.join(', ')}` : ''}${`\n    ${terminalText(noteDataText(record))}`}`);
+      // Each note's evidence prints directly under that note. The displayed
+      // records are a ranked copy of history.active, so the stored evidence
+      // is looked up by note id rather than by position: printing it after
+      // the loop put every run under whichever note happened to be last.
+      const evidenceByNote = new Map(history.active.map(record => [record.id, record.provenance?.evidence ?? []]));
+      for (const record of detail.note_projection?.records ?? history.active) {
+        console.log(`  ${record.id}\n    ${terminalText(record.text)}${noteNameLine(record) ? `\n    ${noteNameLine(record)}` : ""}${argv.includes("--history") && changesLine(record) ? `\n    ${terminalText(changesLine(record))}` : ""}\n    ${record.provenance?.by ?? "unknown author"}; ${record.provenance?.at ?? "unknown date"}; ${record.evidence_class?.class ?? 'written'}${record.contradictions?.length ? `; conflicts with latest observation: ${record.contradictions.join(', ')}` : ''}${`\n    ${terminalText(noteDataText(record))}`}${record.confirmation ? `\n    ${terminalText(confirmationLine(record.confirmation))}` : ''}`);
+        for (const reference of evidenceByNote.get(record.id) ?? []) printNoteEvidence(reference);
+      }
       printNoteConflicts(detail.note_projection);
-      for (const record of history.active) for (const reference of record.provenance?.evidence ?? [])
-        console.log(`    Evidence ${reference.run_id}: attachment-time state ${reference.state}; current receipt availability not checked; ${reference.provenance?.initiator ?? "unknown"}; ${reference.provenance?.transport ?? "unknown"}; ${reference.provenance?.observed_at ?? "unknown time"}${reference.scope?.operation ? `; ${reference.scope.operation}` : ""}. This link does not verify the explanation.`);
       if (!history.active.length) console.log("  No active notes.");
       if (argv.includes("--history")) {
         console.log("Superseded history (retained claims):");
-        for (const record of history.history) console.log(`  ${record.id}\n    ${record.text}\n    ${record.provenance?.by ?? "unknown author"}; ${record.provenance?.at ?? "unknown date"}\n    ${JSON.stringify(record.superseded)}`);
+        for (const record of history.history) console.log(`  ${record.id}\n    ${record.text}${noteNameLine(record) ? `\n    ${noteNameLine(record)}` : ""}${changesLine(record) ? `\n    ${terminalText(changesLine(record))}` : ""}\n    ${record.provenance?.by ?? "unknown author"}; ${record.provenance?.at ?? "unknown date"}\n    ${JSON.stringify(record.superseded)}${record.confirmation ? `\n    ${terminalText(confirmationLine(record.confirmation))}` : ''}`);
         if (!history.history.length) console.log("  No superseded notes.");
       } else if (history.history.length) console.log(`  ${history.history.length} superseded note(s); use --history to read them.`);
     }
@@ -3374,7 +3745,7 @@ function showAccountFacts(argv) {
       }
     } else die("SHOW_OPTION_INVALID", "Account facts use --scope account, --env, --human, --history or --json; they do not take an operation.");
   }
-  const projection = readAccountFacts(repoRoot(), { scope, history: argv.includes("--history"), maxFacts: 100 });
+  const projection = typedNoteDates(readAccountFacts(repoRoot(), { scope, history: argv.includes("--history"), maxFacts: Infinity }));
   const report = { stack: scope.stack, environment: scope.config.name, scope: "account", ...projection };
   if (argv.includes("--human")) {
     console.log(`Account facts: ${terminalText(scope.stack)} / ${terminalText(scope.config.name)}. Authored account guidance, not API-wide truth.`);
@@ -3382,14 +3753,36 @@ function showAccountFacts(argv) {
       const state = fact.credential_state === "changed" ? "credential changed since observed"
         : fact.credential_state === "unconfirmed" ? "not confirmed for this machine's credential"
           : fact.credential_state === "missing" ? "credential unavailable; cannot confirm applicability" : "credential unchanged since confirmation";
-      console.log(`  ${terminalText(fact.text)}\n    ${terminalText(fact.id)}; ${terminalText(fact.at ?? "unknown date")}; ${fact.shared ? "shared" : "private"}; ${terminalText(fact.credential_reference)}; ${state}${fact.superseded ? "; superseded" : ""}`);
+      console.log(`  ${terminalText(fact.text)}${noteNameLine(fact) ? `\n    ${noteNameLine(fact)}` : ""}${argv.includes("--history") && changesLine(fact) ? `\n    ${terminalText(changesLine(fact))}` : ""}\n    ${terminalText(fact.id)}; ${terminalText(fact.at ?? "unknown date")}; ${fact.shared ? "shared" : "private"}; ${terminalText(fact.credential_reference)}; ${state}${fact.superseded ? "; superseded" : ""}`);
       for (const evidence of fact.evidence ?? []) console.log(`    Evidence ${terminalText(evidence.run_id)}: attachment-time state ${terminalText(evidence.state)}; current receipt availability not checked. This link does not verify the explanation.`);
     }
     if (!projection.records.length) console.log("  No applicable account facts.");
-    if (projection.omitted) console.log(`Omitted ${projection.omitted} account fact(s). ${terminalText(projection.show_command)}`);
     for (const issue of projection.issues ?? []) console.log(`  ${terminalText(issue.code ?? issue)}: account history or confirmation needs attention.`);
   } else console.log(JSON.stringify(report, null, 1));
   if (projection.issues?.length) process.exitCode = 1;
+}
+
+// A stored operation entry as show prints it: every saved field except the
+// stored confirmation map, which is unprotected by any digest and reaches
+// output only through the validated view on each note record.
+// Its note dates are typed as every note output types them: a stored date
+// not in the form Sannr writes is printed as null, and the entry carries the
+// invalid-history issue.
+function storedEntryView(entry) {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return entry;
+  const { note_confirmations: _stored, ...rest } = entry;
+  let invalid = false;
+  const date = value => { if (value === undefined || value === null || writtenDate(value) !== null) return value; invalid = true; return null; };
+  if (Array.isArray(rest.notes_provenance)) rest.notes_provenance = rest.notes_provenance.map(item => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return item;
+    const typed = typedNoteDates({ provenance: item });
+    if (typed.history_issue) invalid = true;
+    return typed.provenance;
+  });
+  if (Object.hasOwn(rest, "noted_at")) rest.noted_at = date(rest.noted_at);
+  if (Array.isArray(rest.note_replacements)) rest.note_replacements = rest.note_replacements.map(item =>
+    item && typeof item === "object" && !Array.isArray(item) && Object.hasOwn(item, "at") ? { ...item, at: date(item.at) } : item);
+  return invalid ? { ...rest, history_issue: NOTE_DATE_ISSUE } : rest;
 }
 
 async function cmdShow(argv) {
@@ -3426,10 +3819,21 @@ async function cmdShow(argv) {
     // knowing an omitted operation's name. Reuse the map projection so its
     // inventory and observation counts cannot invent a second grading rule.
     const map = buildApiMapModel(root, { environment, learnedReasons: false });
-    const scoped = queryOperationContext(root, { stack: currentStackScope().stack }, { maxItems: 100, maxBytes: 1024 * 1024 });
+    const scopedRead = queryOperationContext(root, { stack: currentStackScope().stack }, { maxItems: 100, maxBytes: 1024 * 1024 });
+    // A stored operation key that is unsafe to print (printableOperationKey: a
+    // line break, a control or format character, a credential shape) is
+    // withheld here in every format, and counted as the map counts a withheld
+    // key. Routes under /Users, /home or /tmp are listed.
+    const unprintable = new Set();
+    const printable = op => { if (typeof op !== "string" || printableOperationKey(op)) return true; unprintable.add(op); return false; };
+    const scoped = { ...scopedRead,
+      operations: (scopedRead.operations ?? []).filter(record => printable(record?.identity?.operation)),
+      ...(scopedRead.note_context ? { note_context: { ...scopedRead.note_context,
+        records: (scopedRead.note_context.records ?? []).filter(record => printable(record?.operation)) } } : {}) };
+    const mapOperations = (map.operations ?? []).filter(row => printable(row.op));
     const evidence = stackEvidenceClasses(root, ctx ?? {}, { config: resolveConfig(root, environment ? { environment } : {}) });
     const noteRead = loadNoteReadContext(root, ctx);
-    const operations = (map.operations ?? []).map(row => {
+    const operations = mapOperations.map(row => {
       const grade = evidence.operations.get(row.op);
       return { ...row, ...(row.op && ctx?.operations?.[row.op]
         ? noteProjection(ctx.operations[row.op], row.op, { summary: grade?.summary, freshness: grade?.freshness, ...noteRead.forOperation(row.op) }) : { active_notes: [] }) };
@@ -3440,7 +3844,9 @@ async function cmdShow(argv) {
         responses: map.observations?.counted ?? 0, notes: map.counts?.notes ?? 0 },
       lanes: reviewLaneSummary(operations.flatMap(row => row.note_projection?.records ?? [])),
       authors: reviewAuthorSummary(operations.flatMap(row => row.note_projection?.records ?? [])),
-      operations, scoped, omissions: map.omissions ?? {}, withheld: map.withheld ?? {} };
+      operations, scoped, omissions: map.omissions ?? {},
+      withheld: unprintable.size ? mergeWithheld(map.withheld ?? {}, { "operation-key": unprintable.size }) : map.withheld ?? {} };
+    Object.assign(report, typedNoteDates(report));
     if (argv.includes("--human")) {
       console.log(`Stack ${report.stack}: ${report.counts.operations} operations; ${formatEvidenceClassCounts(report.counts.evidence_classes)}; ${report.counts.responses} retained responses; ${report.counts.notes} authored notes.`);
       console.log(report.meaning);
@@ -3459,6 +3865,7 @@ async function cmdShow(argv) {
       for (const record of scoped.operations) for (const observation of record.observations)
         if (observation.basis === "authored") for (const note of observation.notes ?? [])
           console.log(`\n${terminalText(record.identity.operation)} — inherited authored guidance (${terminalText(record.identity.environment)}): ${terminalText(note)}`);
+      if (unprintable.size) console.log(`${unprintable.size} stored operation key${unprintable.size === 1 ? "" : "s"} not listed because the key is unsafe to repeat here; find ${unprintable.size === 1 ? "it" : "them"} in the knowledge file.`);
       for (const [kind, count] of Object.entries(scoped.omissions)) if (count) console.log(`Omitted ${kind}: ${count}. Inspect an exact operation with show --stack ${report.stack} "<METHOD /path>".`);
       for (const issue of scoped.issues) console.log(`Unavailable history: ${terminalText(issue.code)}.`);
     } else console.log(JSON.stringify(report, null, 1));
@@ -3472,8 +3879,27 @@ async function cmdShow(argv) {
     `Qualify the tool with its registration label: ${CLI_NAME} show "<label>/<tool>"`);
   if (inspected) { console.log(JSON.stringify(inspected, null, 1)); return; }
   const keys = ctx ? Object.keys(ctx.operations) : [];
+  // An exact key first; then the saved operation a request to METHOD /path
+  // reaches (the resolver the hold and api_note_context use); then a
+  // substring of a saved key.
+  let resolverOperation;
+  const resolvedKey = async () => {
+    if (!/^[A-Za-z]+ \//u.test(wanted)) return undefined;
+    const { resolveStoredOperation } = await import("../lib/client.mjs");
+    const found = resolveStoredOperation({ stack: currentStackScope()?.stack, environment: environment ?? currentStackScope()?.config.name, operation: wanted }).operation;
+    resolverOperation = found ?? null;
+    return found && keys.includes(found) ? found : undefined;
+  };
   const key = keys.find((k) => k.toLowerCase() === wanted.toLowerCase())
+    ?? await resolvedKey()
     ?? keys.find((k) => k.toLowerCase().includes(wanted.toLowerCase()));
+  // A digest is printed only for the operation the shared resolver gives for
+  // the name as typed (a name it does not resolve: only its exact key). A
+  // case-insensitive or substring match that lands on another saved
+  // operation still shows it, named, with no digest: a write to the name
+  // asked about may need another one.
+  if (key !== undefined && resolverOperation === undefined) await resolvedKey();
+  const digestApplies = resolverOperation ? key === resolverOperation : key === wanted;
   const fromTests = inspectImportedTestClaims(root, key ?? wanted, {
     bindings: importedClaimBindings(resolveConfig(root, environment ? { environment } : {})) });
   if (!key) {
@@ -3501,7 +3927,7 @@ async function cmdShow(argv) {
         from: { repo: hit.provider.name, root: hit.provider.root },
         why: age?.stale ? [...reasons, `BUT ${ageLine}`] : reasons,
         ...(age ? { age } : {}),
-        ...hit.entry,
+        ...storedEntryView(hit.entry),
         ...showObservationProjection(root, hit.key, { configRoot: hit.provider.root, environment, legacyConfidence: confidence, entry: hit.entry, ctx: hit.ctx }),
         // Query from the consumer so only its current grants apply. A provider
         // may itself have grants that this consumer is not allowed to inherit.
@@ -3550,13 +3976,13 @@ async function cmdShow(argv) {
     ...(ctx?.stack_facts !== undefined ? { stack_facts: stackFactDetail(ctx, { evidence: stackEvidenceClasses(root, ctx, { config: resolveConfig(root, environment ? { environment } : {}) }), operation: key }) } : {}), op: key,
     why: age?.stale ? [...reasons, `BUT ${ageLine}`] : reasons,
     ...(age ? { age } : {}),
-    ...ctx.operations[key],
+    ...storedEntryView(ctx.operations[key]),
     ...showObservationProjection(root, key, { environment, legacyConfidence: confidence, entry: ctx.operations[key], ctx }),
     // Legacy verification and scoped client observations are separate records.
     // Show both without copying a response into a stronger legacy claim.
     scoped: queryOperationContext(root, { protocol: "http", operation: key }),
     ...(fromTests.claims.length ? { from_tests: fromTests } : {}),
-  }, argv);
+  }, argv, { digest: digestApplies });
 }
 
 // --- note ------------------------------------------------------------------
@@ -3578,7 +4004,7 @@ async function cmdShow(argv) {
 function noteArguments(argv) {
   argv = argv.filter(value => value !== "--json");
   const words = [], evidence = [], operations = [];
-  let supersedes, retires, reason, by, actor, basis, source, alongside = false, scope = "operation", scoped = false, shared = false, environment;
+  let supersedes, retires, reason, by, actor, basis, source, confirms, alongside = false, scope = "operation", scoped = false, shared = false, environment;
   for (let index = 1; index < argv.length; index++) {
     const value = argv[index];
     if (value === "--shared") {
@@ -3599,6 +4025,11 @@ function noteArguments(argv) {
       if (value === '--reason') { if (reason !== undefined) noteRefusal(noteReviewFailure(reviewError('NOTE_RETIRE_INVALID'))); reason = argument; }
       if (value === '--by') { if (by !== undefined) noteRefusal(noteReviewFailure(reviewError('NOTE_REVIEW_BY_REQUIRED'))); by = argument; }
       if (value === '--actor') { if (actor !== undefined) noteRefusal(noteReviewFailure(reviewError('NOTE_REVIEW_ACTOR_REQUIRED'))); actor = argument; }
+    } else if (value === "--confirms") {
+      const argument = argv[++index];
+      if (confirms !== undefined || !/^sha256:[a-f0-9]{64}$/.test(argument ?? ""))
+        noteArgumentError("NOTE_OPTION_INVALID", "--confirms needs one full note id (sha256:<64 hex>) and may appear once.");
+      confirms = argument;
     } else if (value === '--basis' || value === '--source') {
       const argument = argv[++index];
       if (!argument || argument.startsWith('--') || (value === '--basis' ? basis : source) !== undefined)
@@ -3618,16 +4049,18 @@ function noteArguments(argv) {
         if (supersedes) noteArgumentError("NOTE_OPTION_INVALID", "Provide --supersedes once.");
         supersedes = argument;
       }
-    } else if (value.startsWith("--")) noteArgumentError("NOTE_OPTION_INVALID", "Unknown note option.", "Use --scope stack or account, --operations, --shared, --supersedes, --alongside, --evidence or --json.");
+    } else if (value.startsWith("--")) noteArgumentError("NOTE_OPTION_INVALID", "Unknown note option.", "Use --scope stack or account, --operations, --shared, --supersedes, --alongside, --confirms, --evidence or --json.");
     else words.push(value);
   }
   if (supersedes && alongside) noteArgumentError("NOTE_OPTION_INVALID", "Choose --supersedes or --alongside, not both.");
   if (retires !== undefined && (supersedes || alongside || scope !== 'operation') || reason !== undefined && retires === undefined)
     noteRefusal(noteReviewFailure(reviewError('NOTE_RETIRE_INVALID')));
+  if (confirms !== undefined && (supersedes || alongside || retires !== undefined || operations.length || scope === "account"))
+    noteArgumentError("NOTE_OPTION_INVALID", "--confirms names one saved note; it takes no relationship, --operations or account scope.");
   if (operations.length && scope !== "stack") noteArgumentError("NOTE_OPTION_INVALID", "--operations requires --scope stack.");
   if (shared && scope !== "account") noteArgumentError("NOTE_OPTION_INVALID", "--shared requires --scope account.");
   const op = scope === "operation" ? words.shift() : undefined;
-  return { op, scope, operations, shared, text: words.join(" ").trim(), evidence, retires, reason, by, actor, basis, source,
+  return { op, scope, operations, shared, text: words.join(" ").trim(), evidence, retires, reason, by, actor, basis, source, confirms,
     relation: supersedes ? { supersedes } : alongside ? { alongside: true } : undefined };
 }
 
@@ -3702,11 +4135,19 @@ function draftNoteArguments(root, argv) {
   return { argv: expanded, draft, textDigest };
 }
 
-function cmdNote(argv) {
+// The note's own name beside the revision's hash: its stored identifier and
+// which revision the hash names. Absent when the history is not readable.
+function noteNameReceipt(record) {
+  return record?.identifier ? { identifier: record.identifier, revision: record.revision, revisions: record.revisions } : {};
+}
+
+async function cmdNote(argv) {
   const migration = stacksMigrationRequired(repoRoot());
   if (migration) noteRefusal({ refused: migration.code, reason: migration.message, next: migration.command });
   const acceptance = draftNoteArguments(repoRoot(), argv);
-  const { op, scope, operations, shared, text, relation, evidence, retires, reason, by, actor, basis, source } = noteArguments(acceptance.argv);
+  const { op, scope, operations, shared, text, relation, evidence, retires, reason, by, actor, basis, source, confirms } = noteArguments(acceptance.argv);
+  if (confirms !== undefined && (text || acceptance.draft || basis !== undefined || source !== undefined))
+    noteArgumentError("NOTE_OPTION_INVALID", "--confirms takes no note text, draft or basis; it re-dates the saved note.", `Use: ${CLI_NAME} note "<METHOD /path>" --confirms <note-id> [--evidence <run-id>]`);
   let basisStamp;
   try { basisStamp = noteBasisStamp(basis, source); }
   catch (error) { noteRefusal({ refused: error.code, reason: error.message }, error.code === 'SECRET_IN_NOTE' ? 2 : 3); }
@@ -3720,13 +4161,12 @@ function cmdNote(argv) {
     return;
   }
   if (by !== undefined || actor !== undefined) {
-    if (scope !== 'operation') noteArgumentError('NOTE_OPTION_INVALID', '--by and --actor currently apply to operation notes.');
     try { validateReviewActor(by ?? provenanceStamp(repoRoot()).by, actor === 'imported' ? 'agent' : actor ?? 'agent'); }
     catch (error) { reviewWriteError(error); }
   }
   const noteKey = scope === "stack" ? { kind: "stack" } : { kind: "operation", op };
   if (scope !== "operation" && !currentStackScope()) noteArgumentError("STACK_REQUIRED", "Choose a stack for its facts with --stack <name>.");
-  if ((scope === "operation" && !op) || !text) {
+  if ((scope === "operation" && !op) || (!text && confirms === undefined)) {
     noteArgumentError("NOTE_ARGUMENTS_REQUIRED", "Provide an operation and note.", `Use: ${CLI_NAME} note "<METHOD /path>" "<what you learned>" [--json]`);
   }
   if ([op, ...operations].filter(Boolean).some(containsMachineLocalPath)) {
@@ -3774,7 +4214,9 @@ function cmdNote(argv) {
 
   const root = repoRoot();
   if (scope === "account") {
-    const bound = currentStackScope(), cfg = bound.config, stamp = { ...provenanceStamp(root), ...basisStamp };
+    const bound = currentStackScope(), cfg = bound.config, stamp = { ...provenanceStamp(root), ...basisStamp, recorded_at: new Date().toISOString() };
+    if (by !== undefined) stamp.by = by;
+    if (actor !== undefined) stamp.actor = actor;
     let evidenceWarnings = [];
     if (evidence.length) {
       try {
@@ -3796,9 +4238,10 @@ function cmdNote(argv) {
     }
     const recorded = result.history?.records.find(record => record.id === result.note_id)?.provenance;
     console.log(JSON.stringify({ key: result.key, stack: bound.stack, environment: cfg.name, shared,
-      note_id: result.note_id, ...(result.unchanged ? { unchanged: "that active account fact is already recorded" } : { recorded: text }),
+      note_id: result.note_id, ...noteNameReceipt(result.history?.records.find(record => record.id === result.note_id)),
+      ...(result.unchanged ? { unchanged: "that active account fact is already recorded" } : { recorded: text }),
       reconfirmed: result.reconfirmed ?? false, credential_state: result.credential_state,
-      by: recorded?.by ?? stamp.by, at: recorded?.at ?? stamp.at, file: result.file,
+      by: recorded?.by ?? stamp.by, at: recorded ? writtenDate(recorded.at) : stamp.at, ...(recorded && writtenDate(recorded.at) === null ? { history_issue: NOTE_DATE_ISSUE } : {}), file: result.file,
       evidence: recorded?.evidence ?? [], ...(recorded?.basis ? { basis: recorded.basis, source: recorded.source } : {}),
       evidence_attachment: result.unchanged ? "unchanged; the receipt shows the original saved references; requested references were not attached" : "the receipt lists every saved reference; evidence from superseded notes is not inherited",
       ...(evidence.length ? { [result.unchanged ? "requested_evidence_warnings" : "evidence_warnings"]: evidenceWarnings } : {}),
@@ -3815,16 +4258,24 @@ function cmdNote(argv) {
 
   // A note about an operation nobody has recorded is still worth keeping: the
   // whole point is capturing knowledge about endpoints the contract missed.
-  const key = scope === "stack" ? undefined : Object.keys(ctx.operations).find((k) => k === op)
+  let key = scope === "stack" ? undefined : Object.keys(ctx.operations).find((k) => k === op)
     ?? Object.keys(ctx.operations).find((k) => k.replace(/\/+$/, "") === op.replace(/\/+$/, ""));
+  // A confirmation names a saved note, so its operation is the saved entry a
+  // request to METHOD /path reaches, as show and api_note_context resolve it.
+  if (confirms !== undefined && scope !== "stack" && key === undefined && /^[A-Za-z]+ \//u.test(op)) {
+    const { resolveStoredOperation } = await import("../lib/client.mjs");
+    const found = resolveStoredOperation({ stack: currentStackScope()?.stack, environment: currentStackScope()?.config.name, operation: op }).operation;
+    if (found && Object.hasOwn(ctx.operations, found)) key = found;
+  }
   const target = key ?? op;
   const stamp = provenanceStamp(root);
   Object.assign(stamp, basisStamp);
   // Keep the established authored date (and its presentation order). The
   // precise creation time lets self-trust distinguish a later same-day run.
-  if (scope === 'operation') stamp.recorded_at = new Date().toISOString();
+  // Every kind of note records it. An author kind is stored only when given.
+  stamp.recorded_at = new Date().toISOString();
   if (by !== undefined) stamp.by = by;
-  if (actor !== undefined || by !== undefined) stamp.actor = actor ?? 'agent';
+  if (actor !== undefined) stamp.actor = actor;
   let evidenceWarnings = [];
   if (evidence.length) {
     const cfg = resolveConfig(root);
@@ -3837,8 +4288,15 @@ function cmdNote(argv) {
   }
   let result;
   try {
-    result = saveContextNote(root, snapshot, { key: noteKey, ...(scope === "stack" ? { operations } : {}), note: text, stamp, relation });
+    result = confirms !== undefined
+      ? confirmContextNote(root, snapshot, { key: scope === "stack" ? noteKey : { kind: "operation", op: target }, note_id: confirms, stamp })
+      : saveContextNote(root, snapshot, { key: noteKey, ...(scope === "stack" ? { operations } : {}), note: text, stamp, relation, confirm: true });
   } catch (error) {
+    if (error.code === "NOTE_CONFIRM_RETIRED") noteRefusal({ refused: error.code, reason: error.message, note_id: error.note_id,
+      next: `Inspect ${CLI_NAME} show "${target}" --history for the retirement and its reason. To record that the claim holds again, save it as a new note.` });
+    if (error.code === "NOTE_CONFIRM_SUPERSEDED") noteRefusal({ refused: error.code, reason: error.message, note_id: error.note_id,
+      ...(error.replacement ? { replacement: error.replacement } : {}),
+      next: error.replacement ? `Read the replacement, then confirm it: ${CLI_NAME} note ${scope === "stack" ? "--scope stack" : `"${target}"`} --confirms ${error.replacement}` : `Inspect ${CLI_NAME} show "${target}" --history; the note is no longer active.` });
     if (error.code === 'NOTE_REVIEW_EVIDENCE_REQUIRED') reviewWriteError(error, { operation: scope === 'operation' ? target : undefined, stack: currentStackScope()?.stack });
     noteWriteError(error, scope);
   }
@@ -3852,15 +4310,19 @@ function cmdNote(argv) {
   const savedRecord = result.history?.records.find(record => record.id === result.note_id);
   const recordedStamp = savedRecord?.provenance;
   console.log(JSON.stringify({
-    ...(scope === "stack" ? { key: noteKey, stack: currentStackScope().stack } : { op: result.target }), ...(result.unchanged ? { unchanged: "that active note is already recorded" } : { recorded: text }),
-    ...draftReceipt, note_id: result.note_id, by: recordedStamp?.by ?? null, at: recordedStamp?.at ?? null, file: contextFile(),
+    ...(scope === "stack" ? { key: noteKey, stack: currentStackScope().stack } : { op: result.target }),
+    ...(result.unchanged ? { unchanged: "that active note is already recorded" } : { recorded: text }),
+    ...(result.confirmed ? { confirmed: true, ...result.confirmed } : {}),
+    ...draftReceipt, note_id: result.note_id, ...noteNameReceipt(savedRecord), by: recordedStamp?.by ?? null, at: writtenDate(recordedStamp?.at), ...(recordedStamp && writtenDate(recordedStamp.at) === null ? { history_issue: NOTE_DATE_ISSUE } : {}), file: contextFile(),
     evidence: recordedStamp?.evidence ?? [], ...(recordedStamp?.basis ? { basis: recordedStamp.basis, source: recordedStamp.source } : {}),
-    evidence_attachment: result.unchanged
+    evidence_attachment: result.confirmed
+      ? "the note's own references are unchanged; requested references were attached to the confirmation only"
+      : result.unchanged
       ? "unchanged; the receipt shows the original saved references; requested references were not attached"
       : "the receipt lists every saved reference; evidence from superseded notes is not inherited",
     // A retry preserves the original record, including its evidence. Warnings
     // about references supplied on this invocation must not describe that record.
-    ...(evidence.length ? { [result.unchanged ? "requested_evidence_warnings" : "evidence_warnings"]: evidenceWarnings } : {}), pointers,
+    ...(evidence.length ? { [result.unchanged && !result.confirmed ? "requested_evidence_warnings" : "evidence_warnings"]: evidenceWarnings } : {}), pointers,
     undeclared_operation: scope === "stack" || key ? undefined : "this operation was not in the contract; the note is kept anyway",
   }, null, 1));
   if (pointers.state === "failed") process.exitCode = 1;
@@ -4035,7 +4497,10 @@ async function cmdSuiteRun(argv) {
   // The client resolves config, context and auth at module load; importing it
   // lazily keeps every other sannr command (init/show/note/…) free of
   // that work and of any env problems it might surface.
-  const { runEnvelope, transportError } = await import("../lib/client.mjs");
+  const { runEnvelope, transportError, missingCredentialWarnings } = await import("../lib/client.mjs");
+  // One line per variable for the whole command, not one per suite, printed
+  // after every suite ran: "sent" if any step without it got a response.
+  const credentialNotices = [];
 
   const reports = [];
   for (const name of names) {
@@ -4061,9 +4526,11 @@ async function cmdSuiteRun(argv) {
         attempted: e.requestAttempts ?? (suite.requests.length ? 1 : 0),
         error: transportError(e) };
     }
+    credentialNotices.push(result, ...(result.results ?? []), ...(result.finally ?? []));
     reports.push({ file: file.slice(root.length + 1), ...suiteReport(suite, result) });
   }
 
+  for (const line of missingCredentialWarnings({ results: credentialNotices })) console.error(line);
   const allOk = reports.every((r) => r.ok);
   const requestAttempts = reports.reduce((sum, report) => sum + report.request_attempts, 0);
   const targetFields = requestAttempts > 0
@@ -4330,7 +4797,7 @@ async function cmdImportInput(argv) {
   if (preparedClaims) {
     console.log(`imported test knowledge: ${claimReceipt.state}; ${claimReceipt.claims} source claims (import does not verify them)`);
     // Refresh only existing owned blocks. Import never installs an agent host.
-    const plans = planPointers(root, loadContext(root), advertisementPlan(root))
+    const plans = planPointers(root, loadContext(root), advertisementPlan(root), undefined, undefined, { existingOnly: true })
       .filter(p => existsSync(p.path) && readFileSync(p.path, 'utf8').includes(BEGIN));
     for (const plan of plans) {
       if (plan.action === 'conflict') console.log(`pointer not refreshed: ${plan.file} (${plan.reason})`);
@@ -4393,7 +4860,10 @@ async function cmdVerify(argv) {
 
   // Lazy for the same reason as cmdSuiteRun: only the commands that execute
   // requests should pay for (or surface problems from) client-side config.
-  const { runEnvelope, transportError } = await import("../lib/client.mjs");
+  const { runEnvelope, transportError, missingCredentialWarnings } = await import("../lib/client.mjs");
+  // One line per variable for the whole command, not one per suite, printed
+  // after every suite ran: "sent" if any step without it got a response.
+  const credentialNotices = [];
 
   const reports = [];
   for (const name of names) {
@@ -4430,12 +4900,14 @@ async function cmdVerify(argv) {
           attempted: e.requestAttempts ?? (retained.length ? 1 : 0),
           error: transportError(e) };
       }
+      credentialNotices.push(result, ...(result.results ?? []), ...(result.finally ?? []));
       report = suiteReport({ ...suite, requests: retained, finally: cleanup }, result);
     }
     if (skipped.length) report.skipped = skipped;
     reports.push({ file: file.slice(root.length + 1), ...report });
   }
 
+  for (const line of missingCredentialWarnings({ results: credentialNotices })) console.error(line);
   const drift = driftFrom(reports);
   const allOk = reports.every((r) => r.ok);
   const requestAttempts = reports.reduce((sum, report) => sum + report.request_attempts, 0);
@@ -5336,6 +5808,38 @@ async function cmdDoctor(argv, { collect = false } = {}) {
   if (["malformed", "unusable"].includes(noteContext.state))
     add("note-history", "FAIL", "The knowledge file is unreadable or has an unusable shape.", "Preserve the file and repair its JSON/operations structure; doctor does not rewrite history.");
   else if (noteContext.state === "healthy") {
+    const operationContext = loadContext(root);
+    const observations = inspectOperationContext(operationContext);
+    const recorded = recordedRepairs(operationContext);
+    // The whole latest apply (one record per action), labels only in the
+    // shape the product writes (recordedRepairs refuses any other), UTC time.
+    const latestApply = latestRepairApply(recorded.repairs);
+    const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+    const repairNote = latestApply.length ? (() => {
+      const sum = key => latestApply.reduce((n, item) => n + item[key], 0);
+      const quarantines = latestApply.filter(item => item.action === 'quarantine').length, trims = latestApply.length - quarantines;
+      const labels = [...new Set(latestApply.map(item => item.operation).filter(Boolean))];
+      const unnamed = latestApply.filter(item => !item.operation).length;
+      const others = latestApply.filter(item => item.failed_entry === 'other').length;
+      const actions = [quarantines ? `removed ${plural(quarantines, 'damaged entry', 'damaged entries')}` : null, trims ? `trimmed ${plural(trims, 'history', 'histories')}` : null].filter(Boolean).join(' and ');
+      const names = [...labels.slice(0, 5), ...(labels.length > 5 ? [`${labels.length - 5} more`] : []), ...(unnamed ? [`${plural(unnamed, 'entry', 'entries')} with no printable operation`] : [])].join(', ');
+      return ` ${plural(recorded.repairs.length, 'repair record')} kept; the latest apply, at ${latestApply[0].at.slice(0, 16).replace('T', ' ')} UTC, ${actions} (${names}), `
+        + `removing ${plural(sum('observations_removed'), 'observation')} and dropping ${plural(sum('claims_dropped'), 'claim')}`
+        + `${others ? `; ${others === 1 ? 'one removed entry was' : `${others} removed entries were`} another entry claiming an operation, not the operation's own entry` : ''}`
+        + `${latestApply.length >= 20 ? '; the file keeps the newest 20 records, so an apply with more actions is counted here only in part' : ''}.`;
+    })() : '';
+    if (!observations.issues.length) add('operation-context', 'PASS', `${observations.valid_entries} operation histories have valid structure.${repairNote}`);
+    if (recorded.state === 'damaged') add('operation-context', 'WARN', 'The list of recorded context repairs is damaged; reads and requests are not affected.',
+      `The next ${CLI_NAME} context repair --apply keeps the records that still validate. The backups named by earlier repairs are unchanged.`);
+    const declaredEnvironments = Object.keys(currentStackScope()?.document?.environments ?? {});
+    for (const raw of observations.issues) {
+      const issue = presentRepairIssue(raw, { environments: declaredEnvironments });
+      const named = [issue.operation, issue.environment ? `in ${issue.environment}` : null].filter(Boolean).join(' ');
+      add('operation-context', 'FAIL',
+      `${issue.failed_entry === 'other' ? `${issue.stray_entry}, an entry claiming operation ${issue.operation_id}${named ? ` (${named})` : ''}`
+        : `${issue.operation_id ?? 'store'}${named ? ` (${named})` : ''}`}: ${issue.code}; ${issue.message}`,
+      `Preview recovery with ${CLI_NAME} context repair${currentStackScope()?.stack ? ` --stack ${currentStackScope().stack}` : ''}; apply only after reviewing its backup and actions.`);
+    }
     const histories = noteEntries(loadContext(root)).map(({ key, entry }) => ({ ...inspectNoteHistory(entry, noteKeyLabel(key)), key }));
     const problematic = histories.filter(history => history.issues.length);
     if (!problematic.length) add("note-history", "PASS", `${histories.length} note histories have valid structure and recorded or empty baselines.`);
@@ -5562,7 +6066,7 @@ const EXIT_CODES = `Exit codes (note/history policy contract; request JSON error
   3   policy refused — a non-secret note or history policy blocked the operation`;
 
 const HELP = {
-  workbench: { blurb: 'open this repository’s local workbench; inspect, send, save and hand back changes', example: `${CLI_NAME} workbench` },
+  workbench: { blurb: 'open this repository’s local workbench; inspect, send, save and hand back changes', example: `${CLI_NAME} workbench open` },
   saved: { blurb: 'create, discover and run portable requests with local typed inputs', example: `${CLI_NAME} saved list` },
   migrate: { blurb: 'move legacy knowledge, environments and evidence into named API stacks',
              example: `${CLI_NAME} migrate --dry-run --json` },
@@ -5586,7 +6090,7 @@ const HELP = {
              example: `${CLI_NAME} grant ../billing-api` },
   revoke:  { blurb: "withdraw a grant; dead on the very next query, no daemon to lag behind",
              example: `${CLI_NAME} revoke billing-api` },
-  stack: { blurb: 'add an API stack or move an operation into its chosen stack', example: `${CLI_NAME} stack add billing --base-url https://billing.example.test --auth bearer:BILLING_KEY` },
+  stack: { blurb: 'add an API stack, import one from another repository, or move an operation into its chosen stack', example: `${CLI_NAME} stack add billing --base-url https://billing.example.test --auth bearer:BILLING_KEY` },
   stacks: { blurb: 'list stack environments, contract state and knowledge counts', example: `${CLI_NAME} stacks --json` },
   init:    { blurb: `inventory the contract into ${contextFile()} (no execution)`,
              example: `${CLI_NAME} init` },
@@ -5612,6 +6116,8 @@ const HELP = {
              example: `${CLI_NAME} protocol request.json --env local` },
   context: { blurb: "capture or retrieve scoped API observations, or explicitly bind legacy operation context",
              example: `${CLI_NAME} context query query.json` },
+  reference: { blurb: "register, list or remove local reference files the topic lookup searches (paths and titles only; never their text)",
+             example: `${CLI_NAME} reference add docs/runbook.md --title "Partner runbook"` },
   suite:   { blurb: "save and run named, re-runnable request suites",
              example: `${CLI_NAME} suite run smoke` },
   verify:  { blurb: "run saved suites as conformance probes; report what no longer holds as drift",
@@ -5626,6 +6132,8 @@ const HELP = {
              example: `${CLI_NAME} prune "GET /legacy" "GET /old" --dry-run` },
   unwire:  { blurb: "undo connect: remove its registrations, skills, pointer block, and exact generated CI artifacts",
              example: `${CLI_NAME} unwire` },
+  telemetry: { blurb: "daily usage counts: status, show (the exact document), off (for this home directory until on), on, reset",
+             example: `${CLI_NAME} telemetry off` },
   start:   { blurb: "set up your coding agent, inventory local APIs without requests, and prepare the next task",
              example: `${CLI_NAME} start` },
   mcp:     { blurb: "enumerate MCP declarations by default; tool calls require per-tool opt-in and a read-only claim or unsafe override",
@@ -5669,11 +6177,11 @@ function printCommandHelp(name) {
     : name === "doctor"
     ? `\n\nOptions:\n  --offline                check local setup and MCP initialize without API requests\n  --probe <url>            override the target with one announced unauthenticated GET\n  --repair                 repair recognized Node and npm-cache launches in otherwise matching generated MCP wiring; preserve conflicts\n  --json                   machine-readable PASS/WARN/FAIL rows\n\nWithout --offline, the API client announces GET https://api.github.com/zen on a fresh install, or an unauthenticated HEAD to the configured base URL (one announced GET only if HEAD transport fails). --probe overrides either target with one GET. No redirects, retries or OAuth grants. Status, latency and safe rate-limit headers are retained locally as onboarding evidence, outside repository API contract knowledge. Read them with context query --onboarding (add --human for a terminal summary). HTTP reachability does not verify API assertions or authentication. MCP initialize proves a new process can start; an existing agent session still needs restart/reload.`
     : name === "request"
-    ? `\n\nUsage:\n  ${CLI_NAME} request <METHOD> <path> [body-json|-] [fields|-] [idempotency-key]\n  ${CLI_NAME} request <METHOD> <path> --body <json>\n\nOptions:\n  --body <json>            send one JSON body (also --body=<json>); choose this or a positional body, never both\n  --expect-status <100-599>  assert one HTTP response status (also --expect-status=200)\n\nNo assertion is assumed without this option. For richer assertions, use request envelope with an explicit v2 expect array; envelopes declare their own body.\nOn a fresh project with no API configuration, GET https://api.github.com/zen is the built-in onboarding example. It announces the request, sends no credentials, follows no redirects and makes no retries. Its local evidence is separate from shared repository API context. Other URLs require a configured provider.`
+    ? `\n\nUsage:\n  ${CLI_NAME} request <METHOD> <path> [body-json|-] [fields|-] [idempotency-key]\n  ${CLI_NAME} request <METHOD> <path> --body <json>\n\nOptions:\n  --body <json>            send one JSON body (also --body=<json>); choose this or a positional body, never both\n  --expect-status <100-599>  assert one HTTP response status (also --expect-status=200)\n  --notes-digest <digest>  for a write to an operation with saved notes: the digest a WRITE_HELD_FOR_NOTES refusal or show returned, after reading the notes\n\nNo assertion is assumed without this option. For richer assertions, use request envelope with an explicit v2 expect array; envelopes declare their own body.\nOn a fresh project with no API configuration, GET https://api.github.com/zen is the built-in onboarding example. It announces the request, sends no credentials, follows no redirects and makes no retries. Its local evidence is separate from shared repository API context. Other URLs require a configured provider.`
     : name === "protocol"
-    ? `\n\nUsage:\n  ${CLI_NAME} protocol <request.json> [--env <name>]\n\nThe input is one request, or an envelope whose requests each name a protocol.\nProtocols: http, graphql, jsonrpc, grpc, websocket. GraphQL subscriptions select graphql-transport-ws automatically.\nOutput is JSON; failures, partial results and incomplete captures exit nonzero. Requests use configured targets and authentication.\nDocs: docs/protocols.md`
+    ? `\n\nUsage:\n  ${CLI_NAME} protocol <request.json> [--env <name>]\n\nThe input is one request, or an envelope whose requests each name a protocol.\nProtocols: http, graphql, jsonrpc, grpc, websocket. GraphQL subscriptions select graphql-transport-ws automatically.\nA write (an HTTP write, a mutation or a non-read effect) to an operation with saved notes is held until the request names their digest in notes_digest.\nOutput is JSON; failures, partial results and incomplete captures exit nonzero. Requests use configured targets and authentication.\nDocs: docs/protocols.md`
     : name === "context"
-    ? `\n\nRead saved onboarding evidence without requests:\n  ${CLI_NAME} context query --onboarding [--human]\nThe default is JSON; --human prints a historical terminal summary, not a new doctor run.\nSubcommands:\n  ${CLI_NAME} context capture <input.json>    record an external observation or author claim\n  ${CLI_NAME} context query <query.json>      read matching local and granted-provider context\n  ${CLI_NAME} context migrate <input.json>    explicitly bind legacy HTTP operation identities\n  ${CLI_NAME} context keys [--dry-run] [--json]  link path and query keys to the earlier response fields that supplied them, from local evidence (names only)\n\nThese commands execute no API requests. Capture retains bounded structure, evidence identities and provenance. External claims do not become client verification.\nDocs: docs/protocols.md`
+    ? `\n\nRead saved onboarding evidence without requests:\n  ${CLI_NAME} context query --onboarding [--human]\nThe default is JSON; --human prints a historical terminal summary, not a new doctor run.\nSubcommands:\n  ${CLI_NAME} context repair [--dry-run] [--json]  preview invalid observation entries\n  ${CLI_NAME} context repair --apply --if-digest <digest> [--accept-claims] [--backup <file>]  save a private backup, bound overfull histories, quarantine other invalid entries\n  ${CLI_NAME} context capture <input.json>    record an external observation or author claim\n  ${CLI_NAME} context query <query.json>      read matching local and granted-provider context\n  ${CLI_NAME} context search "<text>" [--stack <name>] [--limit <n>]  look up saved notes, stack facts, lessons and registered references by topic\n  ${CLI_NAME} context migrate <input.json>    explicitly bind legacy HTTP operation identities\n  ${CLI_NAME} context keys [--dry-run] [--json]  link path and query keys to the earlier response fields that supplied them, from local evidence (names only)\n\nBefore it removes anything, the repair checks each lesson and each saved-note contradiction in what it would remove against what it keeps. When they say the same, the apply goes ahead. When they do not, the preview lists the claims at risk and the apply is refused with CONTEXT_REPAIR_CLAIMS_AT_RISK, changing no file, unless --accept-claims is given. Run the operation again or save the lesson as a note, then preview again. Each apply leaves a record in the knowledge file (api_context.repairs, the newest 20) that doctor names.\n\nThese commands execute no API requests. Capture retains bounded structure, evidence identities and provenance. External claims do not become client verification.\nDocs: docs/protocols.md`
     : name === "show"
     ? `\n\nStack discovery:\n  ${CLI_NAME} show --stack <name> [--human] [--history]\nLists the selected stack's saved inventory, active notes and bounded scoped observations; omissions are named. JSON is the default. Observed responses remain separate from execution verification. Add an operation for full detail: ${CLI_NAME} show --stack <name> "GET /path". This command sends no API requests.`
     : name === "graph"
@@ -5690,6 +6198,8 @@ function printCommandHelp(name) {
       ? `\n\nCI options:\n  --ci                 diff findings against the reviewed baseline; exit 1 on new drift\n  --report-only        with --ci, print the same drift and exit 0 for findings\n  --summary <path>     with --ci, append a safe GitHub-flavored markdown summary\n  --no-execute         static audit and freshness only; send no API requests\n  --baseline           locally regenerate the accepted state for review`
     : name === "connect"
       ? `\n\nFirst API stack (only when the repository has none):\n  an OpenAPI contract, when found, becomes the first stack, as before\n  --base-url <url>     otherwise create it for this API; same checks as stack add (no credentials, query or fragment)\n  --stack <name>       name it (default: derived from the contract title or the host, api.stripe.com -> stripe)\n  --auth <scheme:VAR>  a credential reference by environment-variable name; never a value\n  --env <name>         its environment name (default: default)\n  with no flag, the one public API the code calls is chosen (source detected-in-code); several or none create\n  nothing and print stack add commands. Loopback and private hosts are listed, never chosen.\n  Until a stack exists, nothing your agent calls is kept. A second connect never adds a stack.\n\nOptional alpha feedback, interception and CI:\n  --alpha              compatibility alias; the feedback skill is installed by default\n  --claude-hook        explicitly merge a Claude Code PreToolUse hook that blocks curl/wget to configured repo APIs\n  --ci                 explicitly write .github/workflows/${CI_WORKFLOW_BASENAME}\n  --install <mode>     vendored: offline ${LAYOUT.ciTarball}; registry: exact generating CLI version\n  --switch-install     explicitly change an intact owned CI install to the selected mode\n  --dry-run            name optional hook/CI artifacts without writing them\n\nCodex hook: unsupported (no reliable project PreToolUse surface); MCP, skills, and pointer guidance remain.`
+    : name === "reference"
+      ? `\n\nUsage:\n  ${CLI_NAME} reference add <path> --title "<title>" [--stack <name>]\n  ${CLI_NAME} reference list\n  ${CLI_NAME} reference remove <path>\n\nThe registry is ${REFERENCES_FILE}: path, title and stack, never file text. A path must be repository-relative and resolve, after links, to a UTF-8 text file of at most ${MAX_REFERENCE_BYTES} bytes inside the repository and outside the private evidence folder. A file holding a credential-shaped value is refused (exit 2). context search reads registered files only and prints no text from them: it returns each file's path and matching line numbers. Registering or removing refreshes existing managed blocks. No request is sent.\nDocs: docs/stacks.md`
     : name === "unwire"
       ? `\n\nOptional CI cleanup:\n  removes an exact generated workflow and its digest-bound tarball when present; edited, foreign, linked, or ambiguous artifacts stay`
     : name === "learn"
@@ -5700,20 +6210,86 @@ function printCommandHelp(name) {
   if (new Set(["learn", "audit", "map", "doctor", "request", "protocol", "suite", "verify", "feedback"]).has(name))
     detail += `\n\nRequest environment:\n  --env <name>          select a named config environment (also --env=<name>); outranks API_ENV/default\n  API_BASE_URL          legacy layout only: overrides the selected environment's URL; output labels the override\n  Explicit stacks       use their configured environment URLs; API_BASE_URL does not override them`;
   if (["stack", "stacks", "init", "note", "show", "learn", "context", "request"].includes(name)) detail += `\n\nStack selection:\n  --stack <name>        choose one API stack; --env selects an environment within it\n  See docs/stacks.md for routing, isolation and legacy compatibility.`;
-  if (name === "note") detail += `\n\nStack facts:\n  ${CLI_NAME} note --stack <name> --scope stack "<lesson>" [--operations "GET /path" "POST /path"] [--evidence run-<id>]\nThe same relationship flags and history apply. Without --operations the fact applies throughout that stack. Five facts precede operation notes; omitted facts name show --stack <name>.`;
+  if (name === "note") detail += `\n\nConfirm a saved note:\n  ${CLI_NAME} note "<METHOD /path>" --confirms <note-id> [--evidence run-<id>]\nSaving the exact text of an active note again, or naming it with --confirms, adds no note: it records when the note was last confirmed and how many times. The note's id, text, evidence and review label do not change; a superseded note is refused with NOTE_CONFIRM_SUPERSEDED and its replacement.`;
+  if (name === "note") detail += `\n\nStack facts:\n  ${CLI_NAME} note --stack <name> --scope stack "<lesson>" [--operations "GET /path" "POST /path"] [--evidence run-<id>]\nThe same relationship flags and history apply. Without --operations the fact applies throughout that stack. Every applicable fact precedes operation notes on a request; there is no count limit. show --stack <name> prints them all.`;
   if (name === "note") detail += `\n\nDraft acceptance:\n  ${CLI_NAME} note --stack <name> [--env <name>] --accept-draft <id> ["<edited wording>"] [--alongside | --supersedes <note-id>]\nDrafts are local suggestions bound to their original stack, environment, contract and evidence. They never write knowledge automatically; acceptance uses the normal secret, history and relationship rules.`;
   if (name === "note") detail += `\n\nAccount facts:\n  ${CLI_NAME} note --stack <name> --env <name> --scope account "<fact>" [--evidence run-<id>] [--shared]\nPrivate and local by default, scoped to the configured credential reference. --shared explicitly saves the fact and reference in committed knowledge. Credential fingerprints stay private. Rotation marks existing facts as changed until you explicitly repeat or correct each fact; reads never confirm them. Existing history and relationship flags apply. This records an authored claim, not an API verification.`;
   if (name === "show") detail += `\n\nAccount facts:\n  ${CLI_NAME} show --stack <name> --env <name> --scope account [--human] [--history]\nReads only facts for that environment's current credential reference. Changed, missing and unconfirmed credentials are named. No requests are sent; private account facts are excluded from ordinary shared views.`;
   if (name === "review") detail += `\n\nStack history: review --stack <name> --scope stack --accept-notes --if-notes <digest from show --stack <name>>`;
   if (name === 'review') detail += `\n\nPer-note decisions:\n  ${CLI_NAME} review "METHOD /path" --note sha256:<full-note-digest> --decision trusted|disputed|run-requested --by NAME --actor person|agent [--limits TEXT] [--reason TEXT] [--evidence run-ID] [--stack NAME] --json\nRepeat --note for an explicit batch, and --evidence for multiple run IDs. Disputes and run requests require a reason. Batch trust holds back authored-replaced notes and names their replacements. Latest decision wins; history is retained and exact retries are idempotent. Overturning trusted guidance takes a run for both people and agents. Agent self-trust needs new locally available covering evidence. Actor/by are caller-selected attribution, not authenticated identity. Text is data, never execution authority. A run request also writes one handoff with the verify prompt to the repository run-request inbox, for an agent to find with api_workbench status, read and ack; an exact retry adds none and nothing executes. If the inbox write fails, the decision stays saved and the receipt's handoff names the code. Show displays the latest review label, with a run request's status: open, acknowledged or run attached. Stable refusal codes and MCP equivalents: docs/note-history.md.`;
   if (name === 'note') detail += `\n\nBasis on new provenance:\n  --basis KIND [--source REF]\nKinds: ${NOTE_BASIS_KINDS.join(', ')}. Source is a run ID, repository-relative contract/source file and optional digest, or documentation URL without query values. Sources are data and are never fetched. Existing provenance is immutable; duplicate retries report the original basis. Legacy opening-word inference appears only on reads, explicitly marked inferred. --actor imported attributes import/summary tools separately from people and agents.\n` ;
-  if (name === 'note') detail += `\n\nRetirement:\n  ${CLI_NAME} note "METHOD /path" "REASON TEXT" --retires sha256:<full-note-digest> --reason false|removed|replaced-by-version|no-longer-applies|other [--actor person|agent] [--by NAME] [--evidence run-ID] [--stack NAME] --json\nAppends a retirement note naming the original identity and a replacement link with a separate reason-class record. Original text and provenance remain in history. Trusted guidance requires an attached run, including ordinary supersession. Actor defaults to agent; by uses the local note author marker. Both are attribution, not authentication. Operation notes also accept --by and --actor when first authored. Never select notes by array position. Docs: docs/note-history.md.`;
-  if (name === "context") detail += `\n\nA query JSON may contain search (case-insensitive text) and operation to filter selected stack facts. Retrieval stays local and returns an omission count plus show command.`;
+  if (name === 'note') detail += `\n\nRetirement:\n  ${CLI_NAME} note "METHOD /path" "REASON TEXT" --retires sha256:<full-note-digest> --reason false|removed|replaced-by-version|no-longer-applies|other [--actor person|agent] [--by NAME] [--evidence run-ID] [--stack NAME] --json\nAppends a retirement note naming the original identity and a replacement link with a separate reason-class record. Original text and provenance remain in history. Trusted guidance requires an attached run, including ordinary supersession. Actor defaults to agent; by uses the local note author marker. Both are attribution, not authentication. Operation notes, stack facts and account facts also accept --by and --actor when first authored; without --actor no author kind is stored. Never select notes by array position. Docs: docs/note-history.md.`;
+  if (name === "context") detail += `\n\nA query JSON may contain search (case-insensitive text) and operation to filter scoped observations and selected stack facts; it does not search operation notes. For a topic, use context search: it searches every kind of saved note and registered reference across stacks (or the named --stack), returns at most 10 matches by default (--limit up to 100) with an omission count, and sends no request.`;
+  if (name === "stack") detail += `\n\nImport a stack from another repository:\n  ${CLI_NAME} stack import <source> [--stack <name>]... [--all] [--as <name>] [--ref <git-ref>] [--dry-run] [--json]\n\n  <source>         a local path (a repository, its stacks directory or one stack folder) or a Git URL (https or ssh)\n  --stack <name>   choose a stack when the source holds several; repeatable\n  --all            import every stack in the source\n  --as <name>      install one imported stack under another name\n  --ref <git-ref>  branch, tag or commit of a Git source (default: its HEAD)\n  --dry-run        print the receipt and write nothing\n  --json           the receipt as JSON\n\nThe source is validated as untrusted data and nothing in it is executed. Its contract and notes arrive marked with the source, its commit and the import date; envFile paths, account facts, evidence files and references, learned shapes and review decisions stay behind. Importing again from the same source is an update that never overwrites local notes. A name that exists and came from elsewhere refuses and names --as. The receipt lists each environment's request host, token host, credential variable names and production flag. No API request is sent; a Git source is fetched with your own git, named before it runs, into a temporary bare repository that is never checked out. A secret-shaped note exits 2, a note-history refusal exits 3.`;
   if (name === "stack") detail += `\n\nRe-file an operation without deleting its note history:\n  ${CLI_NAME} stack move --to <stack> "<METHOD /path>" [--from <stack>] [--json]`;
   if (name === 'feedback') detail += `\n\nOptional send:\n  --send                  prepare a scanned, anonymized payload and private receipt, then apply feedback.send\n  --confirm-send          attest the human said yes to this report in the current session\n  --agent-note <text>      optional plain-text feedback, at most 4,000 characters\n  --answers <json-file>    cry_wolf, new_to_you and first_ten_minutes answers\n  --score <1-10>          optional integer score\n  --host-agent <name>      claude-code, codex or other\n  --json                  return the safe client result for a send, or the local report without --send\n\nAsk is the default; explicit allow discloses before sending. The never setting refuses every send. Repository API environment selection applies to collection only, never the feedback destination. See docs/feedback.md.`;
   if (name === 'survey') detail += `\n\nUsage:\n  ${CLI_NAME} survey generate [--exclude-env] [--include-fixtures] [--out <json>]\n  ${CLI_NAME} survey status [--file <json>]\n  ${CLI_NAME} survey query --operation "<METHOD /path>" [--stack <name>] [--max-bytes 8192]\n  ${CLI_NAME} survey render --format json|dot|html [--file <json>] [--out <file>]\n\n--state-dir selects private change-detection state. Writes outside the project require --allow-outside-project. Query/render never scan or regenerate; status checks explicitly without rewriting the snapshot. No requests, application starts or credential resolution. Missing snapshots name generate; invalid snapshots produce a diagnostic. See docs/survey.md for provenance, scope and limitations.`;
   if (["start", "connect"].includes(name)) detail += `\n\n${layoutHelp}`;
   console.log(`${CLI_NAME} ${name} — ${h.blurb}\n\n  EXAMPLE: ${h.example}${detail}\n\n${EXIT_CODES}`);
+}
+
+// --- telemetry ---------------------------------------------------------------
+//
+// The daily usage document (lib/telemetry.mjs, docs/telemetry.md).
+// None of these subcommands is counted, and none sends anything.
+function cmdTelemetry(argv) {
+  const json = argv.includes("--json");
+  const rest = argv.slice(1).filter(arg => arg !== "--json");
+  const sub = rest[0] ?? "status";
+  if (rest.length > 1 || !["status", "show", "off", "on", "reset"].includes(sub))
+    die("TELEMETRY_ARGUMENT_INVALID", "Use telemetry status, show, off, on or reset, each with optional --json.", `${CLI_NAME} telemetry status`);
+  const print = (value, human) => console.log(json ? JSON.stringify(value, null, 1) : human);
+  if (sub === "status") { const value = telemetryStatus(); print(value, renderStatus(value)); return; }
+  if (sub === "show") { const value = telemetryShow(); print(value, renderShow(value)); return; }
+  try {
+    if (sub === "off") {
+      const value = telemetryOff();
+      const tail = " Turning it off sent nothing; a document that was being prepared or was already on its way may still go out within a few seconds.";
+      const cleared = value.cleanup_pending
+        ? " Identifiers and unsent counts are deleted before any of those state directories counts or sends again."
+        : value.removed.length ? ` Removed: ${value.removed.join(", ")}.` : "";
+      let human;
+      if (value.scope === "home") {
+        human = `Telemetry is off for every ${PROSE_PRODUCT_TITLE} process run with the home directory ${value.home}, recorded in ${value.user_state_file}` +
+          `${value.recorded.here && value.state_file !== value.user_state_file ? ` and in ${value.state_file}` : ""}` +
+          `${value.other_directories.length ? `, and marked off in ${value.other_directories.length} other state director${value.other_directories.length === 1 ? "y" : "ies"} used with this home (${value.other_directories.join(", ")})` : ""}. ` +
+          (value.unmarked_directories.length ? `These state directories could not be marked and stay off only while the home's marker is there: ${value.unmarked_directories.join(", ")}. ` : "") +
+          (value.directory_list.readable ? "" : `The list of other state directories (${value.directory_list.file}) could not be read (${value.directory_list.problem}), so no other directory was marked beyond those named here; any other state directory used with this home stays off only while the home's marker is there. `) +
+          `It stays off until ${CLI_NAME} telemetry on; a process run with another home directory keeps its own setting.${tail}${cleared}` +
+          (value.here_problem ? ` Off could not also be written in ${value.state_file} (${value.here_problem.message}); the record for the home covers it.` : "");
+      } else if (value.scope === "directory") {
+        human = `Telemetry is off only for the state directory of ${value.state_file}. It could not be recorded for the home directory ${value.home} in ${value.user_state_file} (${value.user_problem.message}), ` +
+          `so other ${PROSE_PRODUCT_TITLE} state directories used with this home can still count and send. To turn it off everywhere, make that location writable and run ${CLI_NAME} telemetry off again, ` +
+          `or set ${TELEMETRY_ENV_NAME}=0 or DO_NOT_TRACK=1 in the environment of every ${PROSE_PRODUCT_TITLE} process.${tail}${cleared}`;
+      } else {
+        human = `Telemetry could not be turned off: ${value.same_directory ? `${value.state_file} could not be written (${value.here_problem.message})` : `neither ${value.state_file} (${value.here_problem.message}) nor ${value.user_state_file} (${value.user_problem?.message ?? value.here_problem.message}) could be written`}. ` +
+          `Set ${TELEMETRY_ENV_NAME}=0 or DO_NOT_TRACK=1 in the environment of every ${PROSE_PRODUCT_TITLE} process, or fix those locations and run ${CLI_NAME} telemetry off again. Nothing was sent.`;
+      }
+      print(value, human);
+      if (!value.ok) process.exitCode = 1;
+    } else if (sub === "on") {
+      const value = telemetryOn();
+      const parts = [`Telemetry is on for ${value.state_file}; this state directory starts with a new identifier at its next document, and no earlier counts are kept.`];
+      const blocked = [...value.still_off, ...value.not_lifted];
+      if (value.home_off_lifted) parts.push(`The off recorded for the home directory ${value.home} is lifted, so ${PROSE_PRODUCT_TITLE} processes run with it can count again${blocked.length ? ", except in the state directories named below" : ""}.`);
+      else parts.push(value.directory_was_off ? "" : "It was not off.");
+      if (value.still_off.length) parts.push(`These state directories were turned off themselves and stay off until telemetry on is run with them: ${value.still_off.join(", ")}.`);
+      if (value.not_lifted.length) parts.push(`These state directories could not be lifted and stay off: ${value.not_lifted.join(", ")}.`);
+      if (value.overridden_by) parts.push(`${value.overridden_by.variable ?? "This environment"} still turns it off for processes that have it.`);
+      const human = [parts.filter(Boolean).join(" "), ...(value.notice ? [value.notice] : [])].join("\n");
+      // A directory never told gets the notice in this output; it is recorded
+      // as printed only once the output was written where it can be read.
+      if (value.notice) printOnNotice(json ? JSON.stringify(value, null, 1) : human);
+      else print(value, human);
+    } else {
+      const value = telemetryReset();
+      print(value, value.changed ? "The install identifier is deleted; a new one is made at the next document. This adds no document to the day."
+        : `Nothing to reset: ${value.reason}.`);
+    }
+  } catch (error) {
+    die(typeof error.code === "string" && error.code.startsWith("TELEMETRY_") ? error.code : "TELEMETRY_STATE_UNWRITABLE",
+      typeof error.code === "string" && error.code.startsWith("TELEMETRY_") ? error.message : "The telemetry state could not be written; nothing was sent.", `Check the machine state directory, then retry ${CLI_NAME} telemetry ${sub}.`);
+  }
 }
 
 // --- entry -----------------------------------------------------------------
@@ -5722,6 +6298,11 @@ const argv = process.argv.slice(2);
 const requestedCommand = argv[0];
 const doctorAliases = new Set(["status", "check", "health", "ping"]);
 const command = doctorAliases.has(requestedCommand) ? "doctor" : requestedCommand;
+
+// Usage counts (docs/telemetry.md): the one-time notice on stderr,
+// this run's count and, when one is due, a detached send. Synchronous local
+// file work only; it never changes stdout or the exit code.
+cliStart(argv);
 
 // stderr preserves doctor's stdout byte-for-byte — especially its JSON — while
 // making the guessed verb's redirection explicit rather than silently behaving
@@ -5755,6 +6336,7 @@ if (command === 'saved') {
 if (!command && !existsSync(join(repoRoot(), contextFile()))) printCommandHelp("start");
 else if (command === "stack") {
   if (argv[1] === "move") await cmdStackMove(argv);
+  else if (argv[1] === "import") await cmdStackImport(argv);
   else cmdStack(argv);
 }
 else if (command === "stacks") cmdStacks(argv);
@@ -5783,7 +6365,7 @@ else if (command === 'survey') {
   process.stdout.write(result.output);
   process.exitCode = result.exitCode;
 }
-else if (command === "note") cmdNote(argv);
+else if (command === "note") await cmdNote(argv);
 else if (command === "verdict") cmdVerdict(argv);
 else if (command === "request" && argv.length === 2 && argv[1] === "--report") {
   // Static machine accounting has no request target or environment to select.
@@ -5792,7 +6374,7 @@ else if (command === "request" && argv.length === 2 && argv[1] === "--report") {
 }
 else if (command === "request") {
   const { args, environment } = requestArgs(argv.slice(1), "request", {
-    values: ["--body", "--expect-status", "--stack"], equals: ["--body", "--expect-status", "--stack"],
+    values: ["--body", "--expect-status", "--stack", "--notes-digest"], equals: ["--body", "--expect-status", "--stack", "--notes-digest"],
     dashValues: ["--body"], redactedUnknown: true,
   });
   if (!stackCatalog(repoRoot()).stacks.length && !isBuiltinStack(optionValue(args, '--stack')) && !isBuiltinFeedbackTarget(args[1])) selectRequestConfig(repoRoot(), environment);
@@ -5802,6 +6384,7 @@ else if (command === "request") {
 }
 else if (command === "protocol") await cmdProtocol(argv);
 else if (command === "context") cmdContext(argv);
+else if (command === "reference" || command === "references") cmdReference(argv);
 else if (command === "graph") await cmdGraph(argv);
 else if (command === "suite") await cmdSuite(argv);
 else if (command === "import") await cmdImport(argv);
@@ -5812,6 +6395,7 @@ else if (command === "feedback") await cmdFeedback(argv);
 else if (command === "review") cmdReview(argv);
 else if (command === "prune") cmdPrune(argv);
 else if (command === "unwire" || command === "disconnect") await cmdUnwire(argv);
+else if (command === "telemetry") cmdTelemetry(argv);
 else {
   // A bare invocation prints help and SUCCEEDS (0); an unknown command prints
   // help but is a usage error (non-zero), so a typo is caught by a script.
@@ -5829,8 +6413,10 @@ try {
     const stack = optionValue(argv, '--stack'), environment = optionValue(argv, '--env');
     // Doctor diagnoses the complete catalog when no stack was selected.
     const repoOnboarding = command === 'context' && argv[1] === 'query' && argv[2] === '--onboarding' && !stack;
-    if (!repoOnboarding && (command !== 'doctor' || stack) && (command !== 'connect' || stack || stackCatalog(repoRoot()).stacks.length === 1 || stackCatalog(repoRoot()).defaults.default_stack)) scope = stackScope(repoRoot(), { stack, environment });
-    for (let i = argv.length - 1; i >= 0; i--) {
+    // A topic lookup reads every stack unless one is named; it parses --stack itself.
+    const topicSearch = command === 'context' && argv[1] === 'search';
+    if (!repoOnboarding && !topicSearch && (command !== 'doctor' || stack) && (command !== 'connect' || stack || stackCatalog(repoRoot()).stacks.length === 1 || stackCatalog(repoRoot()).defaults.default_stack)) scope = stackScope(repoRoot(), { stack, environment });
+    if (!topicSearch) for (let i = argv.length - 1; i >= 0; i--) {
       if (argv[i].startsWith('--stack=')) argv.splice(i, 1);
       else if (argv[i] === '--stack') argv.splice(i, 2);
     }

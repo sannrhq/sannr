@@ -186,10 +186,22 @@ the gap through `feedback`.
 When active authored or unattributed notes already exist, inspect them with
 `sannr show "<METHOD /path>" --human --history`. Choose `--alongside` to retain
 another claim or `--supersedes sha256:<full-note-digest>` to replace its default
-guidance. The old text and attribution remain saved. Scope the replacement to
+guidance. A correction is the next revision of the same note: it keeps the
+note's `identifier`, and `show --history` shows what changed. Supersede the
+current revision's hash. The old text and attribution remain saved. Scope the replacement to
 its applicable date, version and environment; do not use current behavior to
 erase a historically correct claim. No relationship flag is needed for the
-first note, and exact active duplicates are idempotent.
+first note.
+
+Read the operation's saved notes before saving one, with the history
+inspection command above or `api_note_context`. When
+your observation says the same thing as a saved note, confirm that note
+instead of writing another: repeat its exact text with the `note` command, or,
+when the meaning matches but the wording differs, give the `note` command the
+operation and `--confirms sha256:<full-note-id>` with no text (add
+`--evidence run-<id>` for the run you looked at). A confirmation adds no note;
+it records when the note was last confirmed and how many times, and it never
+raises the note's evidence class or review label.
 
 Use repeatable `--evidence run-<id>` to attach an exact local request identity.
 Check the receipt's evidence producer and scope: an `api_request` run does not
@@ -204,6 +216,14 @@ recover deleted records or certify prior history. Malformed history requires
 explicit repair, not silent normalization. See `docs/note-history.md` in the
 installed package. Scoped `api_context` observations are a separate ledger;
 these relationship flags apply to legacy operation notes.
+
+To reuse a stack another repository already keeps, run
+`sannr stack import <path-or-git-url> [--stack <name>] [--dry-run]` instead of
+copying its folder. The import validates the source, leaves `envFile` paths,
+account facts and evidence behind, and marks every note with where it came
+from; it sends no API request. Imported notes are another repository's claims,
+not observations made here: read their `imported` source and date, and record
+what this repository observes as its own note alongside.
 
 Structure, so every write reads the same three years on:
 

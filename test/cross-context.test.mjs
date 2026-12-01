@@ -1,3 +1,4 @@
+import './helpers/isolated-home.mjs';
 import { createFixtureStack, fixtureContextFile } from './helpers/stack-fixture.mjs';
 // Cross-repo knowledge in the MCP answer path — global understanding at the
 // local level.
@@ -36,6 +37,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { HOME_ENV_NAME, TOOL_NAME } from "../lib/brand.mjs";
+import { budgetTokens } from "../lib/budget-measure.mjs";
 import { CONTEXT_FILE } from "../lib/context.mjs";
 import { emptyRegistry, registerRepo, saveRegistry, grant as addGrant } from "../lib/registry.mjs";
 
@@ -460,7 +462,7 @@ test("the envelope token budget applies to cross-repo content exactly as to loca
   // a saved historical read-only snapshot, as this cross-repo seam promises.
   createFixtureStack(a, { baseUrl: f.origin });
   writeFileSync(fixtureContextFile(a), readFileSync(join(a, CONTEXT_FILE)));
-  const BUDGET = 300;   // tokens; the wire text is what the budget is measured on
+  const BUDGET = 300;   // tokens, by the shared measure (lib/budget-measure.mjs)
   const s = mcp({ consumer: a, home, base: f.origin, extraEnv: { API_BUDGET: String(BUDGET) } });
   try {
     await s.init();
@@ -470,8 +472,10 @@ test("the envelope token budget applies to cross-repo content exactly as to loca
       assert.equal(env.status, 200);
       assert.deepEqual(env.known?.notes, notes, `${label}: the knowledge itself must arrive`);
       assert.ok(env.discovery?.truncated, `${label}: the oversized body was trimmed to make room`);
-      assert.ok(text.length <= BUDGET * 4,
-        `${label}: ${text.length} chars exceeds the ${BUDGET}-token budget the agent was promised`);
+      // Saved notes and provenance are outside the budget (decision 0037);
+      // the rest of the wire text is what the budget is measured on.
+      assert.ok(budgetTokens(env) <= BUDGET,
+        `${label}: ${budgetTokens(env)} tokens exceeds the ${BUDGET}-token budget the agent was promised (${text.length} chars on the wire)`);
     }
     assert.deepEqual(cross.env.known?.from, { repo: "billing-api", root: b },
       "provenance must survive budget pressure");

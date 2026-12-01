@@ -25,16 +25,41 @@ messages, without an install banner. Project paths and setup binding come from
 the registration's environment. Use [install](install.md) for older
 Node or cached-server registrations and for host activation checks.
 
-### Workbench presence and handoff
+### Workbench: open, presence and handoff
 
-The ordinary writable binding exposes `api_workbench` for explicit `attach`,
-`status`, `read`, `ack` and `detach`. Read-only librarian bindings do not expose
-this tool; browser controls cannot widen their permissions. `sannr workbench`
-launches independently in an interactive terminal and works without an attached
-agent. `attach` optionally writes a presence record for this MCP peer, using the
-host name from `clientInfo`, a task label and a periodically refreshed heartbeat.
-It is not a verified model or conversation identity. `detach` or stdin closure
-removes that presence; neither closes the terminal-owned workbench.
+The ordinary writable binding exposes `api_workbench` for `open`, `stop`,
+`attach`, `status`, `read`, `ack`, `detach`, `summary` and `show`. Read-only
+librarian bindings do not expose this tool; browser controls cannot widen their
+permissions.
+
+`open` is the deliberate launch, for when the person asks to open the
+workbench. It starts the bound repository's background workbench or reuses the
+running one, asks the system opener for a connected browser page, and returns
+the repository, whether the instance was created or reused, the plain local
+URL and the browser and page outcome. It sends no API request. The tool opens
+only the repository its server is bound to: pass `project` with the checkout
+path the agent resolved, and a different checkout is refused with
+`WORKBENCH_REPOSITORY_MISMATCH` (the error's `details` name both paths) instead
+of being opened by mistake. For that other checkout, run its CLI:
+`sannr workbench open --project <path> --json`. Optional `view`, `stack` and
+`operation` choose what the page shows first. A result with `ok: false` that
+still carries `instance` and `url` means the workbench is running but the
+browser could not be opened. `stop` closes the bound repository's background
+workbench. The service keeps running after the MCP peer disconnects.
+
+```json
+{"action":"open","project":"/path/to/checkout"}
+{"action":"open","project":"/path/to/checkout","view":"map"}
+{"action":"stop"}
+```
+
+`show` is informational and launches nothing: it offers a session to a
+workbench that is already open. `sannr workbench` also launches independently
+in an interactive terminal and works without an attached agent. `attach`
+optionally writes a presence record for this MCP peer, using the host name from
+`clientInfo`, a task label and a periodically refreshed heartbeat. It is not a
+verified model or conversation identity. `detach` or stdin closure removes that
+presence; neither closes a workbench.
 
 Operator changes wait in the repository's durable local inbox, grouped by the
 operator launch ID. `status`, `read` and `ack` work without attaching presence.
@@ -45,7 +70,8 @@ native-channel extension, remote callback or automatic model wake is used.
 
 See [the workbench workflow](workbench.md). After replacing an installed server,
 restart the host and confirm `api_workbench` is actually listed before using its
-presence or handoff actions. Its absence does not prevent terminal launch.
+actions. Its absence does not prevent `sannr workbench open` or the terminal
+launch from the CLI.
 
 ### Rotating credentials
 
@@ -61,8 +87,9 @@ the new value without restarting MCP.
 Writing a replacement file and renaming it over the old file avoids reading a
 partially written token. Removing a variable, deleting the file, or making it
 unreadable withdraws its value; the server does not keep sending the startup
-token. HTTP may then report missing credentials and the API's unauthenticated
-response. OAuth cannot reuse its cached grant when its credential set changes.
+token. An HTTP request is then sent without credentials and its envelope
+carries `auth_missing` (see [request envelope fields](#request-envelope-fields))
+beside the API's unauthenticated response. OAuth cannot reuse its cached grant when its credential set changes.
 
 An explicitly inherited environment variable takes precedence over files. If
 the MCP host supplies the token itself, update its environment and restart the
@@ -394,7 +421,7 @@ Enumeration executes zero tool calls.
 Resources and prompts are not declared by this server; they are recorded as
 `not_declared` and do not produce failed-list or repeated-diff noise.
 
-The current checked-in contract has **29 input fields**. The inspector reports
+The current checked-in contract has **30 input fields**. The inspector reports
 the complete declaration, including the protocol adapters and HTTP context capture controls:
 
 | Input field | Declared type |
@@ -421,6 +448,7 @@ the complete declaration, including the protocol adapters and HTTP context captu
 | files | object |
 | save_to | string |
 | idempotency_key | string |
+| notes_digest | string |
 | paginate | unspecified |
 | expect | array |
 | requests | array |
@@ -446,6 +474,103 @@ prints `since <previous at>: no comparable declaration changes; comparison incom
 It explicitly names the unavailable resource and prompt comparisons; the unchanged
 tool declaration remains comparable.
 
+## Request envelope fields
+
+`expect` is always an array of clauses. Any other value, such as
+`{"status":201}`, a string or a number, refuses with `EXPECT_NOT_ARRAY`
+(`mode: "refused"`, `ok: false`) before anything is sent; in a batch, one such
+step refuses the whole batch with `attempted: 0` and
+`error.details.request_index`, which counts through `requests` and then
+`finally` from 0 (a one-request batch whose `finally` step is refused reports
+index 1). A batch is checked whole before its first step,
+protocol steps included: a GraphQL, JSON-RPC, gRPC or WebSocket step with such
+an `expect` also refuses the batch with `EXPECT_NOT_ARRAY` and `attempted: 0`.
+A single protocol request outside a batch refuses with its existing
+`PROTOCOL_INPUT_INVALID`. A missing `expect`, `null` (as for any other
+optional input left unset) or an empty array means no assertions. A malformed clause inside the array fails as `invalid`. The same
+rule holds for `request envelope`, `protocol` JSON input and suite files.
+
+When every assertion passes, `mode` is `"assert"` and `data` is `null`: a
+passing check needs no payload. If the call also gives `fields`, `data` is
+what the same call returns without `expect`, for every kind of response: for
+JSON, only those keys from each record, with `discovery.unknown_fields` naming
+any that the response lacked; for a response that is not JSON, the same
+bounded text summary. Protocol requests that take `fields` behave the same
+way. When an assertion fails, `data` carries a bounded sample of the body as
+before.
+
+`auth_missing` appears when an HTTP request went to the network although its
+configured credential reference had no value. It names variables, never
+values, and the source of the reference (a stack environment and its stack
+file, a legacy `hosts` entry or environment, or `API_AUTH`). It has one of two
+shapes:
+
+- A response came back, whatever its status (including when a later hop or
+  page then failed, or the response was oversized or invalid):
+  `{code: "AUTH_ENV_MISSING", env: ["NAME"], sent_without_credentials: true,
+  message, next}`, and the message says the request was sent without
+  credentials.
+- A network attempt was made and no response came back (a timeout, a reset or
+  refused connection, a host that does not resolve):
+  `{code: "AUTH_ENV_MISSING", env: ["NAME"], attempted_without_credentials:
+  true, message, next}`, and the message says the request was attempted
+  without credentials and no response was received. `sent_without_credentials`
+  is absent.
+
+A request the client rejects before any network attempt (an invalid header
+name or value, an invalid method, a body on a GET) carries no `auth_missing`,
+like every other refusal. `ok`, `error` and the exit code are unchanged by it
+(a 401 or 403 also sets `error` to `AUTH_ENV_MISSING`). Batch steps carry it
+on their own results, and so do the steps of `suite run --json` and
+`verify --json` and the operations in the `learn` report (the report only;
+the committed knowledge file never carries the notice). The CLI prints one line per
+variable on standard error for the whole command:
+`warning: AUTH_ENV_MISSING: NAME is not set; the request was sent without
+credentials.`, or `...; the request was attempted without credentials and no
+response was received.` when no request without it got a response. A missing
+Basic pair, a suite step that declares `auth`, and map reads refuse before
+sending instead.
+
+`notes_digest` is the digest of an operation's saved notes. A write to an
+operation with saved notes or applicable stack facts refuses with
+`WRITE_HELD_FOR_NOTES` (`NOTES_DIGEST_STALE`, `NOTES_DIGEST_INVALID` or
+`NOTES_DIGEST_OTHER_OPERATION` for a digest that no longer or never matched)
+before anything is sent, with the notes in `known` and the current digest in
+`error.details.notes_digest`; the same request with that `notes_digest` goes
+through. Batch steps carry their own `notes_digest`; a batch with held steps is
+refused before anything is sent when the client can know the hold before the
+batch runs, listing every such step in `error.details.held_steps` with its
+`notes_digest` and its notes in `error.details.known`, at every budget; a step
+whose target depends on a captured value is refused up front with
+`NOTES_TARGET_UNRESOLVED` and no digest unless it carries one, and a step that
+carried a digest and is still held when it runs is refused with the steps
+already sent named. `api_note_context`
+returns the same `notes_digest` for the operation it reads (a concrete path
+reads the saved operation a request to it reaches, as `show` does), and each
+note record it returns carries `written_at`, `last_confirmed_at` (null when
+never confirmed) and `confirmations`. The answer shows everything the digest
+covers: every saved note for the operation and every stack fact that applies
+to it, whole, with no count limit. A damaged observation entry does not hide
+them, and a secret-shaped record is shown as the placeholder a request shows.
+If the answer cannot show everything the digest covers, it carries no digest
+and names why in `notes_digest_withheld` (code `NOTES_DIGEST_NOT_SHOWN`). One
+exception: when the stack facts were changed outside the tool, they are
+withheld until reviewed, here and on a held write, and the digest still covers
+them, so a write sent with it goes through. `max_bytes` bounds the rest of the answer
+(observations, issues and metadata), not the notes, the facts or their
+receipts, and never drops the digest; what it leaves out of the rest is counted. A topic search returns the same three fields on each note
+and no digest: a write needs the digest of its own operation.
+`api_saved_requests` run takes the
+same `notes_digest`. See
+[API calls during coding](api-call-policy.md#saved-notes-arrive-before-a-write).
+
+`rate_limit` holds only what the server said: `limit`, `remaining` and
+`reset` from `RateLimit-*` or `X-RateLimit-*` headers, plus
+`throttled_by_server` and `retry_after_ms` on a 429 and `throttled` and
+`waited_ms` when this client waited. It is `null` when the server sent no
+rate-limit headers and nothing was throttled. The client's own concurrency
+setting is not reported there.
+
 ## Named stack selection
 
 For repositories using [API stacks](stacks.md), `api_request` accepts `stack` and
@@ -456,19 +581,51 @@ API_CONTRACT. Stack names in the tool description are a startup inventory;
 routing reads updated files on each call. Knowledge remains in the repository.
 
 `api_note_context` reads active operation notes with the Workbench closed:
-provide `operation`, optional `stack`, and optional `max_bytes` (512–1048576).
+provide `operation`, optional `stack`, and optional `max_bytes` (512–1048576),
+which bounds the answer apart from the notes and stack facts.
+Given `search` (topic text) in place of `operation`, it is the topic lookup
+that `context search` runs: operation notes, stack facts, shared account facts,
+scoped observation lessons and registered reference files, across stacks
+unless `stack` is named, at most `limit` matches (default 10, up to 100) with
+an omission count. See [stacks](stacks.md). For a registered reference file it returns
+the path and the matching line numbers, never the file's text. It stays
+read-only and sends no request. Use it before answering a question about an existing integration; the
+managed block lists which operations have notes but carries none of their text.
 Its `note_context.records` includes current review labels, basis/source and
 author categories. Disputed notes remain; retirement records identify the old
 claim and reason. Missing private runs do not erase saved reviews. The tool
 executes no requests and is available in read-only bindings; `API_CONTEXT_OFF=1`
-disables it. `api_request` also pairs delivered notes with compact review data,
-retaining labels when other note metadata is compacted under budget pressure.
+disables it. `api_request` also pairs delivered notes with compact review data.
+Saved notes, stack and account facts, their receipts and the compact review
+labels are outside the response budget: a request delivers every note whole at
+any `API_BUDGET`. Notes are bounded when they are written instead (8,192
+characters each).
 The full form uses `known.note_projection.records`; the compact form uses a
 `reviews` label array in the same order as `known.notes`. Retirement claims and
-contradiction indices stay paired with the delivered notes. Projection and
-history metadata shrink before substantive guidance, including granted notes
-whose `from` provenance remains attached. Credential masking still applies to
+contradiction indices stay paired with the delivered notes. Under budget
+pressure the full projection and history shrink to their compact forms, which
+are never withheld; granted notes keep their `from` provenance. Credential masking still applies to
 every authored label value; note-output schema keys remain stable.
+
+Each note record these tools return (one that carries a note's text or state:
+`note_context` and `stack_facts` records, `search` matches, the
+`note_projection.records` and `account_facts.records` of the full form of
+`known` from `api_request`, a review, a held-back note, a retirement) names its
+note's `identifier` and `revision` beside the `sha256:` hash of the revision.
+Over its budget `known` is compacted, and so is the `known` of a small passing
+read whose saved context is larger than 1,024 characters (see `protocols.md`):
+`notes` becomes a plain list of texts, and
+`note_projection` drops its per-note records (with each note's hash,
+identifier and revision) for a list of review labels, keeping `imported`
+(each imported note's source and its hash there) and `retirements` (each
+retired note's hash, text and reason); `account_facts.records` keep their
+hash, identifier and text. The budget does not count the notes,
+the facts or the compact projection, so compaction never removes a note, a
+fact or a review label. A hash
+that only points at another record stays a bare hash (`replacement`,
+`existing[].id`, `current_notes[]`, `retirement[].note_id`,
+`corrections[].note_id`, `confirmed.note_id`). See
+[note history](note-history.md#one-note-many-revisions).
 
 `api_note_review` and `api_note_retire` retain their explicit identity and
 evidence rules. Their receipts separately report managed pointer refresh;

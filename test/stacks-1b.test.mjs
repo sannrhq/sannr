@@ -1,6 +1,7 @@
 // STACKS-1B integration specimens contain synthetic structure only. Legacy
 // records are authored as fixtures; migration must not reinterpret them as
 // newly executed observations. Only child-process loopback witnesses do I/O.
+import './helpers/isolated-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync, rmSync, realpathSync, statSync } from 'node:fs';
@@ -30,7 +31,7 @@ const writeJson = (path, value, mode) => { mkdirSync(dirname(path), { recursive:
 function project(t) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'stacks-1b-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const env = { PATH: process.env.PATH, HOME: join(root, 'home'), [HOME_ENV_NAME]: join(root, 'machine'),
+  const env = { PATH: process.env.PATH, DO_NOT_TRACK: '1', HOME: join(root, 'home'), [HOME_ENV_NAME]: join(root, 'machine'),
     API_CONTEXT_DIR: root, API_USAGE_LOG: '', NO_COLOR: '1',
     FIXTURE_ALPHA_TOKEN: secrets[0], FIXTURE_BETA_TOKEN: secrets[1] };
   mkdirSync(env.HOME, { recursive: true });
@@ -208,7 +209,9 @@ test('STACKS-1B(a) dry run suggests but never applies a split; explicit migratio
   const old = knowledge(f, 'unsorted').operations[looseOp];
   passed(await command(f, ['stack', 'move', '--to', 'npm', looseOp, '--json']));
   assert.equal(knowledge(f, 'unsorted').operations[looseOp], undefined);
-  assert.deepEqual(knowledge(f, 'npm').operations[looseOp], old);
+  // The move stores the moved note's identifier (NOTES-1) and changes nothing else.
+  const { note_identifiers: named, ...moved } = knowledge(f, 'npm').operations[looseOp];
+  assert.deepEqual(moved, old); assert.equal(named.length, 1);
   const shown = passed(await command(f, ['show', looseOp, '--stack', 'npm']));
   assert.deepEqual(shown.notes, old.notes);
   noPromotedValues(sharedText(f));

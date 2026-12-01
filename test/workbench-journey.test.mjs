@@ -3,6 +3,7 @@
 // loopback fake API running in its own process. Review actions use the real
 // workbench handlers; pairing uses the real local server; agent reads use the
 // CLI and the MCP stdio server. The browser DOM is covered by workbench-ui.
+import './helpers/isolated-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn } from 'node:child_process';
@@ -377,7 +378,8 @@ test('a reviewer works through the Review screen and agents read her decisions w
     assert.equal(batch.requests_executed, 0);
     const rows = batch.receipts.find(row => row.operation === ROWS), invoices = batch.receipts.find(row => row.operation === INVOICES);
     assert.equal(rows.added, docsActive.length);
-    assert.deepEqual(rows.held_back, [{ note_id: D[4].note_id, code: 'NOTE_REVIEW_REPLACED', replacement: D6.note_id }]);
+    assert.deepEqual(rows.held_back, [{ note_id: D[4].note_id, identifier: rows.held_back[0]?.identifier, revision: 1, code: 'NOTE_REVIEW_REPLACED', replacement: D6.note_id }]);
+    assert.match(rows.held_back[0].identifier, /^[0-9a-f]{8}-/u);
     assert.equal(invoices.refused, 'NOTE_REVIEW_REPLACED');
     assert.equal(invoices.replacement, moved.note_id);
     assert.equal(batch.partial, true);
@@ -461,10 +463,12 @@ test('a reviewer works through the Review screen and agents read her decisions w
     const pointer = readFileSync(join(root, 'AGENTS.md'), 'utf8');
     // Committed instructions keep the decision; the private inbox status stays out of them.
     const decisionOnly = label => label.replace(/ · request: [^·]*(?= · |$)/u, '');
+    // CONTEXT-3: committed instructions list noted operations, not notes or
+    // their review labels; agents read the labels above through show and MCP.
     assert.match(labels.get(N7.note_id), /· request: acknowledged ·/u);
-    for (const label of [labels.get(N1.note_id), labels.get(N2.note_id), labels.get(N7.note_id)]) assert.ok(pointer.includes(decisionOnly(label)), label);
+    for (const label of labels.values()) assert.ok(!pointer.includes(decisionOnly(label)), label);
     assert.ok(!pointer.includes('request: acknowledged'));
-    assert.ok(pointer.includes('trusted by Maya · no run · limits: "as documented"'), 'the billing decisions reach AGENTS.md too');
+    assert.ok(pointer.includes(`- \`${WIDGET}\` (`), 'the noted operation is listed in AGENTS.md');
 
     const delivered = await read(() => apiRequest({ stack: 'orders', path: '/widgets/w1', capture_context: false }, { API_BUDGET: '16000' }));
     assert.equal(delivered.status, 200);
@@ -477,7 +481,11 @@ test('a reviewer works through the Review screen and agents read her decisions w
     assert.equal(tight.status, 200);
     assert.deepEqual(tight.known.notes, billing.active_notes, 'the notes are delivered first');
     assert.equal(tight.known.withheld?.notes, undefined);
-    assert.ok(tight.known.withheld.note_projection > 0, 'withheld labels are counted in a receipt');
+    // Decision 0037: the compact projection is outside the budget, so every
+    // delivered note keeps its review label at a tight budget.
+    const tightLabels = tight.known.note_projection.reviews ?? tight.known.note_projection.records.map(row => row.review.label);
+    assert.equal(tightLabels.length, billing.active_notes.length, 'each delivered note keeps its review label');
+    assert.equal(tight.known.withheld?.note_projection, undefined);
 
     const later = await apiRequest({ stack: 'orders', path: '/widgets/missing' });
     assert.equal(later.status, 404);

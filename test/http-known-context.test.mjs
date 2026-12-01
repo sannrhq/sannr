@@ -1,3 +1,4 @@
+import './helpers/isolated-home.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
@@ -12,6 +13,8 @@ import { resolveStack } from '../lib/stacks.mjs';
 import { withStackScope } from '../lib/stack-scope.mjs';
 const LAYOUT = { ...REPO_LAYOUT, context: join(REPO_LAYOUT.collection, 'fixture', 'sannr.json') };
 import { captureHttpContext, queryHttpContext, compactHttpContext } from '../lib/http-operation-context.mjs';
+import { baselineNoteHistory } from '../lib/note-history.mjs';
+import { budgetTokens } from '../lib/budget-measure.mjs';
 
 const client = new URL('../lib/client.mjs', import.meta.url).href;
 const execute = promisify(execFile);
@@ -236,4 +239,135 @@ test('binary responses also budget prior scoped history instead of bypassing the
     assert.ok(Math.ceil(JSON.stringify(result).length / 4) <= budget);
     assert.ok(result.known?.scoped || result.known?.withheld?.scoped);
   }
+});
+
+
+test('provider failure details survive history pressure and credential echoes are scrubbed before shortening', async t => {
+  const key = 'sk-proj-' + 'secret-credential-fragment-'.repeat(18);
+  let calls = 0;
+  const f = await fixture(t, (_req, res) => {
+    res.writeHead(401, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: { code: 'expired_secret_key', type: 'invalid_request_error',
+      message: ++calls === 1 ? `Expired credential ${key}; replace it.` : 'Credential expired; replace it.' } }));
+  });
+  writeFileSync(join(f.root, LAYOUT.environments), JSON.stringify({ v: 1, default: 'local', environments: {
+    local: { baseUrl: f.origin, contract: 'openapi.json', auth: 'bearer:FIXTURE_KEY' },
+  } }));
+  writeFileSync(join(f.root, LAYOUT.context), JSON.stringify({ v: 0, api: {}, operations: {
+    'GET /items/{id}': { notes: Array.from({ length: 8 }, (_, n) => `Earlier lesson ${n}: ` + 'Historical context. '.repeat(32)) },
+  } }));
+  for (const budget of [1000, 400]) {
+    const result = await f.request({ path: '/items/42', expect: [{ status: 200 }] }, { API_BUDGET: String(budget), FIXTURE_KEY: key });
+    assert.equal(result.status, 401);
+    assert.equal(result.ok, false);
+    assert.equal(result.assertions.failed, 1);
+    assert.equal(result.provider_error.code, 'expired_secret_key');
+    assert.equal(result.provider_error.type, 'invalid_request_error');
+    assert.match(result.provider_error.message, budget === 1000 ? /withheld: secret/ : /replace it/);
+    assert.doesNotMatch(JSON.stringify(result), /secret-credential-fragment/);
+    assert.ok(budgetTokens(result) <= (result.budget_min ?? budget));
+    assert.equal(result.known.notes.length, 8, 'every earlier lesson arrives whole at every budget');
+    assert.ok(result.evidence);
+  }
+});
+
+test('small passing reads compact duplicated history while retaining lessons and their retrieval command', async t => {
+  const f = await fixture(t);
+  writeFileSync(join(f.root, LAYOUT.context), JSON.stringify({ v: 0, api: {}, operations: {
+    'GET /items/{id}': { notes: ['A useful operation lesson.'] },
+  } }));
+  await f.request();
+  const full = await f.request({ path: '/items/42', capture_context: false });
+  const compact = await f.request({ path: '/items/42', capture_context: false, expect: [{ status: 200 }] });
+  assert.deepEqual(compact.known.notes, full.known.notes);
+  assert.deepEqual(compact.known.scoped.observations.map(row => row.id), full.known.scoped.observations.map(row => row.id));
+  assert.match(compact.known.show_command, /show.*GET \/items\/\{id\}.*--stack.*fixture.*--env.*local/);
+  assert.ok(JSON.stringify(compact.known).length < JSON.stringify(full.known).length * 0.75);
+  assert.equal(compact.ok, true);
+  assert.equal(compact.assertions.passed, 1);
+});
+
+test('a successful HTTP response names failed persistence and its repair command', async t => {
+  const f = await fixture(t);
+  await f.request();
+  const path = join(f.root, LAYOUT.context), ctx = JSON.parse(readFileSync(path, 'utf8'));
+  const entry = Object.values(ctx.api_context.operations)[0];
+  entry.observations = Array.from({ length: 28 }, (_, n) => ({ ...entry.observations[0], id: `overfull-${n}` }));
+  writeFileSync(path, JSON.stringify(ctx));
+  const result = await f.request({ path: '/items/42', expect: [{ status: 200 }] });
+  assert.equal(result.ok, true);
+  assert.equal(result.context_capture.persistence, 'failed');
+  assert.equal(result.context_capture.reason, 'history-overflow');
+  assert.match(result.context_capture.message, /28.*20/);
+  assert.match(result.context_capture.command, /context repair --stack fixture/);
+});
+
+// B1 (2026-11-30 review), revised by decision 0037: saved notes and stack
+// facts are outside the response budget, so an error body of any size never
+// costs them their place. Only context the budget still counts is trimmed
+// ahead of an error body, and only when that lets the body be returned whole.
+const errorFacts = Array.from({ length: 4 }, (_, n) => `Stack fact ${n}: every endpoint on this stack needs the tenant header.`);
+const errorLessons = Array.from({ length: 8 }, (_, n) =>
+  `Lesson ${n}: when the provider rejects this call the account usually lacks the reporting scope; check the dashboard before retrying.`);
+async function errorFixture(t, contentType, body) {
+  const f = await fixture(t, (_req, res) => { res.writeHead(400, { 'content-type': contentType }); res.end(body); });
+  const history = notes => baselineNoteHistory({ notes, notes_provenance: notes.map(() => ({ by: 'fixture', at: '2026-11-30' })),
+    notes_superseded: notes.map(() => null) });
+  writeFileSync(join(f.root, LAYOUT.context), JSON.stringify({ v: 0, api: {}, stack_facts: history(errorFacts),
+    operations: { 'GET /items/{id}': history(errorLessons) } }));
+  return f;
+}
+const assertDelivered = (result, budget) => {
+  const delivered = result.known.notes ?? [];
+  // Stack facts lead and every one arrives; the operation lessons follow in order.
+  assert.deepEqual(delivered.slice(0, 4), errorFacts, `budget ${budget}: ${JSON.stringify(result.known)}`);
+  assert.deepEqual(delivered, [...errorFacts, ...errorLessons].slice(0, delivered.length));
+  assert.equal(result.known.stack_facts.shown, 4);
+  assert.equal(result.known.stack_facts.total, 4);
+  assert.equal(delivered.length, 12, `budget ${budget}: every note arrives`);
+  assert.equal(result.known.withheld?.notes, undefined);
+  assert.ok(budgetTokens(result) <= budget || result.budget_min, `response exceeds ${budget}`);
+  if (result.budget_min) assert.ok(budgetTokens(result) <= result.budget_min);
+  return delivered.length;
+};
+
+test('a large JSON error body is dropped without withholding saved notes and stack facts', async t => {
+  const body = JSON.stringify({ error: { code: 'insufficient_scope', type: 'invalid_request_error',
+    message: 'The account lacks the reporting scope for this call.' },
+  details: Object.fromEntries(Array.from({ length: 400 }, (_, i) => [`field_${i}`, `value ${i} rejected by upstream validation ${'x'.repeat(40)}`])) });
+  const f = await errorFixture(t, 'application/json', body);
+  const delivered = {};
+  for (const budget of [400, 800, 1200]) {
+    const result = await f.request({ path: '/items/42', capture_context: false }, { API_BUDGET: String(budget) });
+    assert.equal(result.status, 400);
+    assert.equal(result.data, null);
+    assert.deepEqual(result.provider_error, { code: 'insufficient_scope', type: 'invalid_request_error',
+      message: 'The account lacks the reporting scope for this call.' });
+    delivered[budget] = assertDelivered(result, budget);
+  }
+  assert.deepEqual(delivered, { 400: 12, 800: 12, 1200: 12 });
+});
+
+test('a large text error body is cut without withholding saved notes and stack facts', async t => {
+  const body = 'Upstream rejected the request: the account lacks the reporting scope.\n'.repeat(300);
+  const f = await errorFixture(t, 'text/plain', body);
+  const result = await f.request({ path: '/items/42', capture_context: false }, { API_BUDGET: '800' });
+  assert.equal(result.status, 400);
+  assert.equal(typeof result.data, 'string');
+  assert.ok(result.data.endsWith('…') && body.startsWith(result.data.slice(0, -1)), 'the body is cut, not replaced');
+  assert.ok(result.data.length < body.length);
+  assert.match(result.discovery.truncated, new RegExp(`body truncated from ${body.length} characters`));
+  assert.equal(assertDelivered(result, 800), 12);
+});
+
+test('a small error body that fits beside the saved notes is returned whole, with every note', async t => {
+  const failure = { error: { code: 'insufficient_scope', type: 'invalid_request_error',
+    message: 'The account lacks the reporting scope for this call.' },
+  details: Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`field_${i}`, `value ${i} rejected by upstream validation`])) };
+  const f = await errorFixture(t, 'application/json', JSON.stringify(failure));
+  const result = await f.request({ path: '/items/42', capture_context: false }, { API_BUDGET: '800' });
+  assert.equal(result.status, 400);
+  assert.deepEqual(result.data, failure);
+  assert.equal(assertDelivered(result, 800), 12);
+  assert.equal(result.budget_min, undefined);
 });

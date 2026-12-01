@@ -119,19 +119,44 @@ when you no longer need it.
 
 ## The Workbench refuses with `WORKBENCH_TERMINAL_REQUIRED`
 
-Run `npx @sannr/sannr workbench` in an interactive terminal, not through an
-agent, a pipe or a script. Pairing needs the code typed at that terminal. If
-the browser lost pairing (15 idle minutes, or 8 hours), choose **Pair again**
-in the page and enter the new code at the same terminal.
+`workbench` with no subcommand pairs by a code typed at an interactive
+terminal, so it refuses under an agent, a pipe or a script. Use
+`npx @sannr/sannr workbench open` there instead: it needs no terminal. If a
+terminal-paired browser lost pairing (15 idle minutes, or 8 hours), choose
+**Get a new code** in the page and enter the new code at the same terminal.
+
+## The page says "This tab is not connected"
+
+The tab was opened on the plain local address, or its Workbench has stopped
+(30 minutes after its last page request, after 8 hours, or by
+`workbench stop`). Say "open the workbench" to your coding agent or run
+`npx @sannr/sannr workbench open` in that repository; a new tab opens
+connected. `workbench status` shows whether one is running. The other
+`workbench open` results are listed in [the Workbench guide](workbench.md#open-in-one-step).
 
 ## A request refuses before sending
 
 Refusals name their code and come before any traffic: `ORIGIN_NOT_CONFIGURED`
 (an absolute URL matches no stack), `STACK_AMBIGUOUS` (two stacks match),
 `STACK_REQUIRED`, `ENVIRONMENT_NOT_FOUND`, a production write guard, or a
-missing credential variable. Add or select the stack and environment the
-message names. A refusal is not an API observation and records nothing about
-the API.
+missing Basic credential pair (`basic:USER_ENV:PASS_ENV` with either variable
+unset). Add or select the stack and environment the message names. A refusal
+is not an API observation and records nothing about the API.
+
+## A request was sent without its credential
+
+A bearer, header, query or OAuth reference whose variable is not set does not
+stop the request: it is sent without credentials, because many APIs answer
+unauthenticated reads. The result says so whatever the status. The envelope
+carries `auth_missing` with the code `AUTH_ENV_MISSING` and the variable names
+in `env`: `sent_without_credentials: true` when a response came back, or
+`attempted_without_credentials: true` when the request timed out or the
+connection failed and no response came back. The CLI prints one
+`warning: AUTH_ENV_MISSING: <NAME> is not set; …` line on standard error,
+worded the same way. `ok` and the exit code still follow the response; a 401
+or 403 also sets `error` to `AUTH_ENV_MISSING`. Export the named variable in
+the environment that runs the request and send it again. A suite step that
+declares its own `auth` refuses with `IMPORTED_AUTH_VALUE_REQUIRED` instead.
 
 ## Something else
 

@@ -1,12 +1,15 @@
 // The common context stores scoped shapes and provenance, never payload values.
 // All repositories, registries, and evidence files are disposable local fixtures.
+import './helpers/isolated-home.mjs';
 import { test } from 'node:test';
+import { readFeedbackContexts } from '../lib/feedback.mjs';
+import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, } from "node:fs";
 import { writeFileSync } from "./helpers/layout-fixture.mjs";
 import { tmpdir } from 'node:os';
 import { dirname, join, posix } from 'node:path';
-import { captureOperationContext as captureRaw, contextShape, loadOperationContextSources, migrateOperationContext as migrateRaw, operationId, operationIdentity, queryLoadedOperationContext, queryOperationContext as queryRaw } from '../lib/operation-context.mjs';
+import { captureOperationContext as captureRaw, repairOperationContext, contextShape, loadOperationContextSources, migrateOperationContext as migrateRaw, operationId, operationIdentity, queryLoadedOperationContext, queryOperationContext as queryRaw } from '../lib/operation-context.mjs';
 import { CONTEXT_FILE, MAX_CONTEXT_BYTES, saveContext as saveContextRaw, updateContext as updateContextRaw } from '../lib/context.mjs';
 import { emptyRegistry, grant, registerRepo, revoke, saveRegistry } from '../lib/registry.mjs';
 import { HOME_ENV_NAME } from '../lib/brand.mjs';
@@ -375,4 +378,92 @@ test('unusable JSON field names are omitted consistently before storing and retr
   const result = f.query(); assert.equal(result.issues.length, 0);
   assert.deepEqual(result.operations[0].observations[0].response_shape, { type: 'object', properties: { good: { type: 'string' } } });
   assert.ok(result.operations[0].observations[0].omissions.some(note => note.includes('2 items')));
+});
+
+
+test('one invalid observation entry is isolated from unrelated reads and captures', t => {
+  const f = scratch(t);
+  const first = captureOperationContext(f.root, observation());
+  const ctx = load(f.root), bad = ctx.api_context.operations[first.operation_id];
+  bad.observations = Array.from({ length: 28 }, (_, n) => ({ ...bad.observations[0], id: `observation-${n}` }));
+  bad.omitted_observations = 16;
+  save(f.root, ctx);
+  const damaged = JSON.stringify(bad);
+  const secondIdentity = { ...baseIdentity, operation: 'query Other' };
+  captureOperationContext(f.root, observation({ identity: secondIdentity }));
+  const good = f.query(secondIdentity);
+  assert.equal(good.operations.length, 1);
+  assert.deepEqual(good.issues, []);
+  assert.equal(JSON.stringify(load(f.root).api_context.operations[first.operation_id]), damaged);
+  const rejected = f.query(baseIdentity);
+  assert.equal(rejected.operations.length, 0);
+  assert.equal(rejected.issues[0].operation_id, first.operation_id);
+  assert.equal(rejected.issues[0].reason, 'history-overflow');
+  assert.match(rejected.issues[0].message, /28.*20/);
+  assert.throws(() => captureOperationContext(f.root, observation()), error =>
+    error.code === 'CONTEXT_INVALID' && error.contextIssue.reason === 'history-overflow');
+  const withNull = load(f.root);
+  withNull.api_context.operations[first.operation_id] = null;
+  save(f.root, withNull);
+  const nullBytes = bytes(f.root);
+  assert.throws(() => captureOperationContext(f.root, observation()), { code: 'CONTEXT_INVALID' });
+  assert.equal(bytes(f.root), nullBytes, 'a null entry must not be silently replaced by a new capture');
+});
+
+test('context repair previews, guards concurrent changes and backs up exact bytes before bounding history', t => {
+  const f = scratch(t);
+  const first = captureOperationContext(f.root, observation());
+  const ctx = load(f.root), entry = ctx.api_context.operations[first.operation_id];
+  entry.observations = Array.from({ length: 28 }, (_, n) => ({ ...entry.observations[0], id: `observation-${n}` }));
+  entry.omitted_observations = 16;
+  ctx.unknown_extension = { preserve: true };
+  save(f.root, ctx);
+  const original = bytes(f.root), repair = options => scoped(f.root, () => repairOperationContext(f.root, options));
+  const plan = repair();
+  assert.equal(plan.applied, false);
+  assert.equal(plan.issues[0].action, 'trim-history');
+  assert.equal(bytes(f.root), original);
+  assert.throws(() => repair({ apply: true }), { code: 'CONTEXT_REPAIR_DIGEST_REQUIRED' });
+  assert.throws(() => repair({ apply: true, expectedDigest: `sha256:${'0'.repeat(64)}` }), { code: 'CONTEXT_REPAIR_CONFLICT' });
+  assert.throws(() => repair({ apply: true, expectedDigest: plan.digest, backup: contextPath(f.root) }), { code: 'CONTEXT_REPAIR_BACKUP_UNSAFE' });
+  assert.equal(bytes(f.root), original);
+  const done = repair({ apply: true, expectedDigest: plan.digest });
+  assert.equal(readFileSync(done.backup, 'utf8'), original);
+  assert.equal(done.state, 'healthy');
+  assert.equal(done.valid_entries, 1);
+  assert.deepEqual(done.issues, []);
+  const saved = load(f.root);
+  assert.equal(saved.api_context.operations[first.operation_id].omitted_observations, 24);
+  assert.deepEqual(saved.api_context.operations[first.operation_id].observations, entry.observations.slice(-20));
+  assert.deepEqual(saved.unknown_extension, ctx.unknown_extension);
+  assert.equal(f.query(baseIdentity).operations.length, 1);
+  const repairedBytes = bytes(f.root), noChange = repair({ apply: true, expectedDigest: repair().digest });
+  assert.equal(noChange.applied, false);
+  assert.equal(bytes(f.root), repairedBytes);
+});
+
+test('malformed entries are quarantined only by explicit repair; doctor and feedback report damage', t => {
+  const f = scratch(t);
+  const first = captureOperationContext(f.root, observation());
+  const ctx = load(f.root);
+  ctx.api_context.operations[first.operation_id].observations[0].outcome = 'invented';
+  save(f.root, ctx);
+  assert.equal(readFeedbackContexts(f.root).contexts[0].state, 'damaged-operation-context');
+  const cli = new URL('../bin/cli.mjs', import.meta.url).pathname;
+  const doctor = spawnSync(process.execPath, [cli, 'doctor', '--stack', 'fixture', '--offline', '--json'],
+    { cwd: f.root, env: { ...process.env, ...f.env }, encoding: 'utf8' });
+  const report = JSON.parse(doctor.stdout);
+  assert.equal(doctor.status, 1);
+  assert.equal(report.ok, false);
+  assert.ok(report.checks.some(row => row.name === 'operation-context' && row.state === 'FAIL')
+    || report.checks.some(row => row.check === 'operation-context' && row.state === 'FAIL'));
+  const original = bytes(f.root);
+  const repair = options => scoped(f.root, () => repairOperationContext(f.root, options));
+  const plan = repair();
+  assert.equal(plan.issues[0].action, 'quarantine');
+  assert.equal(bytes(f.root), original);
+  const done = repair({ apply: true, expectedDigest: plan.digest });
+  assert.equal(readFileSync(done.backup, 'utf8'), original);
+  assert.deepEqual(load(f.root).api_context.operations, {});
+  assert.equal(readFeedbackContexts(f.root).contexts[0].state, 'healthy');
 });

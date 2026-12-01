@@ -34,8 +34,10 @@ see [SUPPORT.md](../SUPPORT.md).
   point at `sannr mcp serve` by hand, but setup does not write their files.
 - Claude Code needs a restart to load a new MCP registration. Until then the
   `api_request` tool is absent and the installed skills fall back to the CLI.
-- The Workbench needs an interactive terminal for pairing. It does not run
-  under a pipe, an agent's shell, unattended approval or a tunneled browser.
+- `workbench open` opens the Workbench without a terminal, from an agent's
+  shell or a script. The terminal launch, `workbench` with no subcommand, still
+  needs an interactive terminal for its pairing code. Neither supports a
+  tunneled or remote browser.
 
 ## Setup without a contract
 
@@ -51,9 +53,24 @@ see [SUPPORT.md](../SUPPORT.md).
   not recorded. Authored notes still work and are delivered to agents.
 - Monorepos get one install at the root. Stacks separate APIs inside it, but
   nothing scopes a stack to a package folder yet.
-- Cross-repository stack sharing is not supported. The older grant-based
-  context reads across repositories remain an opt-in capability with their
-  own [guide](dependency-graph.md).
+- A stack is shared across repositories by copying it with
+  [`stack import`](stacks.md#import-a-stack-from-another-repository); there is
+  no live link. It brings the contract, the active authored notes and the
+  stack facts. Evidence references (only their count), learned response shapes, verification state, review decisions,
+  superseded history and unattributed notes are not imported. An update never
+  changes the local `stack.json` or contract, so a contract that changed in
+  the source is reported and has to be replaced by hand. A Git source is
+  fetched over `https`, `ssh` or `file` only; `--ref` with a commit ID works
+  only where the server serves that commit. A local source more
+  than two directories above the repository is recorded by directory name
+  alone and can be imported once per name; a later import from it refuses
+  and names `--as` rather than update. Contract files must end in `.json`,
+  `.yaml` or `.yml`. Import provenance on a
+  note imported a second time through an intermediate repository names the
+  intermediate repository only. Clients older than this command read an
+  imported stack but do not mark it. The older grant-based context reads
+  across repositories remain an opt-in capability with their own
+  [guide](dependency-graph.md).
 
 ## Protocols
 
@@ -109,11 +126,21 @@ see [SUPPORT.md](../SUPPORT.md).
 
 ## Workbench
 
-- Local only: IPv4 loopback, ephemeral port, pairing code at the terminal,
-  authority that expires after 15 idle minutes or 8 hours. Closing the terminal
-  closes it.
+- Local only: IPv4 loopback, ephemeral port. A terminal launch pairs with a
+  code typed at the terminal; its authority expires after 15 idle minutes or 8
+  hours, and closing the terminal closes it. `workbench open` runs one
+  background process per checkout that stops 30 minutes after its last page
+  request or after 8 hours; a tab it left open then shows a not-connected
+  screen and does not reconnect by itself.
+- Each `workbench open` hands the browser a new address to open, which
+  browsers show in a new tab. It cannot bring an existing tab forward, and it
+  opens the browser only on the machine that runs the command.
 - No secret store. Credentials come from the stack's environment source; the
   page shows reference names and readiness, never values.
+- The Request view sends HTTP requests with JSON or form bodies, one at a
+  time, without assertions. It treats an empty field as missing, so it cannot
+  send an empty string as a value. Activity lists only requests made through
+  Sannr on this machine.
 - Native installers, import editing, suite and batch launch controls, surveys
   and in-flight recording are not in this release.
 

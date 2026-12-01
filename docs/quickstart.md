@@ -24,7 +24,8 @@ registration for each detected host (`.mcp.json` for Claude Code,
 `.codex/config.toml` for Codex; Cursor needs an existing `.cursor/` directory),
 the three skills under `.sannr/skills/`, `.claude/skills/` and
 `.agents/skills/`, a pointer block in `AGENTS.md`, a `CLAUDE.md` that imports it
-(an existing `CLAUDE.md` gets the same block instead), and `.sannr/README.md`,
+(an existing `CLAUDE.md` gets the same block instead, unless it already has an
+`@AGENTS.md` import line), and `.sannr/README.md`,
 `.sannr/.gitignore` and `.sannr/layout.json`. It ends with:
 
 ```
@@ -95,7 +96,13 @@ npx @sannr/sannr stack add github --base-url https://api.github.com
 ```
 github: .sannr/stacks/github/stack.json
 Knowledge: .sannr/stacks/github/sannr.json
+Managed instructions: written (AGENTS.md).
 ```
+
+The last line is the pointer block `connect` wrote, rewritten to name the new
+stack (both files are named when `CLAUDE.md` holds its own block). Nothing
+outside the block changes, and a repository where `connect` never ran gets no
+such line and no agent file.
 
 A stack is one API you talk to. It holds the base URL, an optional credential
 reference (`--auth bearer:GITHUB_TOKEN` names the variable, never the value), an
@@ -144,7 +151,9 @@ Its `context_capture` is `limited` with `CONTRACT_NOT_BOUND`: without a
 contract the response is kept as private evidence, and nothing structural is
 promoted into the shared knowledge file. The note is the shared part. `note`
 prints the note's digest and file, and updates the `AGENTS.md` pointer block
-with a **Known gotchas** line so the next agent reads it before calling. `show`
+to list that operation as having a note (the note's text stays in the knowledge
+file; the next agent gets it with a request to that operation, or with
+`context search`). `show`
 prints the note with its author, date and evidence class (`written`: an
 authored claim, not an observed or asserted fact).
 
@@ -155,7 +164,9 @@ npx @sannr/sannr workbench
 ```
 
 This needs an interactive terminal: it refuses with
-`WORKBENCH_TERMINAL_REQUIRED` under a pipe or an agent's shell. It prints
+`WORKBENCH_TERMINAL_REQUIRED` under a pipe or an agent's shell, where
+`workbench open` opens the same page with no code to type (see the
+[workbench guide](workbench.md#open-in-one-step)). It prints
 `Local workbench: http://127.0.0.1:<port>/` and opens your browser (`--no-open`
 prints the URL only). The page shows a pairing code such as `3277-0F66-7C6D`;
 the terminal then says "Browser requested pairing" and shows a
@@ -170,8 +181,10 @@ verified": the stack has no contract). The middle column also offers **Add
 notes** for a response of your own and a **Verify** prompt to paste into your
 coding agent. The **Map** switch in the header draws which code defines which
 operation once a survey exists; until then it says there is no survey yet and
-names the `survey generate` command for your install. Opening
-either view sends no API request. Keep the terminal open while you use it;
+names the `survey generate` command for your install. **Activity** lists the
+requests recorded on this machine, and **Request** sends one by hand when you
+choose **Send request**. Opening a view sends no API request. Keep the terminal
+open while you use it;
 Ctrl-C closes it. The [workbench guide](workbench.md) covers the rest.
 
 ## 7. Commit `.sannr/`

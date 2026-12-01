@@ -1,3 +1,4 @@
+import './helpers/isolated-home.mjs';
 import { LAYOUT } from "../lib/layout.mjs";
 // Exercise the public client and MCP boundary in isolated projects, with real
 // loopback HTTP/WebSocket peers. No installed demo or external API is used.
@@ -13,6 +14,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { BUILTIN_DEFAULTS } from '../lib/config.mjs';
+import { readRateLimit } from '../lib/response-headers.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const CLIENT = pathToFileURL(join(ROOT, 'lib/client.mjs')).href;
@@ -445,4 +447,34 @@ test('budgeted assertion failures retain counts and name omitted details', async
   assert.equal(result.assertions.passed, 0);
   assert.equal(result.assertions.failures.length + result.assertions.omitted_failures, 50);
   assert.ok(Buffer.byteLength(JSON.stringify(result)) <= 3200 || result.budget_min);
+});
+
+test('an empty rate-limit header reads as absent, never as zero', () => {
+  // beta.1's HTTP client returned null for an empty value; the shared reader
+  // the protocol adapters now use must not turn it into a false exhaustion.
+  assert.deepEqual(readRateLimit({ 'x-ratelimit-limit': '100', 'x-ratelimit-remaining': '' }),
+    { limit: 100, remaining: null, reset: null });
+  assert.deepEqual(readRateLimit({ 'RateLimit-Limit': '', 'RateLimit-Remaining': '', 'RateLimit-Reset': '' }), null);
+  assert.deepEqual(readRateLimit(new Headers({ 'x-ratelimit-limit': '0', 'x-ratelimit-remaining': '0' })),
+    { limit: 0, remaining: 0, reset: null });
+});
+
+test('fields with passing assertions returns the projection on HTTP-based protocols; without fields a pass omits data', async t => {
+  const f = await fixture(t, () => ({ body: { data: { item: { id: 'fixture-1' } }, extensions: { cost: 3 } } }));
+  const both = await f.run({ ...query(), fields: ['data'], expect: [{ status: 200 }] });
+  assert.equal(both.ok, true);
+  assert.equal(both.mode, 'assert');
+  assert.deepEqual(both.data, { data: { item: { id: 'fixture-1' } } });
+  const bare = await f.run({ ...query(), expect: [{ status: 200 }] });
+  assert.equal(bare.mode, 'assert');
+  assert.equal(bare.data, null);
+});
+
+test('a protocol request reads expect: null as absent and still refuses another non-array expect', async t => {
+  const f = await fixture(t, () => ({ body: { data: { item: { id: 'fixture-1' } } } }));
+  const unset = await f.run({ ...query(), expect: null });
+  assert.equal(unset.ok, true);
+  assert.equal(unset.assertions, null);
+  const object = await f.run({ ...query(), expect: { status: 200 } });
+  assert.equal(object.error.code, 'PROTOCOL_INPUT_INVALID');
 });

@@ -10,25 +10,400 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
 
 ## [Unreleased]
 
-- `view --open` on Windows hands the written page to PowerShell's `Start-Process`,
-  the opener the Workbench already used (now shared in `lib/os-open.mjs`), instead
-  of explorer.exe, which exits 1 after a successful open and so made every
-  `--open` report `VIEW_OPEN_FAILED` with exit 1 although the page had opened.
-  macOS and Linux output is unchanged.
-- The opener's Windows default and the Windows test fixtures compose their
-  drive and UNC paths instead of spelling them, so the release gate's
-  tracked-file hygiene check (no machine absolute paths) passes again; it
-  failed on the 0.1.0-beta.2 tag.
-- The optional gRPC adapter now pins `@grpc/grpc-js` 1.14.7 (upstream: a retry
-  timer is cleared when a call is cancelled, and a write error after an HTTP/2
-  reset reports the reset code in its status), with the hash catalog
-  regenerated so the adapter still loads.
-- The optional WebSocket adapter, used for GraphQL subscriptions, now pins `ws`
-  8.22.1 (upstream: IPC URL paths are no longer cut at a colon, frames never
-  carry empty chunks, and Node's own masking is used where available), with
-  the hash catalog regenerated so the adapter still loads.
+- Saved notes are no longer cut or withheld to fit the response budget. Every
+  request, refusal and batch refusal delivers each applicable note whole, with
+  its review label, at any `API_BUDGET`. The budget now counts the envelope
+  without the notes, stack facts, account facts, their receipts, the compact
+  review labels and note-history warning, and `known.from` when notes are
+  present; the rest of `known` and the response are trimmed as before, and
+  `budget_min` uses the same measure. A batch refusal carries every held
+  step's `notes_digest` with its notes, so the `notes: { omitted: true }`
+  form is gone. Notes are bounded when they are written instead: every note,
+  stack fact and account fact longer than 8,192 characters is refused on
+  every path, and nothing is saved. Most paths answer `NOTE_TOO_LONG`; a
+  retirement or a Workbench supersession answers `NOTE_REVIEW_TEXT_INVALID`,
+  and a stack fact saved through `api_context_record` keeps its 1,000-character
+  limit. A stored note already over 8,192 characters (edited by hand or saved
+  by an older version) stays valid; a request delivers it cut, with a line
+  naming the cut (`NOTE_CUT`) and the `show` command that prints all of it, at
+  most 8,192 characters in all. An account fact stored over 16,384 characters
+  is still withheld whole at reading (`ACCOUNT_NOTE_WITHHELD`). The cut is taken
+  after configured credentials are masked and never divides a mask. Notes
+  that `learn` writes show the base URL and redirect paths up to 2,000
+  characters each, marked as shortened, so they always fit. There is no count
+  limit on a request: every applicable stack fact and every account fact for
+  the account is delivered on every path (HTTP, protocol, a held write, a held
+  batch step, a refusal before anything is sent, the CLI and MCP), and a held
+  write shows the same facts its `notes_digest` covers. The receipts keep
+  `total`, `shown`, `omitted` and `show_command`; `omitted` is 0 except when a
+  stack-fact history needs review. `api_note_context` shows everything the
+  `notes_digest` it hands out covers: every saved note for the operation and
+  every applicable stack fact, whole. It no longer stops at 5 facts or 100
+  notes, and `max_bytes` now bounds only the rest of the answer. A damaged
+  observation entry no longer hides the saved notes, and a secret-shaped
+  record is shown as the placeholder a request shows. If the answer cannot
+  show everything the digest covers, it carries no digest and says so
+  (`notes_digest_withheld`, code `NOTES_DIGEST_NOT_SHOWN`). One exception, as
+  before: when the stack facts were changed outside the tool, they are
+  withheld until reviewed, both here and on a held write, while the digest
+  still covers them and a write sent with it goes through. `context query`
+  shows every applicable stack fact, within its byte bound. `show --scope
+  account` prints every account fact. A cut note never ends on half of a
+  surrogate pair. What bounds a note is its length when written: 8,192
+  characters.
+- A saved note now keeps one name through its corrections. Every note has an
+  `identifier`, computed on read from its stack, place and first revision; a
+  `--supersedes` correction is the next revision of the same note, and every
+  answer that returns a note record gives its `identifier` and `revision`
+  (`show`, `context query`, `context search`, `api_note_context`, the full form
+  of `known` on a request, note, review and retirement receipts). A compacted
+  `known` is as before: note texts, review labels, the imported notes' sources
+  and hashes, the retired notes' hashes, texts and reasons, and the account
+  facts, which now also carry their identifier. `show --history` shows what
+  changed from each revision to the one before, by word, in JSON (`changes`)
+  and human form. `sha256:` values still work everywhere and now name one
+  revision. An ordinary write stores no identifier: only `stack move` and
+  `stack import` write a row (in a new `note_identifiers` list beside
+  `note_replacements`) so a moved or imported note keeps its name; such a note
+  whose row is lost reads with a different identifier. Nothing existing is
+  rewritten and the history check stays clean.
+- `--by` and `--actor` are accepted on stack facts and account facts, and every
+  new note of the three kinds records a precise `recorded_at` time.
+  **Behavior change:** `--by` without `--actor` no longer stores
+  `actor: agent`; a note saved without `--actor` stores no author kind.
+- A stack created by this version has an `origin`: a random UUID stored once
+  in `.sannr/stacks/<name>/origin.json` and shown by `stacks --json`. `stack
+  import` carries the source's origin and its notes' identifiers. A stack
+  created before this version, or migrated from an older layout, has none and
+  keeps none (`null`); no command gives it one. Earlier versions ignore the
+  file. See [stacks](docs/stacks.md).
+- Three fixes from using the client in a real project. One damaged operation
+  history no longer fails reads and captures for the stack's other operations:
+  queries leave the entry out and name it, `doctor` and feedback report it,
+  and a successful request whose observation could not be saved says so in
+  `context_capture` (`state: "failed"`, `persistence: "failed"`) without
+  changing `ok`. New `context repair --stack <name>` previews a recovery and
+  writes nothing; `--apply --if-digest <digest>` applies it after an exclusive
+  private backup of the original file. A history over 20 observations keeps
+  its last 20, counting the rest from 0 when the count is missing; any other
+  invalid entry is removed from the committed file and kept only in that
+  backup. Each action names the entry that failed validation and acts on that
+  entry only. Before it removes anything, the repair checks each lesson and
+  each saved-note contradiction in what it would remove against what it keeps.
+  When something is at risk, the preview lists it and the apply is refused
+  with `CONTEXT_REPAIR_CLAIMS_AT_RISK` unless `--accept-claims` is given. A
+  refused apply changes no file. Each apply leaves a record in
+  `api_context.repairs` (the newest 20), which `doctor` names. The check
+  compares only with the entry a request for the same identity would read,
+  contract digest included; a lesson is shown as a request shows it, with
+  credentials replaced in place; and a name from a damaged entry is shown or
+  stored only when it is an operation name in the form the product writes for
+  its protocol. A response with a status of 400 or more now
+  carries `provider_error`: the provider's `code`, `type` and `message`,
+  bounded, read from a JSON body's top level or its `error` object, with
+  configured credentials removed before anything is shortened. On such a
+  response other saved context is trimmed ahead of the body only when that
+  lets the body be returned whole; saved notes and stack facts are never
+  trimmed (see the first entry in this list). A passing read of up to 1,024
+  response characters compacts `known` when its saved context is larger than
+  that, keeping note texts, review labels and note-history warnings, and adds
+  `known.show_command`, the command that prints the full form.
 
-## [0.1.0-beta.2] - 2026-11-05
+- Saved notes now arrive by task instead of in every session. The managed
+  block that `connect` writes into `AGENTS.md` and `CLAUDE.md` no longer
+  copies any saved note, stack fact or inherited lesson; it lists each stack's
+  counts, the operations that have notes (identifier and count, at most 20 per
+  stack and 60 in all), how many reference files are registered (never their
+  paths or titles), and how to fetch them. A request still returns its
+  operation's notes in `known`. New `context search "<text>"` (and
+  `api_note_context` with `search` in place of `operation`) looks up every
+  kind of saved note and registered reference by topic, across stacks unless
+  one is named, and sends no request; when no entry holds every word it falls
+  back to entries holding some of them, ranked, and says so. New
+  `reference add|list|remove` registers local files the lookup may read
+  (`.sannr/references.json`: path, title and stack, never the text; confined to
+  the repository, at most 256 KiB, single-link, never under `.git/`, a private
+  or product-written `.sannr/` location, a dotenv file or a Git-ignored path,
+  refused if it holds a credential); for a reference file the lookup returns
+  the path and the numbers of the matching lines, never the file's text. A `CLAUDE.md` with an `@AGENTS.md`
+  import line no longer gets a second copy of the block when `AGENTS.md` holds
+  it, and a copy an earlier version wrote there is removed on the next
+  refresh. Mixed versions: an older client that saves a note re-inlines note
+  text into the block until it is upgraded; the next refresh by this version
+  removes it.
+- **Behavior change for existing users:** a write an agent issues by hand to
+  an operation with saved notes is now held until the notes have been read. A
+  POST, PUT, PATCH or DELETE through `api_request`, `request`,
+  `api_saved_requests` or `saved run`, or a protocol call whose effect is not
+  a declared read (JSON-RPC calls included) through `api_request` or
+  `protocol`, to an operation with active notes or applicable stack facts
+  refuses with `WRITE_HELD_FOR_NOTES` before anything is sent. The refusal
+  carries the notes in `known` and a `notes_digest`; the same request with
+  `notes_digest` (`--notes-digest` on `request`) is sent. On a stack with no
+  contract the refusal names the operation as `known` does, with a saved
+  request's short sensitive path value already removed. `api_note_context`
+  and `show "<METHOD /path>"` return the same digest, so reading first avoids
+  the refusal. A digest is refused again with `NOTES_DIGEST_STALE` after a
+  note is added, superseded, retired or given a new review decision, and
+  only then: it is the same at every token budget and on every machine. An
+  authored lesson (`context capture`, `api_context_record`) holds no write
+  and is not part of the digest; it is still delivered in `known.scoped`. In a
+  batch, nothing is sent before a hold the client can know before the batch
+  runs: every such held step, protocol steps included, is listed once, with
+  its digest only where its notes fit in the refusal (a step left out says how
+  to read its notes). A step the run would refuse for a reason on a named list
+  (its own input, its target, its protocol input, plan, adapter or identity,
+  `save_to` outside the project) is refused before anything is sent, with no
+  digest for it; any other late refusal fails when the step runs, as on
+  earlier versions. A write step whose target depends on a value captured in the batch
+  is not predicted: it is refused up front with `NOTES_TARGET_UNRESOLVED` and
+  no digest when a stack it could reach has knowledge that could hold it,
+  unless it carries the digest of the operation it will reach. A step that
+  carried a digest and is still held when it runs is refused with the steps
+  already sent named. A `method`, `path`, `stack`, `environment`, `upstream`,
+  `protocol` or `notes_digest` that is not a string now refuses the call with
+  `REQUEST_FIELD_INVALID` instead of being converted (a `path` of
+  `["/orders"]` used to be sent as `/orders`). A `method` of `null` is now
+  read as absent, so a `GET` is sent (it used to fail with `TRANSPORT_FAILED`
+  and send nothing), and a batch step with no `path` now goes to the stack's
+  base URL (it used to go to `/undefined`). A write the server redirects to
+  another path on the same host is no longer followed when the destination
+  has saved notes or its stack has a stack fact (`NOTES_HOLD_REDIRECT_REFUSED`;
+  one request carries one digest, so send the write to the destination
+  instead), unless the request's digest is the destination's; the refusal
+  carries the destination's notes with its digest, and inside a batch it
+  counts that step among the steps sent. A `save_to` outside the project is
+  now refused as `SAVE_TO_OUTSIDE_PROJECT` with nothing sent (it was reported
+  as `TRANSPORT_FAILED`), and a protocol operation name with U+2028 or U+2029
+  is refused as `CONTEXT_INPUT_INVALID`.
+  Every existing refusal, the production
+  write refusal included, still applies first. Saved suites, `verify`,
+  `learn`, `doctor`, map probes and the Workbench Request view are not held.
+  To turn the hold off, commit `"holdWritesForNotes": false` in
+  `.sannr/defaults.json`, but only once every client that reads the
+  repository is this version or later: 0.1.0-beta.1 refuses that key.
+- Saving a note that matches an active note no longer does nothing: it records
+  a confirmation on the saved note (when, by whom and any `--evidence` run)
+  and adds no note. Its receipt still says `unchanged` and adds
+  `confirmed: true`. `note "<METHOD /path>" --confirms <note-id>` confirms a
+  note whose wording differs. `show` and `api_note_context` give each note the
+  date it was written, the date it was last confirmed and how many times. A
+  confirmation never changes a note's id, text, evidence, evidence class or
+  review label, and leaves the history check clean; 0.1.0-beta.1 reads and
+  writes a store that holds confirmations.
+- A value the client shortens no longer shows the first characters of a
+  configured credential. A text or HTML body over the response budget was
+  cut to fit before credentials were removed from it. When the body repeated
+  the request's credential (an error page that echoes a bearer token, a Basic
+  password or a query key) and the cut fell inside it, the part before the
+  cut no longer matched anything the removal looks for and was returned in
+  `data`: 8 to 37 characters of a 38-character token in our check, at 40 of
+  76 budgets from 150 to 900, 23 characters at the default budget. Three
+  other values were shortened in the same order: a response header over 200
+  characters, a failed check's `actual` value over 200 characters, and a
+  page that is not JSON reached while following pagination, whose first 2000
+  characters are kept as that page's evidence. The whole credential was never
+  returned or written. A shortened body, header or HTTP check value was
+  returned only, and no file held any part of the credential. A failed check
+  on a protocol request (seen with JSON-RPC) was returned and also written,
+  with those first characters, to the run's private evidence file; a non-JSON
+  page was written there and not returned. Credentials are now removed before
+  any of these values is shortened, and a cut never falls inside a
+  `[redacted]` or `[withheld: …]` marker. A non-JSON page is read for
+  returned secrets as a whole before its first 2000 characters are kept.
+  A failed check's `actual` value could also show part of a secret the API
+  itself returned, which `data` withheld. The scan for returned secrets ran
+  after the 200-character cut, so it did not recognise a secret the cut
+  divided (15 characters of a 31-character value after `Bearer ` in our
+  check) or one longer than the cut in a field named like a credential (its
+  first 200 characters). Either was returned in `assertions` and, for a
+  protocol request, also written to the run's private evidence file. The
+  value is now scanned whole, as `data` is, before it is shortened.
+  Present in 0.1.0-beta.1.
+- A sensitive saved-request input no longer corrupts the stored record. A
+  value shorter than six characters (an order id `1` typed in the Workbench's
+  Request view, or passed to `saved run` or `api_saved_requests`) was removed
+  wherever its characters appeared, which rewrote the host, port, `Date`
+  header and the record's own timestamp, version and identifiers. It is now
+  removed only where it stands as a whole value: a JSON string or key, a
+  header value, or a URL path segment or query value. The operation name on
+  a stack with no contract, the suggested `note` command and the
+  redirect-loop note are built with the value already removed, whatever its
+  last character. Text the API returns is also read for a URL or path inside
+  a longer string, counting a value's own trailing punctuation and leaving
+  markup closing tags such as `</p>` as sent. Longer inputs, inputs
+  declared with an environment source (however their value is supplied, and
+  whether or not they are marked sensitive) and configured credentials are
+  removed wherever they appear. No input value alters what the client writes
+  about the request itself: a run record's provenance, method and credential
+  reference, or the usage log row's own fields. The Request view says what
+  masking removes.
+- `api_request` refuses an `expect` that is not an array before sending
+  anything; it used to send the request and report `ok: true` with no
+  assertions. A single HTTP request refuses with `EXPECT_NOT_ARRAY`, a single
+  protocol request with `PROTOCOL_INPUT_INVALID`. A batch is checked whole
+  before its first step, protocol steps included, and refuses with
+  `EXPECT_NOT_ARRAY` and `attempted: 0`. A missing `expect`, `null` and `[]`
+  still mean no assertions.
+- A request made while its configured credential variable is unset says so.
+  The envelope carries `auth_missing` (`AUTH_ENV_MISSING`, the variable names
+  and where the reference was configured): `sent_without_credentials: true`
+  when a response came back, `attempted_without_credentials: true` when the
+  network attempt got none. A request the client rejects before any network
+  attempt carries no notice. It also appears on batch step results, on
+  `suite run --json` and `verify --json` steps and in `learn`'s report, and
+  the CLI prints one warning line per variable per command on standard error.
+  What is sent, `ok` and exit codes are unchanged.
+- `rate_limit` no longer includes `concurrency`. That was the client's own
+  lane width, not something the server said.
+- With `fields` and a passing `expect`, `data` is what the call returns
+  without `expect`, for every kind of response; it used to be `null`.
+- `show --human` prints each note's evidence under that note, and each stack
+  fact's review line and evidence under that fact. JSON output is unchanged.
+- `stack add`, `stack import`, `stack move` and `init` refresh the instruction
+  blocks `connect` already wrote in `AGENTS.md` and `CLAUDE.md` to what
+  `connect` would write, so an agent's instructions list the stacks that
+  exist. Text outside the block is untouched, and a repository that never ran
+  `connect` gets no agent file. If the refresh fails, the stack change is kept
+  and the command exits 1, naming each file refreshed, the file that failed
+  with its reason and each file not attempted; the advice is to fix the named
+  file, or repair a malformed block's markers, then run `connect`.
+- With more than one stack, `connect`'s closing lines list every stack and
+  mark the default, instead of reporting a missing legacy file and "notes are
+  not ready". `connect --json` adds `stacks` and `setup.context.stacks` and
+  keeps every existing field.
+- `telemetry on` no longer records the usage notice when its output cannot be
+  read (the null device, or a failed write). The setting still turns on;
+  nothing is counted until the next command that can show the notice prints
+  it, and the 24 hours start then. The MCP server no longer records the
+  notice when its standard output is the null device, and the notice on
+  standard error is recorded only once all of it was written. A home turned
+  off before it was ever shown the notice, then turned on from another state
+  directory, is shown the notice by its next command.
+- The install prompt lists everything the usage notice lists: it now names
+  the processor type, the Node.js major version and MCP tool counts.
+- Usage counts. Unless turned off, Sannr sends one document a day to
+  `https://sannr.dev/api/v1/usage`: a random install identifier that links one
+  day's document to the next, the version, operating system and processor
+  family, Node major version, the previous send date, how many times each
+  command and MCP tool ran under the fixed names in `lib/usage-features.json`,
+  and how many API requests it executed; nothing about repositories, APIs or
+  requests. The contract ships as `lib/usage.schema.json`. Nothing is counted
+  or sent until a one-time notice has been printed (in `connect` output, once
+  on standard error, or as an extra text block in the MCP server's first tool
+  result), and the first document waits 24 hours after it. On macOS and
+  Linux no notice is recorded when the stream it would be written to is the
+  null device (standard error, or standard output for `connect`); on Windows
+  a stream sent to `NUL` is not detected and the notice is recorded as
+  before. A notice whose write to standard error fails is not recorded.
+  Nothing is counted, sent or shown in a process started with
+  `API_CONTEXT_PRODUCT_NAME` set (a test seam), and the sender's user agent
+  is a fixed name, not one read from the environment. The MCP server attaches none to a tool call made by `mcp inspect`,
+  and records none; one that reaches `mcp inspect` anyway (through a proxy
+  that renamed it, or in the output of a Sannr command given as its target)
+  is printed on its standard error. `sannr telemetry
+  off` (or telling the agent "opt out") writes an off marker that holds for
+  every Sannr process run with the same home directory until `telemetry on`,
+  marks at once every other state directory on that home's list (the CLI and
+  the MCP server record the directory they use; at most 256, only directories
+  that exist), never waits
+  for a send in progress, and sends nothing (a document being prepared or on
+  its way may still go out within a few seconds); `SANNR_TELEMETRY=0`,
+  `DO_NOT_TRACK=1`, CI environments, processes a test runner marks
+  (`NODE_TEST_CONTEXT`, `VITEST`, `JEST_WORKER_ID`), a source tree of Sannr
+  (with or without `.git`), a process whose environment names no home
+  directory (`HOME`, or `USERPROFILE` on Windows, missing or empty) and any
+  `--dry-run` turn it off per process, and a command run with `--offline` starts no send. When off
+  cannot be recorded for the home directory, `telemetry off` says where it did
+  hold and exits 1. New `sannr telemetry` command:
+  `status`, `show` (the exact next document), `off`, `on`, `reset`. A detached
+  process sends it, so no command waits for it or changes its output or exit
+  code. The install prompt, README, privacy, network behavior, feedback and
+  security pages say so; see `docs/telemetry.md`. `capabilities` lists the new
+  destination and state files, and the pointer block `connect` writes gains
+  one line saying what "opt out" means.
+- Usage counts and the Workbench launch: `workbench` counts one per launch
+  (`sannr workbench` or `workbench open`); `workbench status` and `workbench
+  stop` are not counted. The background Workbench process that an open starts
+  is never counted and never shows or records the one-time notice, so on a
+  machine not yet told the notice reaches the `workbench open` command's
+  standard error or the MCP server's tool result.
+- The generated `.sannr/README.md` guide now reads "There's no account, and
+  this knowledge is never sent to Sannr" instead of "There's no account and no
+  Sannr server", so connected repositories see a one-line change in that
+  committed file the next time `connect` or `migrate` refreshes it.
+- `connect`'s closing line now reads "I live in your repo, and what I learn
+  about your APIs stays here; on my own I send only a daily usage count (see
+  telemetry)" instead of "there's no server on my end, and I haven't phoned
+  anyone yet".
+- No released version wrote `telemetry.json` or `telemetry.off`; every record
+  format before this release was a development build, so none is migrated.
+- `workbench open` opens a repository's Workbench in one step, with no
+  interactive terminal and no pairing code, so a coding agent can do it when
+  asked to "open the workbench". It starts a background Workbench for the
+  checkout, or reuses the one already running, and opens a connected page in
+  the default browser. Each checkout has its own, several can run at once, and
+  `--project <path>` names another local checkout. `workbench status` and
+  `workbench stop` report on and close one checkout's Workbench; it also stops
+  30 minutes after its last page request and after eight hours. The
+  `api_workbench` MCP tool gains `open` and `stop` for the repository its
+  server is bound to, and refuses another checkout by name
+  (`WORKBENCH_REPOSITORY_MISMATCH`) instead of opening it. Results name the
+  repository, whether the instance was created or reused, the plain local URL,
+  and the browser outcome, with an accepted opener request kept apart from a
+  page that actually connected. The installed skill now tells an agent how to
+  choose the repository from the conversation and to open it itself.
+- Security model of that path, which differs from the terminal launch: the
+  page connects with a one-use, two-minute launch grant passed in the URL
+  fragment and removed from the address bar at once; the tab keeps its session
+  token in `sessionStorage`, so a reload stays connected; several tabs can be
+  connected together; and any process running as you in the checkout can ask
+  for a launch, where the terminal launch needs a code typed by a person. The
+  plain URL still grants nothing. The control endpoint of a running Workbench
+  now sits in a directory only its owner can enter. `sannr workbench` with no
+  subcommand keeps its typed pairing code and is unchanged, except that its
+  refusal without a terminal now names `workbench open`. See
+  `docs/workbench-security.md`.
+- A session summary's `open` line now names `workbench open`, which needs no
+  pairing code, in place of the terminal launch.
+- The Workbench page gains two views beside Workbench and Map. **Activity**
+  lists the requests this machine's ledger retains, newest first, with the
+  caller, status and checks, a Failed filter, and the recorded response read
+  only on **Show response**. **Request** sends a request by hand: fields built
+  from the current contract, one explicit send through the same client and
+  policy as the CLI and the MCP tool, the masked response beside it, an
+  advanced structure editor, and save, rename and delete for saved requests.
+  Entered values stay in the tab and are never saved. The page still opens on
+  the Workbench view, and opening a view sends no request. See
+  `docs/workbench.md` and `docs/workbench-security.md`.
+- On the Workbench view, **Review decision** under a note records trust, a
+  dispute, a request for a run or a retirement to the ledger, as `review` does
+  headlessly: attributed to the author marker as a person, with a second
+  confirmation before a retirement, and no API request. A refusal writes
+  nothing and is shown with its code. Batches and supersession stay headless.
+- `stack import <source>` installs one or more stacks from another repository:
+  a local path (a repository, its stacks directory or one stack folder) or a
+  Git URL fetched with your own `git`, named on stderr before it runs.
+  `--stack` (repeatable) or `--all` chooses among several, `--as` renames one,
+  `--ref` picks a Git ref, `--dry-run` writes nothing and `--json` prints the
+  receipt. The source is validated as untrusted data; its contract, active
+  authored notes and stack facts arrive, and `envFile` paths, account facts,
+  evidence files and references (only their count), learned shapes and review
+  decisions do not. Imported notes
+  keep the author's basis, date and source and carry an additive `imported`
+  provenance record (source, commit, import date) that `show`,
+  `context query`, request `known` blocks, managed instructions and `stacks`
+  print. Importing again from the same source is an update that adds, replaces
+  and retires upstream notes without touching local ones; an existing name
+  from elsewhere refuses and names `--as`. No API request is sent. Older
+  clients read an imported stack without the mark. A Git source is fetched
+  into a bare temporary repository and never checked out, with `GIT_DIR` and
+  the other redirecting `GIT_*` variables removed from git's environment; the
+  receipt lists each environment's hosts, credential variable names and
+  production flag; every named contract must be one `stack add --contract`
+  accepts, with an allowed file name. See `docs/stacks.md`.
+
+## [0.1.0-beta.2] - 2026-11-06
 
 - Native Windows is supported from this version: Windows paths and `node.exe`
   are used directly for MCP registration, a package-manager MCP launch runs
@@ -39,7 +414,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
   run the core safety set and the native CLI, MCP and Workbench scenarios on
   Node 22 and 24; the full product suite on Windows is an opt-in CI dispatch.
   Windows file privacy relies on NTFS ACLs, which Node's POSIX mode bits do not
-  describe.
+  describe. Not yet qualified there: `migrate` refuses an existing evidence
+  directory, relative paths from source scanning and some `connect` and `map`
+  output use backslashes, and a migrated pre-layout registration can write an
+  unescaped backslash into JSON. See
+  [limitations](docs/limitations.md#platforms-and-hosts).
 - `connect --claude-hook` writes the Claude Code hook in exec form on Windows
   (`command` is Node, `args` the generated words) so it runs without a shell;
   the shell-form string PowerShell could not run is rewritten in place. macOS
@@ -49,11 +428,39 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
 - `workbench` opens the browser on Windows through PowerShell's `Start-Process`,
   reading the URL from an environment variable; it used to spawn `xdg-open`
   there and only print the fallback message.
+- `view --open` on Windows hands the written page to the same opener
+  `workbench` now uses (shared in `lib/os-open.mjs`) instead of explorer.exe,
+  which exits 1 after a successful open and so made every `--open` report
+  `VIEW_OPEN_FAILED` with exit 1 although the page had opened. macOS and
+  Linux output is unchanged.
 - The committed pointer block names `node ./node_modules/@sannr/sannr/bin/cli.mjs`
   as the PowerShell form of the CLI, and `connect` on Windows prints the same
   hint, because the `.bin` shim's `.ps1` sibling is blocked by the default
   Windows client execution policy. The install, limitations and quickstart
   docs explain the launchers and which host shell each applies to.
+- GraphQL and JSON-RPC envelopes show the same bounded header selection as an
+  HTTP request instead of every response header, so a large header set no longer
+  spends the response budget before the data. `rate_limit`, always `null` on
+  these envelopes before, reads `RateLimit-*` or `X-RateLimit-*` headers as
+  `{limit, remaining, reset}`, with `throttled_by_server` and `retry_after_ms`
+  on a 429. Header assertions still see every header, and the full set stays in
+  private evidence.
+- A GraphQL or JSON-RPC request refused before dispatch says what was refused:
+  `error.message` is the adapter's reason instead of one generic sentence, and
+  `GRAPHQL_VALIDATION_FAILED` adds `error.details`, up to five validation
+  messages with their document position. A variable problem names the variable
+  and its declared type, never the supplied value.
+- The Workbench opens a note on a GraphQL operation (`query Name`,
+  `mutation Name` or `subscription Name`) with its trace and Verify prompt;
+  opening one used to answer `WORKBENCH_NOTE_INVALID`.
+- The optional gRPC adapter now pins `@grpc/grpc-js` 1.14.7 (upstream: a retry
+  timer is cleared when a call is cancelled, and a write error after an HTTP/2
+  reset reports the reset code in its status), with the hash catalog
+  regenerated so the adapter still loads.
+- The optional WebSocket adapter, used for GraphQL subscriptions, now pins `ws`
+  8.22.1 (upstream: IPC URL paths are no longer cut at a colon, frames never
+  carry empty chunks, and Node's own masking is used where available), with
+  the hash catalog regenerated so the adapter still loads.
 
 ## [0.1.0-beta.1] - 2026-11-03
 
