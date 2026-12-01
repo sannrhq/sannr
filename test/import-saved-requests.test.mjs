@@ -10,6 +10,7 @@
 // a server in this process, because each claim is about what a person sees,
 // what lands on disk and what goes on the wire.
 
+import './helpers/isolated-home.mjs';
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";

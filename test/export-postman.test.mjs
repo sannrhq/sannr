@@ -7,6 +7,7 @@
 //
 //   node --test --test-timeout=60000 test/export-postman.test.mjs
 
+import './helpers/isolated-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';

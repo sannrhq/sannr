@@ -12,6 +12,7 @@
 // each claim is about what lands on disk, what the exported file holds, what
 // goes on the wire and what a person is told.
 
+import './helpers/isolated-home.mjs';
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";

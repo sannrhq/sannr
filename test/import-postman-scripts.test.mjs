@@ -6,6 +6,7 @@
 // Every collection here is synthetic and built in this file. Each test drives
 // the installed command, because the claim is about what an import writes.
 
+import './helpers/isolated-home.mjs';
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";

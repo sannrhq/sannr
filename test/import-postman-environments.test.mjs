@@ -9,6 +9,7 @@
 // file. Each test drives the installed command, because each claim is about
 // what a person sees and what lands on disk.
 
+import './helpers/isolated-home.mjs';
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
