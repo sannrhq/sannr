@@ -83,7 +83,7 @@ import { doctorTargetUrl, queryDoctorObservation, recordDoctorObservation, rende
 import { currentSetupBinding } from "../lib/setup-binding.mjs";
 import { planSetupContract } from "../lib/setup-contract.mjs";
 import { emptyApiDiscoveryNext, emptyContractDiscoveryNext } from '../lib/discovery-guidance.mjs';
-import { captureOperationContext, queryOperationContext, migrateOperationContext, inspectOperationContext, latestRepairApply, recordedRepairs, repairOperationContext } from "../lib/operation-context.mjs";
+import { captureOperationContext, queryOperationContext, migrateOperationContext, inspectOperationContext, latestRepairApply, presentRepairIssue, recordedRepairs, repairOperationContext } from "../lib/operation-context.mjs";
 import { contextCommandError } from "../lib/context-errors.mjs";
 import { backfillKeySources, renderKeySourceReport } from "../lib/key-source-evidence.mjs";
 import { importedClaimBindings, prepareImportedTestClaims, saveImportedTestClaims,
@@ -5831,9 +5831,15 @@ async function cmdDoctor(argv, { collect = false } = {}) {
     if (!observations.issues.length) add('operation-context', 'PASS', `${observations.valid_entries} operation histories have valid structure.${repairNote}`);
     if (recorded.state === 'damaged') add('operation-context', 'WARN', 'The list of recorded context repairs is damaged; reads and requests are not affected.',
       `The next ${CLI_NAME} context repair --apply keeps the records that still validate. The backups named by earlier repairs are unchanged.`);
-    for (const issue of observations.issues) add('operation-context', 'FAIL',
-      `${issue.failed_entry === 'other' ? `another entry, claiming operation ${issue.operation_id}` : issue.operation_id ?? 'store'}: ${issue.code}; ${issue.message}`,
+    const declaredEnvironments = Object.keys(currentStackScope()?.document?.environments ?? {});
+    for (const raw of observations.issues) {
+      const issue = presentRepairIssue(raw, { environments: declaredEnvironments });
+      const named = [issue.operation, issue.environment ? `in ${issue.environment}` : null].filter(Boolean).join(' ');
+      add('operation-context', 'FAIL',
+      `${issue.failed_entry === 'other' ? `${issue.stray_entry}, an entry claiming operation ${issue.operation_id}${named ? ` (${named})` : ''}`
+        : `${issue.operation_id ?? 'store'}${named ? ` (${named})` : ''}`}: ${issue.code}; ${issue.message}`,
       `Preview recovery with ${CLI_NAME} context repair${currentStackScope()?.stack ? ` --stack ${currentStackScope().stack}` : ''}; apply only after reviewing its backup and actions.`);
+    }
     const histories = noteEntries(loadContext(root)).map(({ key, entry }) => ({ ...inspectNoteHistory(entry, noteKeyLabel(key)), key }));
     const problematic = histories.filter(history => history.issues.length);
     if (!problematic.length) add("note-history", "PASS", `${histories.length} note histories have valid structure and recorded or empty baselines.`);

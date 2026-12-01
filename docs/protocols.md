@@ -576,16 +576,23 @@ damage requires manual inspection and is not automatically repaired.
 Each action says which entry failed in `failed_entry`: `own` (the operation's
 own entry), `other` (another entry, stored under a key that is not the
 operation's id, that claims the operation) or `unknown` (an entry whose identity
-does not validate). The preview, `doctor` and the record all carry it. A label
-from an entry that failed validation, or from a recorded repair, is shown or
-stored only when it is an operation name in the form the product writes
-(`GET /path`). Otherwise the id stands alone. No other identity field of such
-an entry (provider, endpoint, environment) is shown or stored.
+does not validate). The preview, `doctor` and the record all carry it. For
+`other`, the `operation_id` is the id of the operation the entry claims, and
+the stray entry itself is named by `stray_entry` (`stray-entry:` and 16 hex
+characters), which is not an operation id. A label from an entry that failed
+validation, or from a recorded repair, is shown or stored only when it is an
+operation name in the form the product writes for its protocol: `GET /path`
+for HTTP, `query Name sha256:...` for GraphQL, `GRPC /service/Method` for gRPC,
+`WEBSOCKET name` for WebSocket, and a JSON-RPC method with no spaces.
+Otherwise the id stands alone. No other identity field of such an entry
+(provider, endpoint) is shown or stored. Its environment is shown when it is
+one the stack declares.
 
 Before it removes anything, the repair checks every claim in what it would
-remove against what it keeps in the same scope. A kept observation counts only
-when its entry has the same stack, provider, environment, protocol and operation
-as the removed entry, which is how a request scopes what it delivers:
+remove against what a request would still read. A kept observation counts only
+when its entry is the valid entry stored under the same operation id as the
+removed entry's identity (provider, environment, protocol, operation, endpoint
+and contract digest all equal). A request reads exactly that entry:
 
 - Each lesson of a removed observation is the same when the same text (spaces
   aside) is a lesson of a kept observation, a saved note for the operation or a
@@ -600,10 +607,11 @@ saved note. Only an observation that passes validation by itself is
 read. Others supply no claim and no text; the preview counts them as
 `unreadable_observations`. The preview's `claims` gives the number checked, the
 number that are the same, and up to 50 claims at risk with the count of the
-rest. Each lesson at risk is masked by the function that masks responses on
-the request path, over the credential values of every environment and host the
-stack declares: a lesson holding one, raw, JSON-escaped, base64 or URI-encoded,
-or holding anything secret-shaped, is withheld whole. Each item says first that
+rest. Each lesson at risk is shown as a request shows a saved lesson: every
+credential value of every environment and host the stack declares, raw,
+JSON-escaped, base64 or URI-encoded, is replaced in place by `[redacted]`, and
+the rest stays readable. A lesson the note saver would refuse as secret-shaped
+is withheld whole, and its item does not suggest saving it. Each item says first that
 it comes from history that failed validation and is not
 evidence. Each claim at risk names what to do next: run the operation again,
 save the lesson as a note, or accept the loss. After a note is saved, preview

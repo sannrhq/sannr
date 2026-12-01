@@ -82,6 +82,7 @@
     "lib/consistency.mjs",
     "lib/context-errors.mjs",
     "lib/context.mjs",
+    "lib/credential-scrub.mjs",
     "lib/curate.mjs",
     "lib/curl.mjs",
     "lib/dependency-graph.mjs",
