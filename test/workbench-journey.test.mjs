@@ -481,7 +481,11 @@ test('a reviewer works through the Review screen and agents read her decisions w
     assert.equal(tight.status, 200);
     assert.deepEqual(tight.known.notes, billing.active_notes, 'the notes are delivered first');
     assert.equal(tight.known.withheld?.notes, undefined);
-    assert.ok(tight.known.withheld.note_projection > 0, 'withheld labels are counted in a receipt');
+    // Decision 0037: the compact projection is outside the budget, so every
+    // delivered note keeps its review label at a tight budget.
+    const tightLabels = tight.known.note_projection.reviews ?? tight.known.note_projection.records.map(row => row.review.label);
+    assert.equal(tightLabels.length, billing.active_notes.length, 'each delivered note keeps its review label');
+    assert.equal(tight.known.withheld?.note_projection, undefined);
 
     const later = await apiRequest({ stack: 'orders', path: '/widgets/missing' });
     assert.equal(later.status, 404);

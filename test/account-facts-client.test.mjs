@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { createFixtureStack } from './helpers/stack-fixture.mjs';
 import { resolveStack } from '../lib/stacks.mjs';
 import { HOME_ENV_NAME } from '../lib/brand.mjs';
+import { budgetTokens, budgetView } from '../lib/budget-measure.mjs';
 
 async function fixture(t, { scheme = 'bearer:ACCOUNT_FIXTURE_TOKEN', budget = 16000, off = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'account-facts-client-'));
@@ -103,7 +104,7 @@ test('CONTEXT-2b account-fact caps and a small request budget preserve exact rec
   assert.equal(receipt.omitted,8-receipt.shown);assert.ok(receipt.omitted>0);
   assert.match(receipt.show_command,/show --stack one --env local --scope account/);
   assert.ok(records(out).some(row=>row.credential_state==='changed')||receipt.credential_changed>0,'omissions must not erase credential drift');
-  assert.ok(Math.ceil(JSON.stringify(out).length/4)<=650 || out.budget_min,'budget is bounded or names mandatory minimum');
+  assert.ok(budgetTokens(out)<=650 || out.budget_min,'budget is bounded or names mandatory minimum');
 });
 
 test('CONTEXT-2b API_CONTEXT_OFF suppresses private and shared account delivery',async t=>{
@@ -123,7 +124,19 @@ test('CONTEXT-2b protocol requests receive labeled account facts and preserve th
   f.rotate();const small=await f.request(args);const receipt=small.known?.account_facts;
   assert.equal(receipt.total,9);assert.equal(receipt.omitted,9-receipt.shown);
   assert.match(receipt.show_command,/show --stack one --env local --scope account/);
-  assert.ok(receipt.credential_changed>0);assert.ok(Math.ceil(JSON.stringify(small).length/4)<=800||small.budget_min);
+  assert.ok(receipt.credential_changed>0);assert.ok(budgetTokens(small)<=800||small.budget_min);
+});
+
+
+test('CONTEXT-2b a protocol call at API_BUDGET=100 keeps its account facts whole (decision 0037)',async t=>{
+  const f=await fixture(t,{budget:100});
+  const texts=['RPC access is restricted to the trial account.',`RPC account limit: ${'Use the trial project only. '.repeat(12)}`];
+  for(const text of texts)f.note(text);
+  const out=await f.request({protocol:'jsonrpc',path:'/rpc',rpc:{method:'account.read',id:'probe'},capture_context:false});
+  assert.equal(out.status,200);
+  assert.deepEqual(records(out).map(row=>row.text).sort(),[...texts].sort());
+  assert.equal(out.known.account_facts.shown,2);
+  assert.ok(Buffer.byteLength(JSON.stringify(budgetView(out)))<=400||out.budget_min);
 });
 
 
@@ -142,7 +155,7 @@ test('CONTEXT-2b a refused request keeps bounded account recovery instead of unb
   assert.equal(out.mode,'refused');assert.equal(out.known.account_facts.total,8);
   assert.ok(out.known.account_facts.omitted>0);assert.ok(out.known.account_facts.credential_changed>0);
   assert.match(out.known.account_facts.show_command,/show --stack one --env local --scope account/);
-  assert.ok(Math.ceil(JSON.stringify(out).length/4)<=500||out.budget_min);
+  assert.ok(budgetTokens(out)<=500||out.budget_min);
 });
 
 

@@ -539,9 +539,8 @@ before anything is sent, with the notes in `known` and the current digest in
 `error.details.notes_digest`; the same request with that `notes_digest` goes
 through. Batch steps carry their own `notes_digest`; a batch with held steps is
 refused before anything is sent when the client can know the hold before the
-batch runs, listing every such step in `error.details.held_steps` (a step
-whose notes do not fit in the refusal carries no digest there: read it with
-`api_note_context`, or send a protocol step on its own); a step
+batch runs, listing every such step in `error.details.held_steps` with its
+`notes_digest` and its notes in `error.details.known`, at every budget; a step
 whose target depends on a captured value is refused up front with
 `NOTES_TARGET_UNRESOLVED` and no digest unless it carries one, and a step that
 carried a digest and is still held when it runs is refused with the steps
@@ -587,13 +586,16 @@ Its `note_context.records` includes current review labels, basis/source and
 author categories. Disputed notes remain; retirement records identify the old
 claim and reason. Missing private runs do not erase saved reviews. The tool
 executes no requests and is available in read-only bindings; `API_CONTEXT_OFF=1`
-disables it. `api_request` also pairs delivered notes with compact review data,
-retaining labels when other note metadata is compacted under budget pressure.
+disables it. `api_request` also pairs delivered notes with compact review data.
+Saved notes, stack and account facts, their receipts and the compact review
+labels are outside the response budget: a request delivers every note whole at
+any `API_BUDGET`. Notes are bounded when they are written instead (8,192
+characters each).
 The full form uses `known.note_projection.records`; the compact form uses a
 `reviews` label array in the same order as `known.notes`. Retirement claims and
-contradiction indices stay paired with the delivered notes. Projection and
-history metadata shrink before substantive guidance, including granted notes
-whose `from` provenance remains attached. Credential masking still applies to
+contradiction indices stay paired with the delivered notes. Under budget
+pressure the full projection and history shrink to their compact forms, which
+are never withheld; granted notes keep their `from` provenance. Credential masking still applies to
 every authored label value; note-output schema keys remain stable.
 
 Each note record these tools return (one that carries a note's text or state:
@@ -607,11 +609,10 @@ read whose saved context is larger than 1,024 characters (see `protocols.md`):
 `note_projection` drops its per-note records (with each note's hash,
 identifier and revision) for a list of review labels, keeping `imported`
 (each imported note's source and its hash there) and `retirements` (each
-retired note's hash, text and reason); `account_facts.records` that still fit
-keep their hash, identifier and text. Because note records in the full form
-carry the two extra fields, the block is larger than before, so at a very
-small budget compaction and withholding fall at different points than they
-did. A hash
+retired note's hash, text and reason); `account_facts.records` keep their
+hash, identifier and text. The budget does not count the notes,
+the facts or the compact projection, so compaction never removes a note, a
+fact or a review label. A hash
 that only points at another record stays a bare hash (`replacement`,
 `existing[].id`, `current_notes[]`, `retirement[].note_id`,
 `corrections[].note_id`, `confirmed.note_id`). See

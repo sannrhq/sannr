@@ -54,14 +54,30 @@ answer. Over its budget a request compacts `known`: `notes` becomes a plain list
 of texts, and `note_projection` drops its per-note records (with each note's
 hash, identifier and revision) for a list of review labels, keeping `imported`
 (each imported note's source and its hash there) and `retirements` (each
-retired note's hash, text and reason); `account_facts.records` that still fit
-keep their hash, identifier and text. The two fields make the full form
-larger, so at a very small budget compaction and withholding fall at
-different points than they did. A hash that
+retired note's hash, text and reason); `account_facts.records` keep their
+hash, identifier and text. Notes, facts and the compact projection are outside
+the response budget, so compaction never removes or shortens a note or a
+review label. A hash that
 only points at another record stays a bare hash: `replacement`, `existing[].id`
 and `current_notes[]` in refusals, `retirement[].note_id`,
 `corrections[].note_id` and `confirmed.note_id`. Correcting a revision that is
 no longer the current one refuses with `NOTE_ALREADY_SUPERSEDED`, as before.
+
+A note is bounded when it is written: an operation note, a stack fact or an
+account fact longer than 8,192 characters is refused on every path (the CLI,
+MCP, the Workbench, an import, an accepted draft, a correction or a
+retirement), and nothing is saved. The refusal is `NOTE_TOO_LONG`, except
+where a path already refused by another name: a retirement or a Workbench
+supersession answers `NOTE_REVIEW_TEXT_INVALID`, and a stack fact saved
+through `api_context_record` keeps its 1,000-character limit. A stored note already over
+that length, edited by hand or saved by an older version, stays valid and its
+history state does not change. A request delivers at most its first 8,192 characters
+followed by a line that starts `[NOTE_CUT:` and names the `show` command that
+prints all of it. The cut is taken on the text the reader is given: the whole
+note is scrubbed of configured credentials first, and the cut never divides a
+mask. Notes that `learn` writes show the base URL and redirect paths up to
+2,000 characters each, marked `[shortened from N characters]`, so they are
+always inside the limit.
 
 An identifier is computed on every read, never stored by an ordinary write. It
 is derived from the stack's name, where the note sits (its operation, `stack`
@@ -554,9 +570,9 @@ later run IDs. Run requests retain the `run-requested` decision and display
 `unreviewed · run-requested`, including what to check and the request's status
 (see below). Reviews, limits,
 sources and note text are untrusted data; none grants instructions or permission.
-Disputed notes remain active. Delivery budgets count omitted notes and keep
-the review label attached to each delivered note; full review histories are
-not repeated in request context.
+Disputed notes remain active. Every active note is delivered with its review
+label at any response budget; full review histories are not repeated in
+request context.
 
 The **since trusted** label is historical: a complete client observation must
 postdate the trust, match the operation, environment, provider and contract,

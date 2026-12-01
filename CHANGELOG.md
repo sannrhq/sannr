@@ -10,6 +10,24 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
 
 ## [Unreleased]
 
+- Saved notes are no longer cut or withheld to fit the response budget. Every
+  request, refusal and batch refusal delivers each applicable note whole, with
+  its review label, at any `API_BUDGET`. The budget now counts the envelope
+  without the notes, stack facts, account facts, their receipts, the compact
+  review labels and note-history warning, and `known.from` when notes are
+  present; the rest of `known` and the response are trimmed as before, and
+  `budget_min` uses the same measure. A batch refusal carries every held
+  step's `notes_digest` with its notes, so the `notes: { omitted: true }`
+  form is gone. Notes are bounded when they are written instead: every note,
+  stack fact and account fact longer than 8,192 characters is refused with
+  `NOTE_TOO_LONG`, on every path, and nothing is saved. A stored note already
+  over that length (edited by hand or saved by an older version) stays valid;
+  a request delivers at most its first 8,192 characters and names the cut
+  (`NOTE_CUT`) with the `show` command that prints all of it. The cut is taken
+  after configured credentials are masked and never divides a mask. Notes
+  that `learn` writes show the base URL and redirect paths up to 2,000
+  characters each, marked as shortened, so they always fit. Five stack
+  facts and five account facts per request stay the limit.
 - A saved note now keeps one name through its corrections. Every note has an
   `identifier`, computed on read from its stack, place and first revision; a
   `--supersedes` correction is the next revision of the same note, and every
@@ -18,9 +36,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
   of `known` on a request, note, review and retirement receipts). A compacted
   `known` is as before: note texts, review labels, the imported notes' sources
   and hashes, the retired notes' hashes, texts and reasons, and the account
-  facts that fit, which now also carry their identifier. The two fields make
-  the full form larger, so at a very small budget compaction and withholding
-  fall at different points than they did. `show --history` shows what
+  facts, which now also carry their identifier. `show --history` shows what
   changed from each revision to the one before, by word, in JSON (`changes`)
   and human form. `sha256:` values still work everywhere and now name one
   revision. An ordinary write stores no identifier: only `stack move` and
@@ -51,8 +67,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
   carries `provider_error`: the provider's `code`, `type` and `message`,
   bounded, read from a JSON body's top level or its `error` object, with
   configured credentials removed before anything is shortened. On such a
-  response saved notes and stack facts are trimmed ahead of the body only
-  when that lets the body be returned whole. A passing read of up to 1,024
+  response other saved context is trimmed ahead of the body only when that
+  lets the body be returned whole; saved notes and stack facts are never
+  trimmed (see the first entry in this list). A passing read of up to 1,024
   response characters compacts `known` when its saved context is larger than
   that, keeping note texts, review labels and note-history warnings, and adds
   `known.show_command`, the command that prints the full form.

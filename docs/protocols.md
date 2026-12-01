@@ -165,10 +165,12 @@ command. Other valid entries remain readable and can receive new observations.
 HTTP errors with JSON `code`, `type` or `message` fields also return a bounded
 `provider_error` summary. Configured credentials are scrubbed before strings are
 shortened. The summary, assertions and evidence reference survive body trimming.
-Saved notes and stack facts are trimmed ahead of the error body only when that
-lets the body be returned whole; a body that is cut or dropped anyway does not
-cost them. If mandatory signals cannot fit a very small budget, `budget_min`
-names the measured minimum.
+Saved notes, stack facts and account facts are outside the response budget, so
+an error body never costs them their place. Other saved context that the budget
+counts is trimmed ahead of the error body only when that lets the body be
+returned whole. If mandatory signals cannot fit a very small budget,
+`budget_min` names the measured minimum, by the same measure: setting the
+budget to it and sending the same request fits.
 
 Small passing reads (up to 1,024 response characters) compact large prior-context
 metadata and structural history while retaining applicable note text and review
@@ -397,7 +399,7 @@ What GraphQL support is, exactly:
 - **Queries and mutations** are one HTTP POST each to the selected stack's endpoint (`path` on the configured base URL), as `{"query", "operationName", "variables"}` with `Accept: application/graphql-response+json, application/json`. There is no GET transport, no persisted or automatic persisted queries, no batching of several documents in one HTTP request, no multipart file upload, and no retry or redirect. Queries are classified as reads and mutations as writes even though both use HTTP POST; the production write boundary applies to mutations. A protocol call sent by hand through `api_request` or `protocol`, in a stack with facts that apply to its operation, is held until it names their `notes_digest` whenever the production write boundary would treat it as a write: mutations and every `write` or `unknown` effect. Queries, and gRPC, WebSocket and subscription calls declared `read`, are not held; JSON-RPC cannot declare a read. See [API calls during coding](api-call-policy.md#saved-notes-arrive-before-a-write).
 - **Validation before dispatch**: syntax, executable definitions only, exactly one selected operation, and the depth, alias and fragment bounds below. With `schema`, the document and the variables are also validated against that file. Refusals name the problem (next paragraphs). Nothing is sent when a request is refused.
 - **Schema files are yours to supply.** Sannr never fetches a schema and does not write one. An introspection query runs like any other query; its result is kept in private evidence (`.sannr/evidence/<stack>/run-<id>.json`, under `response.body`) and, past the response budget, is shown only as a summary. Save the API's published SDL, or an introspection JSON from your own tooling, as a project-local file and name it in `schema`; a `{ "data": { "__schema": … } }` document copied from such an evidence file is accepted.
-- **Responses** are classified as success, application error (`errors` present), partial (`data` and `errors`), invalid or incomplete; see below. The envelope shows `data` within the response budget (`API_BUDGET`, or `budget` in `.sannr/defaults.json`, 800 tokens by default), otherwise a summary with the response shape; the full response always stays in evidence. Returned fields are not validated against the schema.
+- **Responses** are classified as success, application error (`errors` present), partial (`data` and `errors`), invalid or incomplete; see below. The envelope shows `data` within the response budget (`API_BUDGET`, or `budget` in `.sannr/defaults.json`, 800 tokens by default), otherwise a summary with the response shape; the full response always stays in evidence. The budget does not count saved notes, stack and account facts or their receipts, which every protocol call delivers whole. Returned fields are not validated against the schema.
 - **Shared context**: every call records an observation under `api_context` in the stack's `sannr.json`, keyed by stack, provider, environment, `query Name sha256:<document digest>`, endpoint and the schema file's digest (so the same document with and without a `schema` are two identities), with the request variables and response reduced to shapes. Read them with `sannr context query <query.json> --stack <name>`. `sannr show "query Name"` and the Workbench show the notes authored on that operation, not these observations.
 - **Subscriptions** use `graphql-transport-ws` over the stack's authority as `ws`/`wss`, with the bounds in the next section; they need the optional `ws` package. No other subscription transport is supported.
 - **Not provided**: Apollo Federation and supergraph features, `@defer`/`@stream` and other incremental or multipart results, server-sent events, the legacy `graphql-ws` subprotocol, schema fetching, and response validation.

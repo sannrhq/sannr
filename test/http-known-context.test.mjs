@@ -14,6 +14,7 @@ import { withStackScope } from '../lib/stack-scope.mjs';
 const LAYOUT = { ...REPO_LAYOUT, context: join(REPO_LAYOUT.collection, 'fixture', 'sannr.json') };
 import { captureHttpContext, queryHttpContext, compactHttpContext } from '../lib/http-operation-context.mjs';
 import { baselineNoteHistory } from '../lib/note-history.mjs';
+import { budgetTokens } from '../lib/budget-measure.mjs';
 
 const client = new URL('../lib/client.mjs', import.meta.url).href;
 const execute = promisify(execFile);
@@ -264,7 +265,8 @@ test('provider failure details survive history pressure and credential echoes ar
     assert.equal(result.provider_error.type, 'invalid_request_error');
     assert.match(result.provider_error.message, budget === 1000 ? /withheld: secret/ : /replace it/);
     assert.doesNotMatch(JSON.stringify(result), /secret-credential-fragment/);
-    assert.ok(Math.ceil(JSON.stringify(result).length / 4) <= (result.budget_min ?? budget));
+    assert.ok(budgetTokens(result) <= (result.budget_min ?? budget));
+    assert.equal(result.known.notes.length, 8, 'every earlier lesson arrives whole at every budget');
     assert.ok(result.evidence);
   }
 });
@@ -300,9 +302,10 @@ test('a successful HTTP response names failed persistence and its repair command
   assert.match(result.context_capture.command, /context repair --stack fixture/);
 });
 
-// B1 (2026-11-30 review): an error body too large to return whole must not cost
-// the saved notes and stack facts their place; only a body that can then be
-// returned whole may displace the tail of the notes.
+// B1 (2026-11-30 review), revised by decision 0037: saved notes and stack
+// facts are outside the response budget, so an error body of any size never
+// costs them their place. Only context the budget still counts is trimmed
+// ahead of an error body, and only when that lets the body be returned whole.
 const errorFacts = Array.from({ length: 4 }, (_, n) => `Stack fact ${n}: every endpoint on this stack needs the tenant header.`);
 const errorLessons = Array.from({ length: 8 }, (_, n) =>
   `Lesson ${n}: when the provider rejects this call the account usually lacks the reporting scope; check the dashboard before retrying.`);
@@ -321,12 +324,14 @@ const assertDelivered = (result, budget) => {
   assert.deepEqual(delivered, [...errorFacts, ...errorLessons].slice(0, delivered.length));
   assert.equal(result.known.stack_facts.shown, 4);
   assert.equal(result.known.stack_facts.total, 4);
-  assert.equal(result.known.withheld?.notes ?? 0, 12 - delivered.length);
-  assert.ok(Math.ceil(JSON.stringify(result).length / 4) <= budget, `response exceeds ${budget}`);
+  assert.equal(delivered.length, 12, `budget ${budget}: every note arrives`);
+  assert.equal(result.known.withheld?.notes, undefined);
+  assert.ok(budgetTokens(result) <= budget || result.budget_min, `response exceeds ${budget}`);
+  if (result.budget_min) assert.ok(budgetTokens(result) <= result.budget_min);
   return delivered.length;
 };
 
-test('a large JSON error body is dropped without withholding saved notes and stack facts that fit', async t => {
+test('a large JSON error body is dropped without withholding saved notes and stack facts', async t => {
   const body = JSON.stringify({ error: { code: 'insufficient_scope', type: 'invalid_request_error',
     message: 'The account lacks the reporting scope for this call.' },
   details: Object.fromEntries(Array.from({ length: 400 }, (_, i) => [`field_${i}`, `value ${i} rejected by upstream validation ${'x'.repeat(40)}`])) });
@@ -340,12 +345,10 @@ test('a large JSON error body is dropped without withholding saved notes and sta
       message: 'The account lacks the reporting scope for this call.' });
     delivered[budget] = assertDelivered(result, budget);
   }
-  assert.equal(delivered[800], 12);
-  assert.equal(delivered[1200], 12);
-  assert.ok(delivered[400] > 4 && delivered[400] < 12, `budget 400 delivered ${delivered[400]}`);
+  assert.deepEqual(delivered, { 400: 12, 800: 12, 1200: 12 });
 });
 
-test('a large text error body is cut without withholding saved notes and stack facts that fit', async t => {
+test('a large text error body is cut without withholding saved notes and stack facts', async t => {
   const body = 'Upstream rejected the request: the account lacks the reporting scope.\n'.repeat(300);
   const f = await errorFixture(t, 'text/plain', body);
   const result = await f.request({ path: '/items/42', capture_context: false }, { API_BUDGET: '800' });
@@ -357,7 +360,7 @@ test('a large text error body is cut without withholding saved notes and stack f
   assert.equal(assertDelivered(result, 800), 12);
 });
 
-test('a small error body that fits once the tail of the notes is withheld is returned whole', async t => {
+test('a small error body that fits beside the saved notes is returned whole, with every note', async t => {
   const failure = { error: { code: 'insufficient_scope', type: 'invalid_request_error',
     message: 'The account lacks the reporting scope for this call.' },
   details: Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`field_${i}`, `value ${i} rejected by upstream validation`])) };
@@ -365,7 +368,6 @@ test('a small error body that fits once the tail of the notes is withheld is ret
   const result = await f.request({ path: '/items/42', capture_context: false }, { API_BUDGET: '800' });
   assert.equal(result.status, 400);
   assert.deepEqual(result.data, failure);
-  const delivered = assertDelivered(result, 800);
-  assert.ok(delivered < 12, `expected the tail of the notes withheld, delivered ${delivered}`);
-  assert.equal(result.known.withheld.notes, 12 - delivered);
+  assert.equal(assertDelivered(result, 800), 12);
+  assert.equal(result.budget_min, undefined);
 });
