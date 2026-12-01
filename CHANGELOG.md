@@ -93,7 +93,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
   When something is at risk, the preview lists it and the apply is refused
   with `CONTEXT_REPAIR_CLAIMS_AT_RISK` unless `--accept-claims` is given. A
   refused apply changes no file. Each apply leaves a record in
-  `api_context.repairs` (the newest 20), which `doctor` names. A response with a status of 400 or more now
+  `api_context.repairs` (the newest 20), which `doctor` names. The check
+  compares only with history in the same stack, provider, environment,
+  protocol and operation; lessons are masked as responses are; and a name or
+  identity field from a damaged entry is never shown or stored unless it is an
+  operation name in the form the product writes. A response with a status of 400 or more now
   carries `provider_error`: the provider's `code`, `type` and `message`,
   bounded, read from a JSON body's top level or its `error` object, with
   configured credentials removed before anything is shortened. On such a

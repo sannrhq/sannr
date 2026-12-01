@@ -83,7 +83,7 @@ import { doctorTargetUrl, queryDoctorObservation, recordDoctorObservation, rende
 import { currentSetupBinding } from "../lib/setup-binding.mjs";
 import { planSetupContract } from "../lib/setup-contract.mjs";
 import { emptyApiDiscoveryNext, emptyContractDiscoveryNext } from '../lib/discovery-guidance.mjs';
-import { captureOperationContext, queryOperationContext, migrateOperationContext, inspectOperationContext, recordedRepairs, repairOperationContext } from "../lib/operation-context.mjs";
+import { captureOperationContext, queryOperationContext, migrateOperationContext, inspectOperationContext, latestRepairApply, recordedRepairs, repairOperationContext } from "../lib/operation-context.mjs";
 import { contextCommandError } from "../lib/context-errors.mjs";
 import { backfillKeySources, renderKeySourceReport } from "../lib/key-source-evidence.mjs";
 import { importedClaimBindings, prepareImportedTestClaims, saveImportedTestClaims,
@@ -5811,16 +5811,28 @@ async function cmdDoctor(argv, { collect = false } = {}) {
     const operationContext = loadContext(root);
     const observations = inspectOperationContext(operationContext);
     const recorded = recordedRepairs(operationContext);
-    const latestRepair = recorded.repairs.at(-1);
-    const repairNote = latestRepair ? ` ${recorded.repairs.length} repair${recorded.repairs.length === 1 ? '' : 's'} recorded; the latest, on ${latestRepair.at.slice(0, 10)}, `
-      + `${latestRepair.action === 'trim-history' ? 'trimmed' : 'removed'} ${latestRepair.observations_removed} observation${latestRepair.observations_removed === 1 ? '' : 's'} `
-      + `${latestRepair.action === 'trim-history' ? 'from' : 'with the damaged entry of'} ${latestRepair.identity?.operation ?? latestRepair.operation_id}`
-      + `${latestRepair.claims_dropped ? ` and dropped ${latestRepair.claims_dropped} claim${latestRepair.claims_dropped === 1 ? '' : 's'}` : ''}.` : '';
+    // The whole latest apply (one record per action), labels only in the
+    // shape the product writes (recordedRepairs refuses any other), UTC time.
+    const latestApply = latestRepairApply(recorded.repairs);
+    const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+    const repairNote = latestApply.length ? (() => {
+      const sum = key => latestApply.reduce((n, item) => n + item[key], 0);
+      const quarantines = latestApply.filter(item => item.action === 'quarantine').length, trims = latestApply.length - quarantines;
+      const labels = [...new Set(latestApply.map(item => item.operation).filter(Boolean))];
+      const unnamed = latestApply.filter(item => !item.operation).length;
+      const others = latestApply.filter(item => item.failed_entry === 'other').length;
+      const actions = [quarantines ? `removed ${plural(quarantines, 'damaged entry', 'damaged entries')}` : null, trims ? `trimmed ${plural(trims, 'history', 'histories')}` : null].filter(Boolean).join(' and ');
+      const names = [...labels.slice(0, 5), ...(labels.length > 5 ? [`${labels.length - 5} more`] : []), ...(unnamed ? [`${plural(unnamed, 'entry', 'entries')} with no printable operation`] : [])].join(', ');
+      return ` ${plural(recorded.repairs.length, 'repair record')} kept; the latest apply, at ${latestApply[0].at.slice(0, 16).replace('T', ' ')} UTC, ${actions} (${names}), `
+        + `removing ${plural(sum('observations_removed'), 'observation')} and dropping ${plural(sum('claims_dropped'), 'claim')}`
+        + `${others ? `; ${others === 1 ? 'one removed entry was' : `${others} removed entries were`} another entry claiming an operation, not the operation's own entry` : ''}`
+        + `${latestApply.length >= 20 ? '; the file keeps the newest 20 records, so an apply with more actions is counted here only in part' : ''}.`;
+    })() : '';
     if (!observations.issues.length) add('operation-context', 'PASS', `${observations.valid_entries} operation histories have valid structure.${repairNote}`);
     if (recorded.state === 'damaged') add('operation-context', 'WARN', 'The list of recorded context repairs is damaged; reads and requests are not affected.',
       `The next ${CLI_NAME} context repair --apply keeps the records that still validate. The backups named by earlier repairs are unchanged.`);
     for (const issue of observations.issues) add('operation-context', 'FAIL',
-      `${issue.operation_id ?? 'store'}: ${issue.code}; ${issue.message}`,
+      `${issue.failed_entry === 'other' ? `another entry, claiming operation ${issue.operation_id}` : issue.operation_id ?? 'store'}: ${issue.code}; ${issue.message}`,
       `Preview recovery with ${CLI_NAME} context repair${currentStackScope()?.stack ? ` --stack ${currentStackScope().stack}` : ''}; apply only after reviewing its backup and actions.`);
     const histories = noteEntries(loadContext(root)).map(({ key, entry }) => ({ ...inspectNoteHistory(entry, noteKeyLabel(key)), key }));
     const problematic = histories.filter(history => history.issues.length);
