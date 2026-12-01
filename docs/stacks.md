@@ -39,8 +39,43 @@ only while the repository has no stack.
 | --- | --- |
 | `.sannr/stacks/<name>/stack.json` | API configuration, environments and credential references. |
 | `.sannr/stacks/<name>/sannr.json` | Committed knowledge for this API only. |
+| `.sannr/stacks/<name>/origin.json` | The stack's origin: one identifier, generated once and never rewritten. Commit it with the stack. |
 | `.sannr/evidence/<name>/` | Private request evidence for this stack. |
 | `.sannr/defaults.json` | Optional project defaults, including `default_stack` and `holdWritesForNotes` (`false` stops holding writes for unread notes; 0.1.0-beta.1 refuses this key, so commit it only once every client is this version or later). |
+
+A stack can have an `origin`: a UUID stored in `origin.json` beside its
+`stack.json` and shown by `sannr stacks --json`. It gets one in exactly two
+ways:
+
+- When this version creates the stack, with `stack add`, `connect`, or
+  `init`/`start` with a contract: a random UUID, so two stacks created
+  separately have different ones.
+- When `stack import` installs it: its source's origin (see the import
+  section below). Copies of one source stack, such as two imports under
+  `--as`, and forks of the repository that holds it share that origin.
+
+Once stored, an origin is only read: later reads, notes, reviews and `stack
+move` (which carries an operation into another stack) leave it as it is.
+Commit `origin.json` with the stack; a clone that receives `stack.json`
+without it has no origin for the stack.
+
+A stack with no origin keeps none, and `stacks --json` shows `"origin": null`
+for it. That is every stack created before this version, every stack
+`migrate` produces from an older layout (they are existing stacks in a new
+place), and a stack imported from a source that has none. No write, review,
+retirement, fact, `stack move`, `migrate`, read or MCP call gives one, and
+this version offers no command to give a stack an origin.
+The packaged `sannr-feedback` stack has one fixed origin.
+
+The origin is not a `stack.json` key: earlier versions refuse unknown keys
+there, and they ignore `origin.json`. `origin.json` is a stack metadata name
+like `stack.json` and `sannr.json`: `stack add`, `init`/`start --contract`
+and `migrate` refuse a contract with that file name, including case variants
+such as `Origin.json`, on every platform
+(`STACK_CONTRACT_INVALID`, or `MIGRATION_CONFLICT` for a migration). A stack
+whose contract an earlier version already copied under that name keeps
+working as before and has no origin (`null`); its contract is not renamed or
+moved.
 
 Graph manifests, graph snapshots, suites and the audit baseline retain their
 repository-level locations. Stack names match `^[a-z0-9][a-z0-9-]{0,62}$`;
@@ -286,9 +321,10 @@ grant-based context reads retain their existing boundary. Private evidence can c
 values; Git ignore rules do not protect copied or uploaded folders.
 
 Stack-wide lessons use `sannr note --stack <name> --scope stack "<lesson>"`.
-Use `--operations "METHOD /path"` to restrict a lesson. The first five applicable
-facts precede operation notes on requests, with an omission count and an exact
-`show --stack` command for the rest. See [note history](note-history.md) for
+Use `--operations "METHOD /path"` to restrict a lesson. Every applicable fact
+precedes operation notes on requests. There is no count limit; a fact is bounded
+when it is written (8,192 characters). The receipt names the exact `show --stack`
+command. See [note history](note-history.md) for
 supersession, evidence, query and mixed-version behavior.
 
 Stack summaries expose `counts.evidence_classes` with one current class per
@@ -361,7 +397,8 @@ file is executed or followed as an instruction.
 
 What arrives: `stack.json` with its environments, base URLs and credential
 references by variable name; the contract files it names; an operation
-inventory taken from that contract; the active authored notes and stack facts.
+inventory taken from that contract; the active authored notes and stack facts;
+and the stack's origin from its `origin.json`.
 What stays behind: `envFile` paths, shared account facts, evidence files and
 private storage, superseded note history, unattributed and machine-generated
 notes, learned response shapes and verification state, review decisions,
@@ -378,7 +415,21 @@ Every imported note keeps its author, date, basis and source, and gains an
 `imported` record: the source, the source commit when there is one, the import
 date and the note's identity in the source. `show`, `context query`, request
 `known` blocks and the managed instructions print it, so an imported note is
-never mistaken for one written or observed here. `sannr stacks` marks the
+never mistaken for one written or observed here. An imported note keeps its
+identifier from the source: the one stored there, or for a source an earlier
+version wrote, the one the source derives (from the source's stack name, not
+an `--as` name, and where the note sits). Its revision number counts only the
+revisions in this repository, because superseded history stays behind: a note
+at revision 3 in the source arrives as revision 1 here, and a later correction
+imported from the source makes it revision 2. A note new here that would take
+an identifier already held by a note here (an upstream change arriving beside
+a locally trusted note) gets a new one. A stack imported by a version before
+this one keeps the note identifiers computed here, not the source's, even
+after this version imports again from the same source. When an imported
+operation is moved to another stack with `stack move` and the source is
+imported again, the moved note and the newly imported one are the same source
+note in two places and share an identifier, as two imports of one source
+stack under `--as` do. `sannr stacks` marks the
 stack `imported from <source>`. The source is recorded as the Git URL without a
 login name, or as a path relative to this repository; a path more than two
 directories above the repository is recorded by its directory name alone,
@@ -391,6 +442,16 @@ with `STACK_EXISTS` and names `--as`. So does any second import from a local
 source recorded by directory name only, because that name cannot show it is
 the same source. An import that later imports can update needs a Git URL or a
 path within two directories of this repository.
+
+The receipt's `origin` says what happened to the stack's origin: `imported`
+(the source's was stored here), `unchanged`, `kept_local` (an origin already
+stored here is never replaced; `source_origin` shows the source's, or `null`)
+or `not_stored` with a `reason`: `SOURCE_ORIGIN_MISSING` for a source stack
+that has none, or `SOURCE_ORIGIN_INVALID` for a source `origin.json` that is
+not `{"v": 1, "origin": "<uuid>"}`. Such a stack has no origin here. An
+`origin.json` here that is not in that form reads as `null` and is left as it
+is. A source stack whose contract is named `origin.json` is refused
+with `STACK_CONTRACT_INVALID` and nothing is written.
 Importing again from the same source is an update: new upstream notes are added, a note the author superseded replaces
 its imported predecessor, and a note the author retired is retired here; the
 old text stays in `show --history`. Notes written, observed or reviewed in this

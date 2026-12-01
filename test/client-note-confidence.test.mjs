@@ -67,13 +67,14 @@ test('CONTEXT-2c actual client ranks linked evidence before newer prose and reta
   assert.equal(JSON.stringify(after).includes('PRIVATE_NEW_CODE'),false);
 });
 
-test('CONTEXT-2c stack ranking precedes its cap and budgeted projection matches only delivered notes',async t=>{
+test('CONTEXT-2c stack ranking orders every fact and budgeted projection matches only delivered notes',async t=>{
   const f=await fixture(t);
   for(let n=0;n<6;n++)f.note(`Newer stack prose ${n}.`,{stack:true});
   const linked=f.note('Linked stack guidance.',{stack:true,linked:true});
   const out=await f.request();assert.equal(out.known.notes[0],'Linked stack guidance.');
-  assert.equal(out.known.stack_facts.total,7);assert.equal(out.known.stack_facts.shown,5);assert.equal(out.known.stack_facts.omitted,2);
-  assert.equal(out.known.note_projection.records.length,5);assert.equal(out.known.note_projection.records[0].id,linked.note_id);
+  // No count limit on a request: all seven are delivered, the linked one first.
+  assert.equal(out.known.stack_facts.total,7);assert.equal(out.known.stack_facts.shown,7);assert.equal(out.known.stack_facts.omitted,0);
+  assert.equal(out.known.note_projection.records.length,7);assert.equal(out.known.note_projection.records[0].id,linked.note_id);
   const small=await f.request({},'600');assert.ok(Math.ceil(JSON.stringify(small).length/4)<=600);
   if(small.known?.note_projection?.records)assert.ok(small.known.note_projection.records.length<=(small.known.notes?.length??0));
 });

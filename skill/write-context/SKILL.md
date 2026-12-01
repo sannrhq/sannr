@@ -186,7 +186,9 @@ the gap through `feedback`.
 When active authored or unattributed notes already exist, inspect them with
 `sannr show "<METHOD /path>" --human --history`. Choose `--alongside` to retain
 another claim or `--supersedes sha256:<full-note-digest>` to replace its default
-guidance. The old text and attribution remain saved. Scope the replacement to
+guidance. A correction is the next revision of the same note: it keeps the
+note's `identifier`, and `show --history` shows what changed. Supersede the
+current revision's hash. The old text and attribution remain saved. Scope the replacement to
 its applicable date, version and environment; do not use current behavior to
 erase a historically correct claim. No relationship flag is needed for the
 first note.

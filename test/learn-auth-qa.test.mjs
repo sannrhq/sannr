@@ -37,6 +37,9 @@ async function fixture(t, { mode = 'ok', auth = true } = {}) {
     if (state.mode === 'redirect' && req.url === '/items') {
       res.writeHead(302, { location: '/login' }); res.end(); return;
     }
+    if (state.mode === 'long-redirect' && req.url === '/items') {
+      res.writeHead(307, { location: `/${'r'.repeat(15000)}` }); res.end(); return;
+    }
     const status = typeof state.mode === 'number' ? state.mode : req.url === '/login' ? 200
       : auth && (req.headers.authorization !== `Bearer ${TOKEN}` || req.headers['x-fixture-tenant'] !== 'blue') ? 401 : 200;
     const body = status >= 400 ? { auth_error: 'synthetic refusal', detail: 'must-not-be-promoted' }
@@ -206,4 +209,21 @@ test('QA learnFromResponse itself cannot construct verified auth failures', () =
     catch { continue; }
     assert.equal(result.verified_at, null);
   }
+});
+
+// Decision 0037, A8: a note learn writes is bounded by construction. A server
+// whose redirect path is 15,000 characters long cannot stop the run. (A
+// Location near 20,000 characters exceeds the HTTP client's 16 KiB header
+// limit, and learn records it as unreachable, with a short note.)
+test('QA learn finishes normally over a redirect with a very long Location path and saves a shortened note inside the limit', async t => {
+  const f = await fixture(t, { mode: 'long-redirect' });
+  const result = await run(f.root, ['learn']);
+  assert.equal(result.code, 0, result.stderr);
+  const entry = readContext(f.root).operations['GET /items'];
+  assert.equal(entry.last_learn?.status, 307, `${result.stdout.slice(0, 3000)} ${result.stderr.slice(0, 600)}`);
+  const note = entry.notes.find(text => text.startsWith('Documented as /items; server responds 307 redirecting to '));
+  assert.ok(note, JSON.stringify(entry.notes.map(text => text.slice(0, 80))));
+  assert.ok(note.length <= 8192, `${note.length} characters`);
+  assert.match(note, /\[shortened from 15001 characters\]/u);
+  assert.ok(evidence(f.root).length >= 1, 'the run kept its evidence');
 });

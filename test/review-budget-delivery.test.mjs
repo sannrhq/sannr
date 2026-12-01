@@ -13,6 +13,7 @@ import { createFixtureStack, fixtureContextFile } from './helpers/stack-fixture.
 import { CONTEXT_FILE } from '../lib/context.mjs';
 import { LAYOUT } from '../lib/layout.mjs';
 import { PRODUCT } from '../lib/brand.mjs';
+import { budgetTokens } from '../lib/budget-measure.mjs';
 
 const execute = promisify(execFile), pkg = fileURLToPath(new URL('../', import.meta.url));
 const notes = ['page size caps at 100 even when per_page asks for more', 'the cursor expires after 60 seconds of inactivity'];
@@ -58,7 +59,7 @@ async function fixture(t, { feedback = false, tempBase = tmpdir() } = {}) {
 }
 const labels = known => known.note_projection?.reviews ?? known.note_projection?.records?.map(row => row.review.label);
 
-test('300-token MCP envelopes withhold projection metadata before local or granted notes under long provenance', async t => {
+test('300-token MCP envelopes keep every local or granted note and its review label under long provenance', async t => {
   // Fix the canonical root length independently of the caller's TMPDIR. The
   // default-temp-path loopback scenario remains in cross-context.test.mjs.
   const f = await fixture(t, { tempBase: join('/', 'tmp') });
@@ -77,13 +78,12 @@ test('300-token MCP envelopes withhold projection metadata before local or grant
     t.diagnostic(`${kind}: ${text.length}/1200 characters, ${value.known?.notes?.length ?? 0} notes, ${value.known?.withheld?.note_projection ?? 0} projections withheld`);
     assert.equal(value.status, 200);
     assert.deepEqual(value.known?.notes, notes, JSON.stringify(value));
-    if (kind === 'cross') {
-      assert.equal(value.known.note_projection, undefined);
-      assert.equal(value.known.withheld.note_projection, notes.length);
-    } else assert.deepEqual(labels(value.known), ['unreviewed', 'unreviewed']);
+    // Decision 0037: the compact projection is outside the budget and never withheld.
+    assert.deepEqual(labels(value.known), ['unreviewed', 'unreviewed']);
+    assert.equal(value.known.withheld?.note_projection, undefined);
     assert.equal(value.known.withheld?.notes, undefined);
     assert.ok(value.discovery?.truncated);
-    assert.ok(text.length <= 1200, `${text.length} chars exceeds the promised 300 tokens`);
+    assert.ok(budgetTokens(value) <= 300, `${budgetTokens(value)} measured tokens exceeds the promised 300`);
     if (kind === 'cross') assert.deepEqual(value.known.from, { repo: 'billing-api', root: provider });
     else assert.equal(value.known.from, undefined);
     const full = await f.mcp({ path: `/big-${kind}` }, { API_BUDGET: '16000' });
@@ -96,7 +96,7 @@ test('300-token MCP envelopes withhold projection metadata before local or grant
   assert.equal(f.calls().length, 4);
 });
 
-test('tight MCP envelopes retain contradiction flags and count withheld labels while full read tools retain decisions', async t => {
+test('tight MCP envelopes retain contradiction flags and review labels while full read tools retain decisions', async t => {
   const f = await fixture(t);
   write(join(f.root, 'openapi.json'), { openapi: '3.0.0', info: { title: 'Fixture', version: '1' },
     paths: { '/items': { get: { responses: { 200: { description: 'ok' } } } } } });
@@ -117,10 +117,13 @@ test('tight MCP envelopes retain contradiction flags and count withheld labels w
   assert.equal(value.status, 200);
   assert.deepEqual(value.known.notes, full.active_notes);
   const noteIndex = value.known.notes.indexOf('Returns HTTP 201.');
-  assert.deepEqual(value.known.note_projection, { contradictions: [{ note_index: noteIndex, kinds: ['status'] }], details_omitted: true });
-  assert.equal(value.known.withheld.note_projection, 2);
-  assert.equal(value.known.withheld.notes, undefined);
-  assert.ok(text.length <= 1000, `${text.length} chars exceeds the promised 250 tokens`);
+  assert.deepEqual(value.known.note_projection.contradictions, [{ note_index: noteIndex, kinds: ['status'] }]);
+  assert.equal(value.known.note_projection.details_omitted, true);
+  assert.equal(value.known.note_projection.reviews.length, 2);
+  assert.equal(value.known.note_projection.reviews[noteIndex], record.review.label);
+  assert.equal(value.known.withheld?.note_projection, undefined);
+  assert.equal(value.known.withheld?.notes, undefined);
+  assert.ok(budgetTokens(value) <= 250 || value.budget_min, `${budgetTokens(value)} measured tokens exceeds the promised 250`);
   const context = await f.mcp({ operation: 'GET /items' }, {}, 'api_note_context');
   assert.equal(context.value.note_context.records.find(row => row.id === claim.note_id).review.label, record.review.label);
   assert.equal(readFileSync(fixtureContextFile(f.root), 'utf8'), saved);

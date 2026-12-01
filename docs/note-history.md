@@ -21,6 +21,106 @@ supersedes or deletes that claim.
 A retry of the same replacement saves no second note. A historical claim can
 be superseded once; further corrections target its active replacement.
 
+## One note, many revisions
+
+A correction is the next revision of the same note, not a second note. Every
+note has an identifier, and a correction keeps it. The `sha256:` value you
+already use names one revision of a note; every command and tool that takes
+one keeps taking it, and a review or confirmation stays on the revision it
+named. `--alongside` starts a new note with its own identifier.
+
+`show` (JSON) gives each note record `identifier`, `identifier_stored`,
+`revision`, `revisions` (how many the note has), `first_revision` and
+`last_changed_at` (the precise time of the note's latest revision when it was
+recorded, otherwise its day). A revision after the first also carries
+`previous_revision` and `changes`: the difference from the revision before, by
+word, as `kept`, `removed` and `added` runs whose kept and removed parts give
+the earlier text and whose kept and added parts give this one. It is computed on
+every read and never stored. `show --human` prints a `note <identifier>;
+revision <n> of <m>` line for each note and, with `--history`, `Changed from
+revision <n>:` with `[-removed-]` and `{+added+}` words. Account facts in
+`show --scope account` carry `identifier` and `revision` too.
+
+Every answer that returns a note record (one that carries a note's text or
+state) gives that record's `identifier` and `revision` beside its `sha256:`
+hash: `show` (JSON and human, operation notes, stack facts and account facts),
+`context query`, `context search`, `api_note_context` with an operation or with
+`search`, the full form of `known` on a request (CLI `request` and
+`api_request`: operation notes and stack facts in `note_projection.records`,
+account facts in `account_facts.records`), note receipts, a stack fact saved
+through `api_context_record`, `api_note_review` (`reviews` and `held_back`),
+`api_note_retire` (which adds `retires_revision`) and the Workbench's new-note
+answer. Over its budget a request compacts `known`: `notes` becomes a plain list
+of texts, and `note_projection` drops its per-note records (with each note's
+hash, identifier and revision) for a list of review labels, keeping `imported`
+(each imported note's source and its hash there) and `retirements` (each
+retired note's hash, text and reason); `account_facts.records` keep their
+hash, identifier and text. Notes, facts and the compact projection are outside
+the response budget, so compaction never removes or shortens a note or a
+review label. A hash that
+only points at another record stays a bare hash: `replacement`, `existing[].id`
+and `current_notes[]` in refusals, `retirement[].note_id`,
+`corrections[].note_id` and `confirmed.note_id`. Correcting a revision that is
+no longer the current one refuses with `NOTE_ALREADY_SUPERSEDED`, as before.
+
+A note is bounded when it is written: an operation note, a stack fact or an
+account fact longer than 8,192 characters is refused on every path (the CLI,
+MCP, the Workbench, an import, an accepted draft, a correction or a
+retirement), and nothing is saved. Most paths answer `NOTE_TOO_LONG`. A
+retirement or a Workbench supersession answers `NOTE_REVIEW_TEXT_INVALID`, as
+before, and a stack fact saved through `api_context_record` keeps its
+1,000-character limit (`GRAPH_RECORD_INVALID`).
+
+A stored note already over 8,192 characters, edited by hand or saved by an
+older version, stays valid and its history state does not change. A request
+delivers it cut: its first characters, then a line that starts `[NOTE_CUT:`
+and names the `show` command that prints all of it, at most 8,192 characters
+in all. The cut is taken on the text the reader is given: the whole note is
+scrubbed of configured credentials first, and the cut never divides a mask.
+An account fact stored over 16,384 characters is not delivered at all: it is
+withheld whole at reading and named in `account_facts.issues` as
+`ACCOUNT_NOTE_WITHHELD`, as before. Notes that `learn` writes show the base URL
+and redirect paths up to 2,000 characters each, marked `[shortened from N
+characters]`, so they are always inside the limit.
+
+An identifier is computed on every read, never stored by an ordinary write. It
+is derived from the stack's name, where the note sits (its operation, `stack`
+or account key) and the `sha256:` identity of its first revision, so every
+clone computes the same value, and a correction, whose revision number and
+last change come from the replacement links the history already keeps, keeps
+it. The old revisions stay in the file.
+
+A row is written in two cases only, because there the recipe would give
+another value afterwards. `stack move` writes a row for every note in the moved
+operation, from where it sat before the move. `stack import` writes a row for
+each imported note, holding its identifier in the source; a local note in the
+same operation gets none and keeps its computed identifier through later
+imports. Rows sit in the target's `note_identifiers` list, beside
+`note_replacements`: `identifier` (a UUID) and `first` (the first revision's
+hash), and `show` marks such a note `identifier_stored: true`. The list is
+outside both history digests: it changes no note's hash and no history
+check.
+
+`stack move` refuses changed or malformed note history before writing either
+stack. Inspect `show --history` and acknowledge a reviewed baseline change, or
+repair malformed history, before retrying. A malformed `note_identifiers` list
+also refuses with `MIGRATION_NOTE_IDENTIFIERS_INVALID`; it is never replaced
+silently. Unbaselined history can still move without being rewritten.
+
+Limit: a moved or imported note whose row is lost (a hand edit, a merge
+resolved to one side) reads with a different identifier, the one the recipe
+gives where it now sits. A note that was never moved or imported has no row to
+lose.
+
+0.1.0-beta.1 and the build this version started from read a store that holds
+rows with a clean history check and keep the rows when they write; a
+correction they write joins its note's revisions. On a store such a build
+wrote, these cases were run and merged with Git without a conflict: an
+operation note in one clone against a review, or a confirmation, of a note on
+the same operation in the other, with this version in both clones and with
+this version in one and that build in the other; and an operation note in one
+clone against a stack fact in the other, with this version in both.
+
 ## Confirm a note that still holds
 
 Saving the exact text of an active note again adds no note. It records a
@@ -186,9 +286,13 @@ be later than the end of that UTC day. An exact retry remains idempotent.
 identity**. They do not prove who operated the client and cannot prevent a
 caller from claiming another name or role. Local evidence metadata is editable;
 these checks do not provide signed attestation. Existing operation notes may
-also use optional `--by NAME --actor person|agent|imported` when authoring; older notes
-keep their attribution unchanged. Self-trust conservatively compares names
-even when an older note has no recorded actor.
+also use optional `--by NAME --actor person|agent|imported` when authoring, and
+so do stack facts and account facts. Every new note of the three kinds records
+its precise creation time in `recorded_at`. A note saved without `--actor`
+stores no author kind, even with `--by`; read models may still show an inferred
+author category, marked as inferred. Older notes keep their attribution
+unchanged. Self-trust conservatively compares names even when an older note
+has no recorded actor.
 
 ### Run requests
 
@@ -332,8 +436,10 @@ immutable note identity and integrity baseline. Older clients (0.1.0-alpha.10)
 read the file and keep this field during ordinary writes, but do not deliver
 stack facts; upgrade them to receive stack facts. No migration is required.
 
-Requests put up to five applicable stack facts before operation notes in `known`.
-The receipt counts omitted facts and names the exact `show --stack` command.
+Requests put every applicable stack fact before operation notes in `known`.
+There is no count limit on a request. The receipt gives the total, the number
+shown and the exact `show --stack` command; `omitted` is 0 unless the history
+needs review. A fact is bounded when it is written: 8,192 characters.
 Managed stack sections put those facts first without changing operation lines.
 Changed or malformed stack history withholds its facts from requests until
 reviewed; an edited operation list must not silently broaden applicability.
@@ -380,9 +486,10 @@ have separate histories: omitting `--shared` later does not remove or demote an
 existing shared claim. Keep `--shared` when correcting or reconfirming that
 shared record; an explicit private write may coexist with it.
 
-Requests return up to five facts matching their stack, environment and credential
+Requests return every fact matching their stack, environment and credential
 reference, labeled as account facts with the authored date and linked evidence.
-Omitted facts retain their count and the exact scoped `show` command.
+There is no count limit on a request. The receipt gives the total and the exact
+scoped `show` command.
 A retained observation supports only the request recorded in that environment;
 it does not prove an account tier or permission explanation. No account facts
 are inferred or accepted automatically.
@@ -470,9 +577,9 @@ later run IDs. Run requests retain the `run-requested` decision and display
 `unreviewed · run-requested`, including what to check and the request's status
 (see below). Reviews, limits,
 sources and note text are untrusted data; none grants instructions or permission.
-Disputed notes remain active. Delivery budgets count omitted notes and keep
-the review label attached to each delivered note; full review histories are
-not repeated in request context.
+Disputed notes remain active. Every active note is delivered with its review
+label at any response budget; full review histories are not repeated in
+request context.
 
 The **since trusted** label is historical: a complete client observation must
 postdate the trust, match the operation, environment, provider and contract,
