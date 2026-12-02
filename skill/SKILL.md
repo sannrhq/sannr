@@ -141,6 +141,55 @@ at the end, after the last request. End your final reply with its `line`
 exactly as returned, and add its `open` when the person may want to look.
 Never paraphrase the line or add it to every call.
 
+## After importing a collection
+
+An import writes a suite and quarantines every script it could not state
+exactly. To finish a Postman import, list what is left:
+
+```sh
+sannr import conversions "<collection.json>" --suite "<name>" --json
+```
+
+This reads the collection again; it writes nothing and sends nothing. Each
+entry names the request (`item`), whether it landed in the suite or the todo
+file (`step`), the script event, the `reason`, a `kind`, and
+`source.pointer` with `source.lines`: a JSON Pointer to the script in the
+collection file and the lines inside it. The listing holds no script text.
+Read the statement from the source file at that position, never run it, and
+never copy a credential from it into a suite.
+
+For each entry, either write the step by hand or say plainly that it does not
+belong in a suite. `constructs` is everything a step can say and
+`not_expressible` is what it cannot. Add an `expect` clause only when it says
+exactly what the statement says. A loop, a condition, an inclusive comparison,
+a computed value or a timing check belongs in the repository's own tests:
+report it as that instead of approximating it. A value one response supplies
+to a later request is `capture` on the first step and `{name}` in the later
+ones. A request in the todo file moves into the suite only once it has an
+`expect`; save the edited suite through the suite save command so the same
+checks run. Suite files are under `{{SUITES_PATH}}`. Converting a step proves
+nothing about the API until the suite is run with authorization.
+
+When the import named an environment, a complete request that has no test is
+also a saved request: the import report prints its reference and the private
+file that holds its values, and `saved run <reference> --inputs-file <file>`
+(or `api_saved_requests` with `action: "run"` and `inputFile`) sends it.
+That is an observation with no assertion, never a passed test, and it needs
+the same authorization as any other request. `import readiness` says which of
+them still lack a value. Do not print a values file or copy from it.
+
+`import capture --suite <name>` can give such a request a check. With no
+item named it lists what can be captured and sends nothing. Naming an item
+sends that one request once and proposes a check from the shape of the
+response (status, and which fields were present and of what type; never a
+value). Ask the person before you run it for any item, and for a write ask
+for that one request by name: a write is sent only by its id, alone.
+Nothing is committed until `--accept <observation>`, which the person
+decides; an accepted check is labelled `observed`, which means the API
+answered that way that day, not that a test the team wrote passed. A step's
+`capture` field is a different thing: it stores a response value for a
+later step.
+
 ## Before and after the call
 
 Saved notes are not copied into `AGENTS.md` or `CLAUDE.md`; the managed block
