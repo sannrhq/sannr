@@ -283,8 +283,10 @@ test('Requests receive only their operation code locations, capped and disabled 
   t.diagnostic(`known.code: ${Buffer.byteLength(JSON.stringify(result.known.code))} UTF-8 bytes; complete envelope: ${Buffer.byteLength(JSON.stringify(result))} UTF-8 bytes`);
   assert.equal((await call('/unrelated')).known?.code, undefined);
   for (let n = 0; n < 7; n++) rmSync(join(f.root, `consumer-beta-${n}.mjs`));
-  assert.deepEqual((await call('/users')).known.code.remembered, ['old-url-helper.mjs'],
-    'the same MCP process notices removal and retains the honest historical fallback');
+  // The stored source_file was chosen by name at setup; it is never a code
+  // location, so with no call left the request has no known.code.
+  assert.equal((await call('/users')).known?.code, undefined,
+    'the same MCP process notices removal and does not fall back to the stored file');
   writeFileSync(join(f.root, 'new-beta-call.mjs'), `fetch(${JSON.stringify(`${f.servers.beta.baseUrl}/users`)});\n`);
   const refreshed = await call('/users');
   assert.deepEqual(refreshed.known.code.called_from, ['new-beta-call.mjs:1']);

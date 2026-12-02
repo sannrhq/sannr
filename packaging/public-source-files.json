@@ -620,6 +620,7 @@
     "test/setup-provider-capture-qa.test.mjs",
     "test/show-observations.test.mjs",
     "test/skill-documentation.test.mjs",
+    "test/source-hint.test.mjs",
     "test/source-mapping.test.mjs",
     "test/source-scan.test.mjs",
     "test/spec-parse.test.mjs",
