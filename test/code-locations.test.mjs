@@ -96,7 +96,7 @@ test('an outbound call needs a unique stack and the configured mounted operation
   assert.equal(ambiguous.stacks.other.operations['GET /invoices'].called_from.length, 0);
 });
 
-test('remembered missing sources and secret-shaped paths remain visible without revealing values or changing knowledge', t => {
+test('a stored source_file is never a code location, and secret-shaped paths stay withheld without changing knowledge', t => {
   const root = project(t), secret = `sk_live_${'x'.repeat(32)}`;
   write(root, 'contracts/spec.json', contract('Files', ['/missing', '/secret', '/existing']));
   createFixtureStack(root, { name: 'files', contract: 'contracts/spec.json' });
@@ -109,18 +109,23 @@ test('remembered missing sources and secret-shaped paths remain visible without 
     'GET /existing': { source_file: 'src/existing.mjs', notes: [] },
   } });
   const before = readFileSync(file, 'utf8'), model = codeLocations(root);
-  assert.equal(model.stacks.files.operations['GET /missing'].defined_in[0].state, 'not-found');
-  assert.equal(model.stacks.files.operations['GET /existing'].defined_in[0].state, 'remembered');
+  // The file chosen by name at setup is not a place the scan found, present or not.
+  assert.deepEqual(model.stacks.files.operations['GET /missing'].defined_in, []);
+  assert.deepEqual(model.stacks.files.operations['GET /existing'].defined_in, []);
+  assert.deepEqual(model.unmatched.operations.filter(row => row.stack === 'files').map(row => [row.operation, row.reason]),
+    [['GET /missing', 'no-current-code-location']]);
+  assert.equal(model.stacks.files.summary.defined_locations, 0);
   assert.equal(model.stacks.files.operations['GET /secret'].called_from[0].file, 'withheld');
   assert.equal(model.summary.withheld_paths, 1);
   assert.equal(model.stacks.files.summary.withheld_paths, 1, 'one withheld file counts once across its references and requests');
-  assert.deepEqual(model.stacks.files.operations['GET /secret'].defined_in, [], 'a current withheld source does not become a duplicate remembered location');
+  assert.deepEqual(model.stacks.files.operations['GET /secret'].defined_in, [], 'a stored withheld source adds no location');
   assert.ok(!JSON.stringify(model).includes(secret));
   assert.equal(readFileSync(file, 'utf8'), before);
   const shown = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/cli.mjs', import.meta.url)),
     'show', '--stack', 'files', 'GET /secret', '--json'], { cwd: root, env: process.env, encoding: 'utf8' });
   assert.equal(shown.status, 0, shown.stderr + shown.stdout);
   assert.ok(!shown.stdout.includes(secret), 'show withholds the source path from both its legacy fields and code section');
+  assert.equal(JSON.parse(shown.stdout).source_file, 'withheld', 'show --json keeps the stored field, withheld when unsafe');
   write(root, 'src/solo.mjs', 'app.get("/unbound", handler);\n');
   assert.ok(codeLocations(root).unmatched.routes.some(value => value.path === '/unbound'));
 });

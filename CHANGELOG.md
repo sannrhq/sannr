@@ -10,6 +10,18 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
 
 ## [Unreleased]
 
+- A file is named as where an operation is defined or called only when the
+  current source scan found it there. The file setup picks by name for each
+  operation (`source_file`) is no longer shown as a code location: `show`,
+  `map`, `view`, a request's `known.code`, the survey and the Workbench Map,
+  operation view and prompts drop it, and `known.code` no longer has
+  `remembered` or `not_found` keys. `show --human` says in one line when the
+  scan found no location. `init`, `connect`, `stack add` and `stack import` now
+  store that hint only for a stack this repository serves, and prefer the file
+  where the scan found the definition; every other stack stores `null`. A
+  store written by an earlier build keeps its hints. See
+  [docs/discovery.md](docs/discovery.md#where-an-api-lives-in-code).
+
 - Saved notes are no longer cut or withheld to fit the response budget. Every
   request, refusal and batch refusal delivers each applicable note whole, with
   its review label, at any `API_BUDGET`. The budget now counts the envelope
