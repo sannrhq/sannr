@@ -127,6 +127,19 @@ test('N1-09 an imported stack keeps its source origin and note identifiers; a re
 
 const CONTRACT = { openapi: '3.0.0', info: { title: 'Pets API', version: '1' }, servers: [{ url: 'https://pets.example.test' }],
   paths: { '/pets': { get: { responses: { 200: { description: 'ok' } } } } } };
+// Synthetic Postman exports for the import paths: one checked request, and
+// environments that each give a loopback base URL.
+const POSTMAN_SCHEMA = 'https://schema.getpostman.com/json/collection/v2.1.0/collection.json';
+const postmanCheck = { listen: 'test', script: { type: 'text/javascript', exec: ['pm.test("ok", function () { pm.response.to.have.status(200); });'] } };
+const postmanCollection = raw => ({ info: { name: 'Orders', schema: POSTMAN_SCHEMA }, item: [{ name: 'Health', request: { method: 'GET', url: { raw } }, event: [postmanCheck] }] });
+const postmanEnvironment = (name, baseUrl) => ({ id: '00000000-0000-4000-8000-000000000001', name, values: [{ key: 'baseUrl', value: baseUrl, type: 'default', enabled: true }],
+  _postman_variable_scope: 'environment', _postman_exported_using: 'Postman/11.0.0' });
+const withPostmanExports = root => {
+  writeFileSync(join(root, 'orders.postman_collection.json'), JSON.stringify(postmanCollection('{{baseUrl}}/health')));
+  writeFileSync(join(root, 'orders-host.postman_collection.json'), JSON.stringify(postmanCollection('http://127.0.0.1:4010/health')));
+  writeFileSync(join(root, 'dev.postman_environment.json'), JSON.stringify(postmanEnvironment('Dev', 'http://127.0.0.1:4010')));
+  writeFileSync(join(root, 'staging.postman_environment.json'), JSON.stringify(postmanEnvironment('Staging', 'http://127.0.0.1:4011')));
+};
 const ownStacks = async (s, root) => Object.fromEntries(Object.entries(await origins(s, root)).filter(([name]) => name !== FEEDBACK_STACK_NAME));
 // No stack folder holds an origin file.
 const originFiles = root => {
@@ -154,8 +167,44 @@ test('every path that creates a stack gives it a random origin', async t => {
     await created('connect-detected', withCall, ['connect']),
     await created('init-contract', withContract, ['init', '--contract', 'openapi.json']),
     await created('start-contract', withContract, ['start', '--contract', 'openapi.json']),
+    await created('import-environment-file', withPostmanExports, ['import', 'orders.postman_collection.json', '--environment-file', 'dev.postman_environment.json']),
+    await created('import-environment-name', withPostmanExports, ['import', 'orders-host.postman_collection.json', '--environment-name', 'dev']),
   ];
   assert.equal(new Set(values).size, values.length, 'every new stack has its own origin');
+});
+
+// An import of Postman environments creates a stack when it finds none under
+// the name, and changes one when it does. Only the first is a creation.
+test('an import of Postman environments says it wrote the origin of a stack it creates, and leaves the origin of a stack that already exists as it is', async t => {
+  const s = scratch(t);
+  const wrote = (output, file) => output.split('\n').includes(`wrote ${LAYOUT.collection}/orders/${file}`);
+  const importing = (...more) => ['import', 'orders.postman_collection.json', '--environment-file', 'dev.postman_environment.json', ...more];
+
+  const fresh = repository(s, 'fresh'); withPostmanExports(fresh);
+  const first = await cli(s, fresh, importing());
+  assert.ok(wrote(first, 'stack.json') && wrote(first, 'origin.json'), first);
+  const { orders: origin } = await ownStacks(s, fresh);
+  assert.match(origin, UUID); assert.equal(origin[14], '4', 'random');
+  const later = await cli(s, fresh, importing('--environment-file', 'staging.postman_environment.json'));
+  assert.ok(wrote(later, 'stack.json') && !wrote(later, 'origin.json'), later);
+  assert.deepEqual(await ownStacks(s, fresh), { orders: origin }, 'a later import that changes the stack keeps its origin');
+
+  // A stack as an earlier version leaves it: no origin.json.
+  const older = repository(s, 'older'); withPostmanExports(older);
+  await cli(s, older, ['stack', 'add', 'orders', '--base-url', 'http://127.0.0.1:4013']);
+  unlinkSync(originFile(older, 'orders'));
+  const changed = await cli(s, older, importing('--stack', 'orders'));
+  assert.ok(wrote(changed, 'stack.json') && !wrote(changed, 'origin.json'), changed);
+  assert.deepEqual(await ownStacks(s, older), { orders: null });
+  assert.deepEqual(originFiles(older), []);
+
+  // A stack that has an origin keeps the one it has.
+  const added = repository(s, 'added'); withPostmanExports(added);
+  await cli(s, added, ['stack', 'add', 'orders', '--base-url', 'http://127.0.0.1:4013']);
+  const { orders: kept } = await ownStacks(s, added);
+  const into = await cli(s, added, importing('--stack', 'orders'));
+  assert.ok(wrote(into, 'stack.json') && !wrote(into, 'origin.json'), into);
+  assert.deepEqual(await ownStacks(s, added), { orders: kept });
 });
 
 test('a stack created before this version keeps no origin through every kind of write by this version', async t => {

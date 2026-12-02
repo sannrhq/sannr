@@ -88,7 +88,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
   import` carries the source's origin and its notes' identifiers. A stack
   created before this version, or migrated from an older layout, has none and
   keeps none (`null`); no command gives it one. Earlier versions ignore the
-  file. See [stacks](docs/stacks.md).
+  file. An `import` of Postman environments that creates a stack gives it an
+  origin and says it wrote the file; one that changes a stack that already
+  exists leaves its origin as it is. See [stacks](docs/stacks.md).
 - Three fixes from using the client in a real project. One damaged operation
   history no longer fails reads and captures for the stack's other operations:
   queries leave the entry out and name it, `doctor` and feedback report it,
@@ -414,6 +416,227 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
   receipt lists each environment's hosts, credential variable names and
   production flag; every named contract must be one `stack add --contract`
   accepts, with an allowed file name. See `docs/stacks.md`.
+- An imported request whose raw body is empty is a request with no body.
+  Postman writes `"body": {"mode": "raw", "raw": ""}` for a request that
+  sends none, and the importer refused it as an unsupported body
+  (`IMPORT_REQUEST_BODY_UNSUPPORTED`), so it was neither a suite step nor a
+  saved request. It is now what the same request without the field is, and
+  is sent with no body. A raw body of white space or of text that is not
+  JSON is still left for a person. The same holds for an empty body block in
+  a Bruno source.
+- `export postman --suite` gives back the host a collection itself held. A
+  collection that spells out one host, in its request URLs or in a collection
+  variable, and is imported with `--environment-name` or `--environment-file`
+  was exported with its requests under `{{baseUrl}}` and no value, so the
+  same file imported into a fresh project found no host. The base URL
+  variable now has that host as its value when the import recorded that the
+  environment's base URL came from the collection and the environment in
+  `stack.json` still holds it. Requests stay `{{baseUrl}}<path>`. A host that
+  came from an environment file or a globals file is never written, and
+  neither is one the stack was pointed at by hand; in every such case the
+  file is what it was before and `report.base_url_variable.value` gives the
+  reason. A request the collection gave no host is never written under a
+  variable that carries one: it is left out and named. `export postman
+  --saved` is unchanged.
+- An import with environments (`--environment-file` or `--environment-name`)
+  attaches a request to an environment's base URL only where the collection
+  ties it there: its URL names the host that became the base URL, or opens
+  with the base URL variable. A request with no host of its own (a path
+  only, a bare word, an empty URL, or, beside a spelled-out host, a variable
+  nothing gives a value) stays in the todo file with
+  `IMPORT_REQUEST_HOST_UNKNOWN`, with a test or without, and is neither a
+  suite step nor a saved request. Before, such a request with a test became
+  a step, and `suite run` sent it to the environment's base URL with the
+  environment's credential. Give its URL a host, or open it with a variable
+  an environment file defines, to make it runnable. The import report no
+  longer tells a person to add a check to such an entry. An import with no
+  environment, a request that names another host and one that opens with
+  another variable are unchanged.
+- The same rule where an import with environments takes no base URL (no URL
+  names a host, and no supplied file defines a variable the URLs open with):
+  a request is tied to the stack's base URL only when its URL opens with the
+  one variable the collection's URLs open with (`{{baseUrl}}`, or a name the
+  collection or a supplied file declares). A path only, a bare word and
+  a request with no URL stay in the todo file with
+  `IMPORT_REQUEST_HOST_UNKNOWN`; where the URLs open with no variable, or
+  with more than one, no request is tied and an import with nothing runnable
+  is refused with `SUITE_EMPTY`. Before, each such request with a test
+  became a step, and in a project whose stack already had an environment
+  `suite run` sent it to that base URL with the environment's credential.
+  The rule reads the collection and the flags, so the import gives the same
+  steps whatever stack the project has. `host_unknown` in the record lists
+  the requests given the code, and no longer the tied ones.
+- An import with environments records, for each environment, where its base
+  URL came from (`collection`, `environment` or `globals`) and a SHA-256 of
+  it, as `base_url` in `<suite>.environment-facts.json`, and under
+  `host_unknown` the ids of the requests that have no host from it. The URL
+  is not added to the record. A record from an earlier version has neither;
+  import the collection again to get the host back on export.
+- `import capture --suite <name>` turns an imported request that has no test
+  into a checked suite step, on the operator's word, in two steps. Observing
+  sends one named request once (or every read with `--reads`; a write only by
+  its id and alone) and proposes a check from the shape of the response: the
+  status, and for a JSON object which fields were present and of what type,
+  to three levels and 25 clauses, with no value of the response. Only private
+  files are written. `--accept <observation>` sends nothing and writes the
+  step with its check labelled `observed`; `--discard` drops the proposal.
+  Only a request the import saved, whose todo entry is unchanged and that
+  holds no undefined variable, is ever sent. A default environment marked
+  production is used only when `--env` names it.
+- `observed` is a third value of `assertion_provenance`, beside `translated`
+  and `inferred`. An observed check never becomes an imported test claim. It
+  survives a new import while the source request is unchanged, is exported
+  as a test whose name begins `Observed by Sannr: `, and is read back as
+  observed. The import report and `import readiness` count observed checks
+  apart, and say how many requests can be captured.
+- An import that ends with no checked request removes a suite file of its
+  name only when an import or an accepted capture wrote exactly that file,
+  by the digest each now records in the manifest (`suite_sha256`), and says
+  so. A suite file a person saved or changed is left byte for byte, and the
+  report says it is there and which requests back in the todo file are
+  still steps in it.
+- The import report names each request that the collection gives no
+  credential at all and that will be sent with the environment's credential,
+  as a saved request or as a suite step, where Postman sends it with none
+  (`credential_not_in_collection`). What is sent is unchanged.
+- A Postman path variable (`/orders/:orderId` with a value under the URL's
+  `variable` list) is now imported as Postman sends it. Before, the importer
+  did not read it: a step kept `:orderId` in its path, a run sent that text,
+  and the step passed when the server answered 200. Now the value takes the
+  segment's place; a value that is one `{{variable}}` makes the segment that
+  variable; with no value the request is not a step and waits for a value. A
+  value that would have to be encoded is not guessed at, and the request
+  stays in the todo file. A collection with no such segment imports to the
+  same bytes as before.
+- A Postman request with no test can now be sent after an import. When the
+  import names an environment, each complete request of the todo file (one
+  that lacks only a check, or the value of a variable) is also written as a
+  saved request under `.sannr/requests/<suite>/`, with the values the
+  collection gave it in a private file,
+  `.sannr/stacks/<stack>/local/requests/<reference>.inputs.json`, which Git
+  ignores. The report prints one command that sends one
+  (`saved run <reference> --inputs-file <file>`); sending is an observation
+  and runs no assertion. The document holds no value, and no variable value
+  or secret-shaped value is written to a committed file. A request that
+  cannot be written stays in the todo file with a code (another host, another
+  credential, an unsupported body, a refused header, a limit of the
+  saved-request format). The todo file itself is unchanged.
+- `import --environment-name <name>` names an environment when there is no
+  Postman environment export to pass, for a collection that spells out its
+  host: the host most requests name becomes the base URL, under the same
+  production rule as `--environment-file`. `--requests-environment <name>`
+  chooses the environment the saved requests are bound to.
+- A Postman collection with no test at all now imports, with exit 0, when an
+  environment is named and at least one request can be saved: it leaves the
+  stack, the todo file, the saved requests and no suite file. Without an
+  environment it is `SUITE_EMPTY` as before, and its report now says how many
+  requests could be saved and with which flags.
+- Importing again leaves a saved request a person changed or renamed as it
+  is, never rewrites a value in a values file, and deletes nothing; a saved
+  request whose source is gone or has become a step is named with the command
+  that removes it.
+- `import readiness` also reports the saved requests an import wrote: how
+  many are ready and, for the others, the names of the missing inputs. It no
+  longer counts a step marked as sending no credential as ready on an
+  environment that holds a reference; the run refuses such a step.
+- `export postman --suite` also writes the complete requests an import left
+  in its todo file, with no test, in the collection's original order, and
+  names the ones it does not write. It works for an import that left no suite
+  file. The provenance manifest of a Postman import records the order of the
+  requests and which are complete.
+- `export postman` writes a Postman Collection v2.1 file from a saved suite
+  (`--suite <name>`) or from one stack's saved requests (`--saved <stack>`),
+  to `--out <file>`. Requests sit on a base URL variable: `{{baseUrl}}`, or for
+  a suite the name an import with environment files recorded, so a team whose
+  Postman environments define `apiRoot` gets `{{apiRoot}}`; a recorded name
+  that is refused falls back to `{{baseUrl}}` and the report says why.
+  Placeholders and typed inputs become collection variables with no value; a
+  credential reference (a step's own, else its stack environment's from
+  committed `stack.json`) becomes a variable name inside an auth block. The
+  stack environment's reference is the collection's block and a request
+  carries a block only where it differs, so importing the exported file with
+  the same environment files leaves the stack's environments as they were,
+  with one credential or several. Assertions become `pm.test` scripts in the
+  forms the importer reads back. The report names every item left out or
+  written with a loss, with the reason. The command sends nothing, reads no
+  evidence or environment value, refuses to replace a file without
+  `--overwrite`, and refuses destinations through a link, outside the project
+  or inside `.sannr/`.
+- `import --environment-file` now says in words when it would remove or
+  replace the credential reference an environment already holds: the
+  reference that goes, the one that comes, and how many of the suite's steps
+  would then name a reference the environment does not hold. The dry run and
+  the real import print it before anything is written, and the report carries
+  it as `credential_reference` on the environment's entry. What an import
+  writes is unchanged.
+- `import --environment-file <postman-environment.json>` (repeatable) turns a
+  team's Postman environment exports into the stack's environments. The base
+  URL and the credential reference go to `stack.json`. A variable Postman
+  types `default` goes by name onto the environment's `localVariables` and
+  into a private file, `.sannr/stacks/<stack>/local/<environment>.env`,
+  which the environment's `envFile` points at and Git ignores; a variable
+  typed secret, untyped or disabled is named in a comment there and is not
+  listed. The plan is printed before anything is written. An environment
+  with no non-production sign in its host is written as production and
+  reported for confirmation (`--production`, `--not-production`); an
+  environment changed by hand is left alone unless `--replace-edited` names
+  it; a filled-in line of the private file is never rewritten. A later import
+  manages `localVariables` name by name: it keeps a name added by hand,
+  leaves one taken off by hand off, and takes a name the export types secret
+  off the list. `--copy-plain-values` copies values Postman types `default`,
+  that neither read nor look like a credential, into the private file only.
+  New read command `import readiness [--suite <name>] [--json]` says per
+  environment which names are set, missing or withheld and which requests
+  that blocks, without the source files. The report gains `environments` and
+  `environment.base_url_variable`. See "Postman environments" in
+  `docs/imports.md`.
+- New per-environment key `localVariables` in `stack.json`: a list of names.
+  A `{name}` placeholder in a stack request may take its value from a line
+  of the environment's local `envFile` only when that list names it, after
+  captures and the committed `variables`. Without the key, with an empty
+  list or for an unlisted name, no line is offered, for any `envFile`. A
+  listed line is still not offered when a credential reference uses its
+  name, when the name reads like a credential or when the value has a
+  credential's shape. A step that was refused only because no value was
+  known now runs when a listed line supplies one; a step whose placeholder
+  nothing defines is refused with `UNRESOLVED_PLACEHOLDER` as before. A
+  release that does not know the key refuses a stack that uses it with
+  `STACK_KEY_UNKNOWN`. See "The local file" in `docs/stacks.md`.
+- `import` names a credential reference after the variable a Postman auth
+  block holds: `{{ORDERS_TOKEN}}` imports as `bearer:ORDERS_TOKEN` instead of
+  `bearer:POSTMAN_BEARER_TOKEN`, and an API key value the same way. Other
+  spellings are rewritten to an upper-case environment-variable name
+  (`{{accessToken}}` becomes `ACCESS_TOKEN`) and reported under
+  `credential_references`. A literal credential is still omitted and keeps the
+  generic reference. An import of a collection whose auth block names a
+  variable therefore writes a different reference than before; set that
+  variable instead of the generic one. See "Credential reference names" in
+  `docs/imports.md`.
+- New read command `import conversions <collection> [--suite <name>] [--json]`
+  lists every script an import quarantined: the request, the event, the
+  reason, a kind, and a JSON Pointer with a line range into the source file,
+  plus the constructs a suite has and what no suite step can say. It writes
+  nothing, runs no script and never prints script text. Postman v2.1 and v3
+  only. The installed request skill tells a coding agent how to work through
+  the list. See "Converting what an import left" in `docs/imports.md`.
+- `import` chains Postman requests where it is exact. A test statement that
+  stores one response field in a variable (`pm.collectionVariables.set("id",
+  pm.response.json().id)`) becomes `capture` on that step, and later requests
+  that use `{{id}}` take `{id}`. It applies only when no other script in the
+  collection could change the variable, every storing request is runnable and
+  nothing credential-shaped is involved; otherwise both requests import as
+  before. The report gains `chains` and `counts.chained_variables` when a
+  chain is made, and `translateTests` returns the recognized writes as
+  `captures`. See "Chained requests" in `docs/imports.md`.
+- `import` translates more of a Postman test script, only where the suite
+  clause is exactly the statement: a type followed by `not.empty`,
+  `lengthOf.at.least(1)` or `lengthOf(n)` becomes one clause that carries the
+  type and the check together (`{"type": "array", "not_equals": []}`), also
+  when an earlier statement of the same test asserted the type. Inclusive
+  comparisons, emptiness with no known type and response-time checks are now
+  quarantined with a reason that names the form, and a refused assertion no
+  longer stops the statements after it from translating. See "Postman
+  assertion coverage" in `docs/imports.md`.
 
 ## [0.1.0-beta.2] - 2026-11-06
 
