@@ -93,3 +93,13 @@ export function withFixtureProjection(root, fn) {
   if (existsSync(file)) writeFileSync(legacy, readFileSync(file));
   return result;
 }
+
+// A named stack whose generated contract holds `count` GET operations, in
+// contract order. `path(index)` names each one; the default is short.
+export function createSizedStack(root, name, count, { path = index => `/${name}/items-${index}` } = {}) {
+  const paths = {};
+  for (let index = 0; index < count; index++) paths[path(index)] = { get: { responses: { 200: { description: 'ok' } } } };
+  writeFileSync(join(root, `${name}.openapi.json`), JSON.stringify({ openapi: '3.0.3', info: { title: `${name} fixture`, version: '1' }, paths }));
+  createFixtureStack(root, { name, contract: `${name}.openapi.json` });
+  return Object.keys(paths).map(item => `GET ${item}`);
+}
