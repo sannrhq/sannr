@@ -71,6 +71,9 @@ test('GraphQL refuses an empty selection set before sending, with and without a 
   for (const document of ['{ }', 'query Device($id: ID!) { device(id: $id) { } }'])
     for (const [overrides, options] of [[{}, {}], [{ schema: 'schema.graphql' }, { root }]])
       await assert.rejects(prepareGraphql(gql({ document, ...overrides }), options), { code: 'GRAPHQL_DOCUMENT_INVALID' });
+  // The same grammar in a local schema file: refused as an invalid schema, as on 17.0.2.
+  writeFileSync(join(root, 'empty-selection.graphql'), `${SDL} { }`);
+  await assert.rejects(prepareGraphql(gql({ schema: 'empty-selection.graphql' }), { root }), { code: 'GRAPHQL_SCHEMA_INVALID' });
 });
 
 test('GraphQL validates SDL and variables locally without retaining scalar values', async t => {
