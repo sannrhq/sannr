@@ -99,8 +99,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
   created before this version, or migrated from an older layout, has none and
   keeps none (`null`); no command gives it one. Earlier versions ignore the
   file. An `import` of Postman environments that creates a stack gives it an
-  origin and says it wrote the file; one that changes a stack that already
-  exists leaves its origin as it is. See [stacks](docs/stacks.md).
+  origin and an empty knowledge file, so a note can be saved on it at once,
+  and says it wrote both; one that changes a stack that already exists leaves
+  its origin as it is and writes no knowledge file. See
+  [stacks](docs/stacks.md).
 - Three fixes from using the client in a real project. One damaged operation
   history no longer fails reads and captures for the stack's other operations:
   queries leave the entry out and name it, `doctor` and feedback report it,
