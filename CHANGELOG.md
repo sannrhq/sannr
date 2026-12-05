@@ -10,6 +10,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
 
 ## [Unreleased]
 
+- The optional GraphQL adapter now pins `graphql` 17.1.0, and the optional
+  WebSocket adapter, used for GraphQL subscriptions, pins `ws` 8.23.1, with the
+  hash catalog regenerated so both adapters still load. `graphql` 17.1.0 parses
+  an empty selection set (`{ }`) by default; a document that holds one is still
+  refused `GRAPHQL_DOCUMENT_INVALID` before anything is sent, as before.
+  Upstream in `ws`: automatic pongs are bounded, malformed window-bits and
+  version values are refused, and a frame's first two bytes are read without a
+  copy.
+
 - A file is named as where an operation is defined or called only when the
   current source scan found it there. The file setup picks by name for each
   operation (`source_file`) is no longer shown as a code location: `show`,
