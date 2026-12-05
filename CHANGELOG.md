@@ -31,6 +31,16 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
   store written by an earlier build keeps its hints. See
   [docs/discovery.md](docs/discovery.md#where-an-api-lives-in-code).
 
+- The Workbench's Request view lists each stack's own operations. Before, all
+  stacks shared one bound of 500 operation rows, taken in stack name order, so
+  in a large repository the last stacks listed none and the page said they had
+  no operations. Each stack's list is now read when the stack is shown, up to
+  500 rows of its own, and the `snapshot` action carries each stack's
+  `operations_total` without rows. The page calls a stack empty only when it
+  holds no operations. A list that is cut short says how many of how many it
+  shows, and that **Another endpoint** opens one that is not shown. While a
+  stack's rows are read the list says so, and a failed read says the
+  operations could not be read. See `docs/workbench.md`.
 - Saved notes are no longer cut or withheld to fit the response budget. Every
   request, refusal and batch refusal delivers each applicable note whole, with
   its review label, at any `API_BUDGET`. The budget now counts the envelope

@@ -251,11 +251,22 @@ curl or an SDK.
 Send a request by hand, change a value and send it again, then save it for
 reuse. Three columns, resized like the Workbench view's.
 
-- **Left: what you can send.** Stack chips, the stack's environments
-  (production ones are marked), the saved requests for the stack, and its
-  operations with the same squares as Activity. **Another endpoint** takes a
-  method and a path; with a contract bound, the path must be one the contract
-  declares.
+- **Left: what you can send.** Stack chips, each with the stack's number of
+  operations, the stack's environments (production ones are marked), the saved
+  requests for the stack, and its operations with the same squares as
+  Activity. **Another endpoint** takes a method and a path; with a contract
+  bound, the path must be one the contract declares.
+
+  Each stack's list is read when you choose the stack, and again whenever the
+  page reads the stacks again, such as after a send. It shows the stack's
+  first 500 operations, whatever the other stacks hold. A list can be cut
+  shorter to fit the page's read size, and an operation name longer than
+  2,048 bytes is never listed. When a list is cut, a line says how many of
+  the stack's operations it shows and how many the stack holds, and that
+  **Another endpoint** opens one that is not shown. Only a stack with no
+  operations is called empty. While the list is read it says so; if the read
+  fails, it says the operations could not be read, and **Another endpoint**
+  still works.
 - **Middle: the request.** Choosing an operation builds a draft from the
   current contract: its structure and required fields, never examples, defaults
   or credential values. Building a draft sends nothing. Each field shows where
