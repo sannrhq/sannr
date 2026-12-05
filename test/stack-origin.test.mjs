@@ -211,10 +211,13 @@ test('an import of Postman environments says it wrote the knowledge file of a st
   const again = await cli(s, fresh, [...importing, '--environment-file', 'staging.postman_environment.json']);
   assert.ok(!again.split('\n').includes(`wrote ${LAYOUT.collection}/orders/${CONTEXT_BASENAME}`), again);
   assert.deepEqual(readFileSync(knowledge(fresh)), bytes);
-  // A stack that exists with no knowledge file gets none from an import.
-  unlinkSync(knowledge(fresh));
-  await cli(s, fresh, [...importing, '--environment-file', 'staging.postman_environment.json']);
-  assert.equal(existsSync(knowledge(fresh)), false);
+  // A stack that exists with no knowledge file gets none from an import that changes it.
+  const bare = repository(s, 'bare'); withPostmanExports(bare);
+  await cli(s, bare, importing);
+  unlinkSync(knowledge(bare));
+  const changing = await cli(s, bare, [...importing, '--environment-file', 'staging.postman_environment.json']);
+  assert.ok(changing.split('\n').includes(`wrote ${LAYOUT.collection}/orders/stack.json`), changing);
+  assert.equal(existsSync(knowledge(bare)), false);
 });
 
 // An import of Postman environments creates a stack when it finds none under
