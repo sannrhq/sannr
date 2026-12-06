@@ -724,13 +724,20 @@ function cmdStack(argv) {
     if (created.scope.config.contract) {
       const inventory = inventoryContext(root, { contractPath: created.scope.config.contract });
       if (inventory.error) die(inventory.error.code, inventory.error.message, inventory.error.next);
-    } else saveContext(root, emptyContext({ name: created.document.title, contractPath: null, contractDigest: null }));
+    } else saveEmptyStackKnowledge(root, created.scope, created.document.title);
   });
   const pointers = refreshStackPointers(root, () => created.scope);
   const report = { stack: created.stack, wrote: created.stackFile, context: created.contextFile, files: created.created, pointers };
   console.log(argv.includes('--json') ? JSON.stringify(report, null, 2)
     : `${created.stack}: ${created.stackFile}\nKnowledge: ${created.contextFile}${stackPointerLine(pointers)}`);
   if (pointers.state === 'failed') process.exitCode = 1;
+}
+// A stack created with no contract starts with an empty knowledge file, so a
+// note or a stack fact can be saved on it at once. Every path that creates
+// such a stack (`stack add`, setup, an import of environments) saves it here.
+function saveEmptyStackKnowledge(root, scope, name) {
+  withStackScope(scope, () => saveContext(root, emptyContext({ name, contractPath: null, contractDigest: null })));
+  return scope.contextFile;
 }
 // The managed blocks connect wrote into AGENTS.md and CLAUDE.md list the
 // stacks. A command that adds a stack or moves an operation between stacks
@@ -1688,7 +1695,7 @@ async function cmdConnect(argv, { silent = false, selectedContract, createdStack
     if (bareStack) {
       const created = createStack(root, bareStack.plan.name, { baseUrl: bareStack.choice.base_url,
         ...(stackFlags.auth ? { auth: stackFlags.auth } : {}), ...(stackFlags.environment ? { environment: stackFlags.environment } : {}) });
-      withStackScope(created.scope, () => saveContext(root, emptyContext({ name: created.document.title ?? created.stack, contractPath: null, contractDigest: null })));
+      saveEmptyStackKnowledge(root, created.scope, created.document.title ?? created.stack);
       return withStackScope(created.scope, () => cmdConnect(argv, { silent, createdStackFiles: [...created.created, created.contextFile],
         firstStackReport: { ...firstStack_, action: "created" } }));
     }
@@ -4804,6 +4811,15 @@ function writeEnvironmentFiles(root, plan) {
     console.log(`wrote ${written.stackFile}`);
     // A stack this import created gets its origin with its first stack.json.
     if (written.originFile) console.log(`wrote ${written.originFile}`);
+    // It also gets an empty knowledge file, as a stack from `stack add` does, so
+    // its first note is not refused. A stack that already existed keeps what it
+    // has: a knowledge file that is missing there is a person's to restore.
+    if (plan.stackPlan.existing === null) {
+      const document = plan.stackPlan.document;
+      const scope = stackScope(root, { stack: plan.stack, environment: document.default_environment });
+      if (!existsSync(join(root, scope.contextFile)))
+        console.log(`wrote ${saveEmptyStackKnowledge(root, scope, document.title ?? plan.stack)}`);
+    }
   }
   for (const template of plan.templates) {
     const path = join(root, LAYOUT.collection, plan.stack, template.path);

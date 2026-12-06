@@ -147,6 +147,20 @@ const originFiles = root => {
   return existsSync(base) ? readdirSync(base).filter(name => existsSync(join(base, name, 'origin.json'))) : [];
 };
 
+// Every way this version creates a stack: a name for the scratch repository,
+// what to put in it first, and the command.
+const withContract = root => writeFileSync(join(root, 'openapi.json'), JSON.stringify(CONTRACT));
+const withCall = root => writeFileSync(join(root, 'client.js'), "fetch('https://api.stripe.com/v1/charges');\n");
+const CREATORS = [
+  ['stack-add', null, ['stack', 'add', 'pets', '--base-url', 'https://pets.example.test']],
+  ['connect-base-url', null, ['connect', '--base-url', 'https://pets.example.test']],
+  ['connect-detected', withCall, ['connect']],
+  ['init-contract', withContract, ['init', '--contract', 'openapi.json']],
+  ['start-contract', withContract, ['start', '--contract', 'openapi.json']],
+  ['import-environment-file', withPostmanExports, ['import', 'orders.postman_collection.json', '--environment-file', 'dev.postman_environment.json']],
+  ['import-environment-name', withPostmanExports, ['import', 'orders-host.postman_collection.json', '--environment-name', 'dev']],
+];
+
 test('every path that creates a stack gives it a random origin', async t => {
   const s = scratch(t);
   const created = async (name, setup, args) => {
@@ -159,18 +173,51 @@ test('every path that creates a stack gives it a random origin', async t => {
     assert.match(origin, UUID, name); assert.equal(origin[14], '4', `${name}: random`);
     return origin;
   };
-  const withContract = root => writeFileSync(join(root, 'openapi.json'), JSON.stringify(CONTRACT));
-  const withCall = root => writeFileSync(join(root, 'client.js'), "fetch('https://api.stripe.com/v1/charges');\n");
-  const values = [
-    await created('stack-add', null, ['stack', 'add', 'pets', '--base-url', 'https://pets.example.test']),
-    await created('connect-base-url', null, ['connect', '--base-url', 'https://pets.example.test']),
-    await created('connect-detected', withCall, ['connect']),
-    await created('init-contract', withContract, ['init', '--contract', 'openapi.json']),
-    await created('start-contract', withContract, ['start', '--contract', 'openapi.json']),
-    await created('import-environment-file', withPostmanExports, ['import', 'orders.postman_collection.json', '--environment-file', 'dev.postman_environment.json']),
-    await created('import-environment-name', withPostmanExports, ['import', 'orders-host.postman_collection.json', '--environment-name', 'dev']),
-  ];
+  const values = [];
+  for (const [name, setup, args] of CREATORS) values.push(await created(name, setup, args));
   assert.equal(new Set(values).size, values.length, 'every new stack has its own origin');
+});
+
+// The knowledge file is where a note is saved. A stack created without one
+// refuses its first note and tells the person to restore a file that never
+// existed, so every path that creates a stack leaves one.
+test('every path that creates a stack leaves a knowledge file, and a fact can be saved on the new stack at once', async t => {
+  const s = scratch(t);
+  for (const [name, setup, args] of CREATORS) {
+    const root = repository(s, name);
+    setup?.(root);
+    await cli(s, root, args);
+    const stacks = Object.keys(await ownStacks(s, root));
+    assert.equal(stacks.length, 1, `${name}: one stack`);
+    const file = join(root, LAYOUT.collection, stacks[0], CONTEXT_BASENAME);
+    assert.ok(existsSync(file), `${name}: the new stack has a knowledge file`);
+    await cli(s, root, ['note', '--stack', stacks[0], '--scope', 'stack', 'The API is versioned by a header.']);
+    assert.match(readFileSync(file, 'utf8'), /versioned by a header/, `${name}: the fact is in the stack's own knowledge file`);
+  }
+});
+
+// An import that changes a stack that already exists creates nothing: a stack
+// whose knowledge file is missing keeps it missing, to be restored by a person.
+test('an import of Postman environments says it wrote the knowledge file of a stack it creates, and writes none into a stack that already exists', async t => {
+  const s = scratch(t);
+  const knowledge = root => join(root, LAYOUT.collection, 'orders', CONTEXT_BASENAME);
+  const importing = ['import', 'orders.postman_collection.json', '--environment-file', 'dev.postman_environment.json'];
+  const fresh = repository(s, 'fresh'); withPostmanExports(fresh);
+  const first = await cli(s, fresh, importing);
+  assert.ok(first.split('\n').includes(`wrote ${LAYOUT.collection}/orders/${CONTEXT_BASENAME}`), first);
+  await cli(s, fresh, ['note', 'POST /orders', 'Orders are created once per cart.', '--stack', 'orders']);
+  const bytes = readFileSync(knowledge(fresh));
+  // Importing again changes the stack; the knowledge file and its note stay as they are.
+  const again = await cli(s, fresh, [...importing, '--environment-file', 'staging.postman_environment.json']);
+  assert.ok(!again.split('\n').includes(`wrote ${LAYOUT.collection}/orders/${CONTEXT_BASENAME}`), again);
+  assert.deepEqual(readFileSync(knowledge(fresh)), bytes);
+  // A stack that exists with no knowledge file gets none from an import that changes it.
+  const bare = repository(s, 'bare'); withPostmanExports(bare);
+  await cli(s, bare, importing);
+  unlinkSync(knowledge(bare));
+  const changing = await cli(s, bare, [...importing, '--environment-file', 'staging.postman_environment.json']);
+  assert.ok(changing.split('\n').includes(`wrote ${LAYOUT.collection}/orders/stack.json`), changing);
+  assert.equal(existsSync(knowledge(bare)), false);
 });
 
 // An import of Postman environments creates a stack when it finds none under
