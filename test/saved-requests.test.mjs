@@ -750,14 +750,19 @@ test('the operation name, the suggested note command and the redirect note are b
 
 // A response string that ends in many closing brackets is read in linear
 // time. The scrub runs in a child process that is stopped after a few seconds,
-// so a slow scan fails the test instead of stalling it.
+// so a slow scan fails the test instead of stalling it. The child reads its
+// script from standard input: the script carries 410,000 characters of
+// brackets, and Linux refuses one argument longer than 128 KiB (Windows a
+// command line longer than 32,767 characters), so as an -e argument the child
+// never started there.
 test('a short private input scrub stays fast on a path token ending in many closing brackets', () => {
   const urls = { client: new URL('../lib/client.mjs', import.meta.url).href, inputs: new URL('../lib/request-private-inputs.mjs', import.meta.url).href };
   const leaves = { parens: `/${')'.repeat(200_000)}`, mixed: `/${')]}'.repeat(70_000)}`, path: '/bot/7/getMe' };
   const script = `const { scrubForTest } = await import(${JSON.stringify(urls.client)});
     const { withPrivateRequestInputs } = await import(${JSON.stringify(urls.inputs)});
     process.stdout.write(withPrivateRequestInputs(['7'], () => scrubForTest(${JSON.stringify(JSON.stringify(leaves))}, [], 'httpEvidence')));`;
-  const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', timeout: 5_000, maxBuffer: 8 * 1024 * 1024 });
+  const child = spawnSync(process.execPath, ['--input-type=module'], { input: script, encoding: 'utf8', timeout: 5_000, maxBuffer: 8 * 1024 * 1024 });
+  assert.equal(child.error, undefined, `the child did not start: ${child.error?.code}`);
   assert.equal(child.signal, null, 'the scrub did not finish within five seconds');
   assert.equal(child.status, 0, child.stderr);
   const out = JSON.parse(child.stdout);

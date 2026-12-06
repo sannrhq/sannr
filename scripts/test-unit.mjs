@@ -76,16 +76,23 @@ export function unitTestPlan(root = ROOT, { safety = false, research = false } =
     .filter(phase => phase.files.length);
 }
 
+// One test may run for three minutes. Node 22 applies --test-timeout to the
+// file wrapper as well, so there the same number bounds a whole file, and two
+// files (notes before writes, usage counts) run longer than three minutes on a
+// hosted runner. On Node 22 a file gets fifteen minutes, the limit the hosted
+// Windows usage lane already gives the usage counts file.
+export const testTimeoutMs = (nodeVersion = process.versions.node) =>
+  Number.parseInt(nodeVersion, 10) === 22 ? 900_000 : 180_000;
+
 export function executePhase(phase, { root, write }) {
   return new Promise(resolveResult => {
-    // Node 22 also applies this to the file wrapper. A serial feedback fixture
-    // can exceed one minute on hosted Windows; retain a finite per-file cap.
+    // The cap stays finite on every version: see testTimeoutMs.
     // Every test process gets its own temporary home, machine state directory,
     // usage log and npm cache, and usage counts are off: nothing a test run
     // starts can write to an inherited home or state directory. Each test
     // file that starts the CLI also isolates itself (test/helpers/isolated-home.mjs);
     // the telemetry tests turn counting on explicitly in their own fixtures.
-    const child = spawn(process.execPath, ['--test', '--test-timeout=180000', '--test-reporter=tap', ...phase.files],
+    const child = spawn(process.execPath, ['--test', `--test-timeout=${testTimeoutMs()}`, '--test-reporter=tap', ...phase.files],
       { cwd: root, stdio: ['inherit', 'pipe', 'inherit'], env: isolatedEnvironment(process.env) });
     const counts = {};
     let pending = '';
