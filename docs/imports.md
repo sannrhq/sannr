@@ -138,10 +138,37 @@ evidence without recording shared context in either mode.
 ## Imported test knowledge
 
 A successful Postman or Bruno import also records
-faithfully translated assertions in `imported_test_claims` inside
-`.sannr/stacks/sannr.json`. Each claim names its source digest, suite, item,
+faithfully translated assertions in `imported_test_claims` inside a knowledge
+file. Each claim names its source digest, suite, item,
 provider, operation, test and conditions. It starts **unverified**. Saved response
 examples are inferred assertions and do not become test-authored knowledge.
+
+A request through a stack reads that stack's knowledge file and no other, so
+the claims are saved in the file the requests they describe will read:
+
+- In a repository with stacks, `.sannr/stacks/<stack>/sannr.json`. The stack
+  is the one the import's environments go to (`--environment-file`,
+  `--environment-name`); else the one `--stack <name>` names; else the
+  repository's default or only stack. The import's line names the file:
+  `imported test knowledge: recorded; 3 source claims (import does not verify
+  them) in .sannr/stacks/orders/sannr.json`.
+- With several stacks and no default, an import that names none is refused
+  `STACK_REQUIRED` before anything is written, `--dry-run` and `--json`
+  included. `--stack` with a name no stack has is refused `STACK_NOT_FOUND`;
+  an import creates a stack only from an environment flag.
+- A stack that already existed and has no knowledge file gets none from an
+  import. The line then reads `imported test knowledge: not saved` and names
+  the file to restore.
+- In a repository with no stack, `.sannr/stacks/sannr.json`.
+
+Versions through 0.1.0-beta.1 saved the claims in `.sannr/stacks/sannr.json`
+in every repository, where no request through a stack reads them. Import the
+collection again: its claims are saved in the stack and its entry is taken out
+of that file, and the file is removed when nothing else is left in it. None of
+those claims could have been marked verified there, so nothing is lost. Another
+collection's entry stays until that collection is imported again. Do not run
+`migrate` for a file that holds only these claims: it makes a second stack
+named `api` out of it.
 
 The API client delivers matching source claims under `known.from_tests`, including
 named losses and prerequisites, within its response budget. These are source
