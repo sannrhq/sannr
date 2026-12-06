@@ -27,7 +27,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
   says the claims were not saved. Importing a collection again takes the claims
   an earlier import left in `.sannr/stacks/sannr.json` and removes that file
   when nothing else is in it, so `migrate` no longer offers to make a stack of
-  it. A repository with no stack is unchanged.
+  it. A repository with no stack is unchanged, except that `--stack` on such
+  an import is refused `STACK_NOT_FOUND` there as well, where it was ignored.
 
 - The optional GraphQL adapter now pins `graphql` 17.1.0, and the optional
   WebSocket adapter, used for GraphQL subscriptions, pins `ws` 8.23.1, with the
