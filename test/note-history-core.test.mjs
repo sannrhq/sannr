@@ -9,6 +9,7 @@ import {
   activeNotes, recordLearnFailure, mergeVerifiedEntry, updateContext,
 } from '../lib/context.mjs';
 import { inspectNoteHistory, noteIdentity, baselineNoteHistory } from '../lib/note-history.mjs';
+import { noteHistoryCorpus, noteHistoryOutcome } from './helpers/note-history-corpus.mjs';
 
 const op = 'GET /items', stamp = { by: 'fixture-author', at: '2026-09-30' };
 const original = 'Alpha.7 did not send the configured header.';
@@ -326,4 +327,38 @@ test('a new operation key cannot mutate the operations object prototype', () => 
   assert.equal(Object.getPrototypeOf(saved.ctx.operations), Object.prototype);
   assert.deepEqual(f.read().operations.__proto__.notes, [original]);
   assert.equal(Object.prototype.notes, undefined);
+});
+
+// The digest of a note history is what shows a hand-edited knowledge file, so
+// reading a history must not change with how the reading is done. The recorded
+// outcomes were written by the function as it was before an entry with no
+// history fields stopped being hashed on every call.
+test('every outcome over the corpus is the one recorded before the empty history was hashed once, on a first call and on a second', () => {
+  const recorded = JSON.parse(readFileSync(new URL('./fixtures/note-history-corpus.json', import.meta.url), 'utf8'));
+  const cases = noteHistoryCorpus();
+  assert.deepEqual(cases.map(c => c.name), Object.keys(recorded), 'every case has a recorded outcome and every record a case');
+  for (const c of cases) for (const call of ['first', 'second'])
+    assert.deepEqual(noteHistoryOutcome(inspectNoteHistory, c.make()), recorded[c.name], `${c.name} (${call} call)`);
+});
+
+test('each inspection returns its own objects: what a caller does to one result reaches no later result and no entry', () => {
+  const scribble = (value, seen = new Set()) => {
+    if (value === null || typeof value !== 'object' || seen.has(value)) return;
+    seen.add(value);
+    for (const key of Object.keys(value)) { scribble(value[key], seen); value[key] = 'scribbled'; }
+    if (Array.isArray(value)) value.push('scribbled'); else value.scribbled = true;
+  };
+  const entries = [() => undefined, () => ({}), () => baselineNoteHistory({ effect: 'read', fields: {} }),
+    () => ({ note_reviews: [] }), () => baselineNoteHistory({ notes: [original], notes_provenance: [{ ...stamp }], notes_superseded: [null] })];
+  for (const make of entries) {
+    const entry = make(), kept = JSON.stringify(entry), expected = JSON.stringify(inspectNoteHistory(make(), op));
+    const first = inspectNoteHistory(entry, op);
+    assert.equal(JSON.stringify(first), expected);
+    scribble(first);
+    const second = inspectNoteHistory(entry, op);
+    assert.notEqual(second, first);
+    for (const key of ['records', 'active', 'history', 'issues']) assert.notEqual(second[key], first[key], key);
+    assert.equal(JSON.stringify(second), expected);
+    assert.equal(JSON.stringify(entry), kept);
+  }
 });
