@@ -10,8 +10,315 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
 
 ## [Unreleased]
 
-## [0.1.0-beta.2] - 2026-11-24
+## [0.1.0-beta.2] - 2026-12-06
 
+- The optional GraphQL adapter now pins `graphql` 17.1.0, and the optional
+  WebSocket adapter, used for GraphQL subscriptions, pins `ws` 8.23.1, with the
+  hash catalog regenerated so both adapters still load. `graphql` 17.1.0 parses
+  an empty selection set (`{ }`) by default; a document that holds one is still
+  refused `GRAPHQL_DOCUMENT_INVALID` before anything is sent, as before.
+  Upstream in `ws`: automatic pongs are bounded, malformed window-bits and
+  version values are refused, and a frame's first two bytes are read without a
+  copy.
+
+- A file is named as where an operation is defined or called only when the
+  current source scan found it there. The file setup picks by name for each
+  operation (`source_file`) is no longer shown as a code location: `show`,
+  `map`, `view`, a request's `known.code`, the survey and the Workbench Map,
+  operation view and prompts drop it, and `known.code` no longer has
+  `remembered` or `not_found` keys. `show --human` says in one line when the
+  scan found no location. `init`, `connect`, `stack add` and `stack import` now
+  store that hint only for a stack this repository serves, and prefer the file
+  where the scan found the definition; every other stack stores `null`. A
+  store written by an earlier build keeps its hints. See
+  [docs/discovery.md](docs/discovery.md#where-an-api-lives-in-code).
+
+- The Workbench's Request view lists each stack's own operations. Before, all
+  stacks shared one bound of 500 operation rows, taken in stack name order, so
+  in a large repository the last stacks listed none and the page said they had
+  no operations. Each stack's list is now read when the stack is shown, up to
+  500 rows of its own, and the `snapshot` action carries each stack's
+  `operations_total` without rows. The page calls a stack empty only when it
+  holds no operations. A list that is cut short says how many of how many it
+  shows, and that **Another endpoint** opens one that is not shown. While a
+  stack's rows are read the list says so, and a failed read says the
+  operations could not be read. See `docs/workbench.md`.
+- Saved notes are no longer cut or withheld to fit the response budget. Every
+  request, refusal and batch refusal delivers each applicable note whole, with
+  its review label, at any `API_BUDGET`. The budget now counts the envelope
+  without the notes, stack facts, account facts, their receipts, the compact
+  review labels and note-history warning, and `known.from` when notes are
+  present; the rest of `known` and the response are trimmed as before, and
+  `budget_min` uses the same measure. A batch refusal carries every held
+  step's `notes_digest` with its notes, so the `notes: { omitted: true }`
+  form is gone. Notes are bounded when they are written instead: every note,
+  stack fact and account fact longer than 8,192 characters is refused on
+  every path, and nothing is saved. Most paths answer `NOTE_TOO_LONG`; a
+  retirement or a Workbench supersession answers `NOTE_REVIEW_TEXT_INVALID`,
+  and a stack fact saved through `api_context_record` keeps its 1,000-character
+  limit. A stored note already over 8,192 characters (edited by hand or saved
+  by an older version) stays valid; a request delivers it cut, with a line
+  naming the cut (`NOTE_CUT`) and the `show` command that prints all of it, at
+  most 8,192 characters in all. An account fact stored over 16,384 characters
+  is still withheld whole at reading (`ACCOUNT_NOTE_WITHHELD`). The cut is taken
+  after configured credentials are masked and never divides a mask. Notes
+  that `learn` writes show the base URL and redirect paths up to 2,000
+  characters each, marked as shortened, so they always fit. There is no count
+  limit on a request: every applicable stack fact and every account fact for
+  the account is delivered on every path (HTTP, protocol, a held write, a held
+  batch step, a refusal before anything is sent, the CLI and MCP), and a held
+  write shows the same facts its `notes_digest` covers. The receipts keep
+  `total`, `shown`, `omitted` and `show_command`; `omitted` is 0 except when a
+  stack-fact history needs review. `api_note_context` shows everything the
+  `notes_digest` it hands out covers: every saved note for the operation and
+  every applicable stack fact, whole. It no longer stops at 5 facts or 100
+  notes, and `max_bytes` now bounds only the rest of the answer. A damaged
+  observation entry no longer hides the saved notes, and a secret-shaped
+  record is shown as the placeholder a request shows. If the answer cannot
+  show everything the digest covers, it carries no digest and says so
+  (`notes_digest_withheld`, code `NOTES_DIGEST_NOT_SHOWN`). One exception, as
+  before: when the stack facts were changed outside the tool, they are
+  withheld until reviewed, both here and on a held write, while the digest
+  still covers them and a write sent with it goes through. `context query`
+  shows every applicable stack fact, within its byte bound. `show --scope
+  account` prints every account fact. A cut note never ends on half of a
+  surrogate pair. What bounds a note is its length when written: 8,192
+  characters.
+- A saved note now keeps one name through its corrections. Every note has an
+  `identifier`, computed on read from its stack, place and first revision; a
+  `--supersedes` correction is the next revision of the same note, and every
+  answer that returns a note record gives its `identifier` and `revision`
+  (`show`, `context query`, `context search`, `api_note_context`, the full form
+  of `known` on a request, note, review and retirement receipts). A compacted
+  `known` is as before: note texts, review labels, the imported notes' sources
+  and hashes, the retired notes' hashes, texts and reasons, and the account
+  facts, which now also carry their identifier. `show --history` shows what
+  changed from each revision to the one before, by word, in JSON (`changes`)
+  and human form. `sha256:` values still work everywhere and now name one
+  revision. An ordinary write stores no identifier: only `stack move` and
+  `stack import` write a row (in a new `note_identifiers` list beside
+  `note_replacements`) so a moved or imported note keeps its name; such a note
+  whose row is lost reads with a different identifier. Nothing existing is
+  rewritten and the history check stays clean.
+- `--by` and `--actor` are accepted on stack facts and account facts, and every
+  new note of the three kinds records a precise `recorded_at` time.
+  **Behavior change:** `--by` without `--actor` no longer stores
+  `actor: agent`; a note saved without `--actor` stores no author kind.
+- A stack created by this version has an `origin`: a random UUID stored once
+  in `.sannr/stacks/<name>/origin.json` and shown by `stacks --json`. `stack
+  import` carries the source's origin and its notes' identifiers. A stack
+  created before this version, or migrated from an older layout, has none and
+  keeps none (`null`); no command gives it one. Earlier versions ignore the
+  file. An `import` of Postman environments that creates a stack gives it an
+  origin and an empty knowledge file, so a note can be saved on it at once,
+  and says it wrote both; one that changes a stack that already exists leaves
+  its origin as it is and writes no knowledge file. See
+  [stacks](docs/stacks.md).
+- Three fixes from using the client in a real project. One damaged operation
+  history no longer fails reads and captures for the stack's other operations:
+  queries leave the entry out and name it, `doctor` and feedback report it,
+  and a successful request whose observation could not be saved says so in
+  `context_capture` (`state: "failed"`, `persistence: "failed"`) without
+  changing `ok`. New `context repair --stack <name>` previews a recovery and
+  writes nothing; `--apply --if-digest <digest>` applies it after an exclusive
+  private backup of the original file. A history over 20 observations keeps
+  its last 20, counting the rest from 0 when the count is missing; any other
+  invalid entry is removed from the committed file and kept only in that
+  backup. Each action names the entry that failed validation and acts on that
+  entry only. Before it removes anything, the repair checks each lesson and
+  each saved-note contradiction in what it would remove against what it keeps.
+  When something is at risk, the preview lists it and the apply is refused
+  with `CONTEXT_REPAIR_CLAIMS_AT_RISK` unless `--accept-claims` is given. A
+  refused apply changes no file. Each apply leaves a record in
+  `api_context.repairs` (the newest 20), which `doctor` names. The check
+  compares only with the entry a request for the same identity would read,
+  contract digest included; a lesson is shown as a request shows it, with
+  credentials replaced in place; and a name from a damaged entry is shown or
+  stored only when it is an operation name in the form the product writes for
+  its protocol. A response with a status of 400 or more now
+  carries `provider_error`: the provider's `code`, `type` and `message`,
+  bounded, read from a JSON body's top level or its `error` object, with
+  configured credentials removed before anything is shortened. On such a
+  response other saved context is trimmed ahead of the body only when that
+  lets the body be returned whole; saved notes and stack facts are never
+  trimmed (see the first entry in this list). A passing read of up to 1,024
+  response characters compacts `known` when its saved context is larger than
+  that, keeping note texts, review labels and note-history warnings, and adds
+  `known.show_command`, the command that prints the full form.
+
+- Saved notes now arrive by task instead of in every session. The managed
+  block that `connect` writes into `AGENTS.md` and `CLAUDE.md` no longer
+  copies any saved note, stack fact or inherited lesson; it lists each stack's
+  counts, the operations that have notes (identifier and count, at most 20 per
+  stack and 60 in all), how many reference files are registered (never their
+  paths or titles), and how to fetch them. A request still returns its
+  operation's notes in `known`. New `context search "<text>"` (and
+  `api_note_context` with `search` in place of `operation`) looks up every
+  kind of saved note and registered reference by topic, across stacks unless
+  one is named, and sends no request; when no entry holds every word it falls
+  back to entries holding some of them, ranked, and says so. New
+  `reference add|list|remove` registers local files the lookup may read
+  (`.sannr/references.json`: path, title and stack, never the text; confined to
+  the repository, at most 256 KiB, single-link, never under `.git/`, a private
+  or product-written `.sannr/` location, a dotenv file or a Git-ignored path,
+  refused if it holds a credential); for a reference file the lookup returns
+  the path and the numbers of the matching lines, never the file's text. A `CLAUDE.md` with an `@AGENTS.md`
+  import line no longer gets a second copy of the block when `AGENTS.md` holds
+  it, and a copy an earlier version wrote there is removed on the next
+  refresh. Mixed versions: an older client that saves a note re-inlines note
+  text into the block until it is upgraded; the next refresh by this version
+  removes it.
+- **Behavior change for existing users:** a write an agent issues by hand to
+  an operation with saved notes is now held until the notes have been read. A
+  POST, PUT, PATCH or DELETE through `api_request`, `request`,
+  `api_saved_requests` or `saved run`, or a protocol call whose effect is not
+  a declared read (JSON-RPC calls included) through `api_request` or
+  `protocol`, to an operation with active notes or applicable stack facts
+  refuses with `WRITE_HELD_FOR_NOTES` before anything is sent. The refusal
+  carries the notes in `known` and a `notes_digest`; the same request with
+  `notes_digest` (`--notes-digest` on `request`) is sent. On a stack with no
+  contract the refusal names the operation as `known` does, with a saved
+  request's short sensitive path value already removed. `api_note_context`
+  and `show "<METHOD /path>"` return the same digest, so reading first avoids
+  the refusal. A digest is refused again with `NOTES_DIGEST_STALE` after a
+  note is added, superseded, retired or given a new review decision, and
+  only then: it is the same at every token budget and on every machine. An
+  authored lesson (`context capture`, `api_context_record`) holds no write
+  and is not part of the digest; it is still delivered in `known.scoped`. In a
+  batch, nothing is sent before a hold the client can know before the batch
+  runs: every such held step, protocol steps included, is listed once, with
+  its digest only where its notes fit in the refusal (a step left out says how
+  to read its notes). A step the run would refuse for a reason on a named list
+  (its own input, its target, its protocol input, plan, adapter or identity,
+  `save_to` outside the project) is refused before anything is sent, with no
+  digest for it; any other late refusal fails when the step runs, as on
+  earlier versions. A write step whose target depends on a value captured in the batch
+  is not predicted: it is refused up front with `NOTES_TARGET_UNRESOLVED` and
+  no digest when a stack it could reach has knowledge that could hold it,
+  unless it carries the digest of the operation it will reach. A step that
+  carried a digest and is still held when it runs is refused with the steps
+  already sent named. A `method`, `path`, `stack`, `environment`, `upstream`,
+  `protocol` or `notes_digest` that is not a string now refuses the call with
+  `REQUEST_FIELD_INVALID` instead of being converted (a `path` of
+  `["/orders"]` used to be sent as `/orders`). A `method` of `null` is now
+  read as absent, so a `GET` is sent (it used to fail with `TRANSPORT_FAILED`
+  and send nothing), and a batch step with no `path` now goes to the stack's
+  base URL (it used to go to `/undefined`). A write the server redirects to
+  another path on the same host is no longer followed when the destination
+  has saved notes or its stack has a stack fact (`NOTES_HOLD_REDIRECT_REFUSED`;
+  one request carries one digest, so send the write to the destination
+  instead), unless the request's digest is the destination's; the refusal
+  carries the destination's notes with its digest, and inside a batch it
+  counts that step among the steps sent. A `save_to` outside the project is
+  now refused as `SAVE_TO_OUTSIDE_PROJECT` with nothing sent (it was reported
+  as `TRANSPORT_FAILED`), and a protocol operation name with U+2028 or U+2029
+  is refused as `CONTEXT_INPUT_INVALID`.
+  Every existing refusal, the production
+  write refusal included, still applies first. Saved suites, `verify`,
+  `learn`, `doctor`, map probes and the Workbench Request view are not held.
+  To turn the hold off, commit `"holdWritesForNotes": false` in
+  `.sannr/defaults.json`, but only once every client that reads the
+  repository is this version or later: 0.1.0-beta.1 refuses that key.
+- Saving a note that matches an active note no longer does nothing: it records
+  a confirmation on the saved note (when, by whom and any `--evidence` run)
+  and adds no note. Its receipt still says `unchanged` and adds
+  `confirmed: true`. `note "<METHOD /path>" --confirms <note-id>` confirms a
+  note whose wording differs. `show` and `api_note_context` give each note the
+  date it was written, the date it was last confirmed and how many times. A
+  confirmation never changes a note's id, text, evidence, evidence class or
+  review label, and leaves the history check clean; 0.1.0-beta.1 reads and
+  writes a store that holds confirmations.
+- A value the client shortens no longer shows the first characters of a
+  configured credential. A text or HTML body over the response budget was
+  cut to fit before credentials were removed from it. When the body repeated
+  the request's credential (an error page that echoes a bearer token, a Basic
+  password or a query key) and the cut fell inside it, the part before the
+  cut no longer matched anything the removal looks for and was returned in
+  `data`: 8 to 37 characters of a 38-character token in our check, at 40 of
+  76 budgets from 150 to 900, 23 characters at the default budget. Three
+  other values were shortened in the same order: a response header over 200
+  characters, a failed check's `actual` value over 200 characters, and a
+  page that is not JSON reached while following pagination, whose first 2000
+  characters are kept as that page's evidence. The whole credential was never
+  returned or written. A shortened body, header or HTTP check value was
+  returned only, and no file held any part of the credential. A failed check
+  on a protocol request (seen with JSON-RPC) was returned and also written,
+  with those first characters, to the run's private evidence file; a non-JSON
+  page was written there and not returned. Credentials are now removed before
+  any of these values is shortened, and a cut never falls inside a
+  `[redacted]` or `[withheld: …]` marker. A non-JSON page is read for
+  returned secrets as a whole before its first 2000 characters are kept.
+  A failed check's `actual` value could also show part of a secret the API
+  itself returned, which `data` withheld. The scan for returned secrets ran
+  after the 200-character cut, so it did not recognise a secret the cut
+  divided (15 characters of a 31-character value after `Bearer ` in our
+  check) or one longer than the cut in a field named like a credential (its
+  first 200 characters). Either was returned in `assertions` and, for a
+  protocol request, also written to the run's private evidence file. The
+  value is now scanned whole, as `data` is, before it is shortened.
+  Present in 0.1.0-beta.1.
+- A sensitive saved-request input no longer corrupts the stored record. A
+  value shorter than six characters (an order id `1` typed in the Workbench's
+  Request view, or passed to `saved run` or `api_saved_requests`) was removed
+  wherever its characters appeared, which rewrote the host, port, `Date`
+  header and the record's own timestamp, version and identifiers. It is now
+  removed only where it stands as a whole value: a JSON string or key, a
+  header value, or a URL path segment or query value. The operation name on
+  a stack with no contract, the suggested `note` command and the
+  redirect-loop note are built with the value already removed, whatever its
+  last character. Text the API returns is also read for a URL or path inside
+  a longer string, counting a value's own trailing punctuation and leaving
+  markup closing tags such as `</p>` as sent. Longer inputs, inputs
+  declared with an environment source (however their value is supplied, and
+  whether or not they are marked sensitive) and configured credentials are
+  removed wherever they appear. No input value alters what the client writes
+  about the request itself: a run record's provenance, method and credential
+  reference, or the usage log row's own fields. The Request view says what
+  masking removes.
+- `api_request` refuses an `expect` that is not an array before sending
+  anything; it used to send the request and report `ok: true` with no
+  assertions. A single HTTP request refuses with `EXPECT_NOT_ARRAY`, a single
+  protocol request with `PROTOCOL_INPUT_INVALID`. A batch is checked whole
+  before its first step, protocol steps included, and refuses with
+  `EXPECT_NOT_ARRAY` and `attempted: 0`. A missing `expect`, `null` and `[]`
+  still mean no assertions.
+- A request made while its configured credential variable is unset says so.
+  The envelope carries `auth_missing` (`AUTH_ENV_MISSING`, the variable names
+  and where the reference was configured): `sent_without_credentials: true`
+  when a response came back, `attempted_without_credentials: true` when the
+  network attempt got none. A request the client rejects before any network
+  attempt carries no notice. It also appears on batch step results, on
+  `suite run --json` and `verify --json` steps and in `learn`'s report, and
+  the CLI prints one warning line per variable per command on standard error.
+  What is sent, `ok` and exit codes are unchanged.
+- `rate_limit` no longer includes `concurrency`. That was the client's own
+  lane width, not something the server said.
+- With `fields` and a passing `expect`, `data` is what the call returns
+  without `expect`, for every kind of response; it used to be `null`.
+- `show --human` prints each note's evidence under that note, and each stack
+  fact's review line and evidence under that fact. JSON output is unchanged.
+- `stack add`, `stack import`, `stack move` and `init` refresh the instruction
+  blocks `connect` already wrote in `AGENTS.md` and `CLAUDE.md` to what
+  `connect` would write, so an agent's instructions list the stacks that
+  exist. Text outside the block is untouched, and a repository that never ran
+  `connect` gets no agent file. If the refresh fails, the stack change is kept
+  and the command exits 1, naming each file refreshed, the file that failed
+  with its reason and each file not attempted; the advice is to fix the named
+  file, or repair a malformed block's markers, then run `connect`.
+- With more than one stack, `connect`'s closing lines list every stack and
+  mark the default, instead of reporting a missing legacy file and "notes are
+  not ready". `connect --json` adds `stacks` and `setup.context.stacks` and
+  keeps every existing field.
+- `telemetry on` no longer records the usage notice when its output cannot be
+  read (the null device, or a failed write). The setting still turns on;
+  nothing is counted until the next command that can show the notice prints
+  it, and the 24 hours start then. The MCP server no longer records the
+  notice when its standard output is the null device, and the notice on
+  standard error is recorded only once all of it was written. A home turned
+  off before it was ever shown the notice, then turned on from another state
+  directory, is shown the notice by its next command.
+- The install prompt lists everything the usage notice lists: it now names
+  the processor type, the Node.js major version and MCP tool counts.
 - Usage counts. Unless turned off, Sannr sends one document a day to
   `https://sannr.dev/api/v1/usage`: a random install identifier that links one
   day's document to the next, the version, operating system and processor
@@ -34,7 +341,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
   output of a Sannr command given as its target) is printed on its standard
   error. `sannr telemetry off` (or telling the agent "opt out") writes an off
   marker that holds for every Sannr process run with the same home directory
-  until `telemetry on`, marks at once every other state directory on that home's list (the CLI and
+  until `telemetry on`, marks at once every other state directory on that
+  home's list (the CLI and
   the MCP server record the directory they use; at most 256, only directories
   that exist), never waits
   for a send in progress, and sends nothing (a document being prepared or on
@@ -132,6 +440,227 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
   receipt lists each environment's hosts, credential variable names and
   production flag; every named contract must be one `stack add --contract`
   accepts, with an allowed file name. See `docs/stacks.md`.
+- An imported request whose raw body is empty is a request with no body.
+  Postman writes `"body": {"mode": "raw", "raw": ""}` for a request that
+  sends none, and the importer refused it as an unsupported body
+  (`IMPORT_REQUEST_BODY_UNSUPPORTED`), so it was neither a suite step nor a
+  saved request. It is now what the same request without the field is, and
+  is sent with no body. A raw body of white space or of text that is not
+  JSON is still left for a person. The same holds for an empty body block in
+  a Bruno source.
+- `export postman --suite` gives back the host a collection itself held. A
+  collection that spells out one host, in its request URLs or in a collection
+  variable, and is imported with `--environment-name` or `--environment-file`
+  was exported with its requests under `{{baseUrl}}` and no value, so the
+  same file imported into a fresh project found no host. The base URL
+  variable now has that host as its value when the import recorded that the
+  environment's base URL came from the collection and the environment in
+  `stack.json` still holds it. Requests stay `{{baseUrl}}<path>`. A host that
+  came from an environment file or a globals file is never written, and
+  neither is one the stack was pointed at by hand; in every such case the
+  file is what it was before and `report.base_url_variable.value` gives the
+  reason. A request the collection gave no host is never written under a
+  variable that carries one: it is left out and named. `export postman
+  --saved` is unchanged.
+- An import with environments (`--environment-file` or `--environment-name`)
+  attaches a request to an environment's base URL only where the collection
+  ties it there: its URL names the host that became the base URL, or opens
+  with the base URL variable. A request with no host of its own (a path
+  only, a bare word, an empty URL, or, beside a spelled-out host, a variable
+  nothing gives a value) stays in the todo file with
+  `IMPORT_REQUEST_HOST_UNKNOWN`, with a test or without, and is neither a
+  suite step nor a saved request. Before, such a request with a test became
+  a step, and `suite run` sent it to the environment's base URL with the
+  environment's credential. Give its URL a host, or open it with a variable
+  an environment file defines, to make it runnable. The import report no
+  longer tells a person to add a check to such an entry. An import with no
+  environment, a request that names another host and one that opens with
+  another variable are unchanged.
+- The same rule where an import with environments takes no base URL (no URL
+  names a host, and no supplied file defines a variable the URLs open with):
+  a request is tied to the stack's base URL only when its URL opens with the
+  one variable the collection's URLs open with (`{{baseUrl}}`, or a name the
+  collection or a supplied file declares). A path only, a bare word and
+  a request with no URL stay in the todo file with
+  `IMPORT_REQUEST_HOST_UNKNOWN`; where the URLs open with no variable, or
+  with more than one, no request is tied and an import with nothing runnable
+  is refused with `SUITE_EMPTY`. Before, each such request with a test
+  became a step, and in a project whose stack already had an environment
+  `suite run` sent it to that base URL with the environment's credential.
+  The rule reads the collection and the flags, so the import gives the same
+  steps whatever stack the project has. `host_unknown` in the record lists
+  the requests given the code, and no longer the tied ones.
+- An import with environments records, for each environment, where its base
+  URL came from (`collection`, `environment` or `globals`) and a SHA-256 of
+  it, as `base_url` in `<suite>.environment-facts.json`, and under
+  `host_unknown` the ids of the requests that have no host from it. The URL
+  is not added to the record. A record from an earlier version has neither;
+  import the collection again to get the host back on export.
+- `import capture --suite <name>` turns an imported request that has no test
+  into a checked suite step, on the operator's word, in two steps. Observing
+  sends one named request once (or every read with `--reads`; a write only by
+  its id and alone) and proposes a check from the shape of the response: the
+  status, and for a JSON object which fields were present and of what type,
+  to three levels and 25 clauses, with no value of the response. Only private
+  files are written. `--accept <observation>` sends nothing and writes the
+  step with its check labelled `observed`; `--discard` drops the proposal.
+  Only a request the import saved, whose todo entry is unchanged and that
+  holds no undefined variable, is ever sent. A default environment marked
+  production is used only when `--env` names it.
+- `observed` is a third value of `assertion_provenance`, beside `translated`
+  and `inferred`. An observed check never becomes an imported test claim. It
+  survives a new import while the source request is unchanged, is exported
+  as a test whose name begins `Observed by Sannr: `, and is read back as
+  observed. The import report and `import readiness` count observed checks
+  apart, and say how many requests can be captured.
+- An import that ends with no checked request removes a suite file of its
+  name only when an import or an accepted capture wrote exactly that file,
+  by the digest each now records in the manifest (`suite_sha256`), and says
+  so. A suite file a person saved or changed is left byte for byte, and the
+  report says it is there and which requests back in the todo file are
+  still steps in it.
+- The import report names each request that the collection gives no
+  credential at all and that will be sent with the environment's credential,
+  as a saved request or as a suite step, where Postman sends it with none
+  (`credential_not_in_collection`). What is sent is unchanged.
+- A Postman path variable (`/orders/:orderId` with a value under the URL's
+  `variable` list) is now imported as Postman sends it. Before, the importer
+  did not read it: a step kept `:orderId` in its path, a run sent that text,
+  and the step passed when the server answered 200. Now the value takes the
+  segment's place; a value that is one `{{variable}}` makes the segment that
+  variable; with no value the request is not a step and waits for a value. A
+  value that would have to be encoded is not guessed at, and the request
+  stays in the todo file. A collection with no such segment imports to the
+  same bytes as before.
+- A Postman request with no test can now be sent after an import. When the
+  import names an environment, each complete request of the todo file (one
+  that lacks only a check, or the value of a variable) is also written as a
+  saved request under `.sannr/requests/<suite>/`, with the values the
+  collection gave it in a private file,
+  `.sannr/stacks/<stack>/local/requests/<reference>.inputs.json`, which Git
+  ignores. The report prints one command that sends one
+  (`saved run <reference> --inputs-file <file>`); sending is an observation
+  and runs no assertion. The document holds no value, and no variable value
+  or secret-shaped value is written to a committed file. A request that
+  cannot be written stays in the todo file with a code (another host, another
+  credential, an unsupported body, a refused header, a limit of the
+  saved-request format). The todo file itself is unchanged.
+- `import --environment-name <name>` names an environment when there is no
+  Postman environment export to pass, for a collection that spells out its
+  host: the host most requests name becomes the base URL, under the same
+  production rule as `--environment-file`. `--requests-environment <name>`
+  chooses the environment the saved requests are bound to.
+- A Postman collection with no test at all now imports, with exit 0, when an
+  environment is named and at least one request can be saved: it leaves the
+  stack, the todo file, the saved requests and no suite file. Without an
+  environment it is `SUITE_EMPTY` as before, and its report now says how many
+  requests could be saved and with which flags.
+- Importing again leaves a saved request a person changed or renamed as it
+  is, never rewrites a value in a values file, and deletes nothing; a saved
+  request whose source is gone or has become a step is named with the command
+  that removes it.
+- `import readiness` also reports the saved requests an import wrote: how
+  many are ready and, for the others, the names of the missing inputs. It no
+  longer counts a step marked as sending no credential as ready on an
+  environment that holds a reference; the run refuses such a step.
+- `export postman --suite` also writes the complete requests an import left
+  in its todo file, with no test, in the collection's original order, and
+  names the ones it does not write. It works for an import that left no suite
+  file. The provenance manifest of a Postman import records the order of the
+  requests and which are complete.
+- `export postman` writes a Postman Collection v2.1 file from a saved suite
+  (`--suite <name>`) or from one stack's saved requests (`--saved <stack>`),
+  to `--out <file>`. Requests sit on a base URL variable: `{{baseUrl}}`, or for
+  a suite the name an import with environment files recorded, so a team whose
+  Postman environments define `apiRoot` gets `{{apiRoot}}`; a recorded name
+  that is refused falls back to `{{baseUrl}}` and the report says why.
+  Placeholders and typed inputs become collection variables with no value; a
+  credential reference (a step's own, else its stack environment's from
+  committed `stack.json`) becomes a variable name inside an auth block. The
+  stack environment's reference is the collection's block and a request
+  carries a block only where it differs, so importing the exported file with
+  the same environment files leaves the stack's environments as they were,
+  with one credential or several. Assertions become `pm.test` scripts in the
+  forms the importer reads back. The report names every item left out or
+  written with a loss, with the reason. The command sends nothing, reads no
+  evidence or environment value, refuses to replace a file without
+  `--overwrite`, and refuses destinations through a link, outside the project
+  or inside `.sannr/`.
+- `import --environment-file` now says in words when it would remove or
+  replace the credential reference an environment already holds: the
+  reference that goes, the one that comes, and how many of the suite's steps
+  would then name a reference the environment does not hold. The dry run and
+  the real import print it before anything is written, and the report carries
+  it as `credential_reference` on the environment's entry. What an import
+  writes is unchanged.
+- `import --environment-file <postman-environment.json>` (repeatable) turns a
+  team's Postman environment exports into the stack's environments. The base
+  URL and the credential reference go to `stack.json`. A variable Postman
+  types `default` goes by name onto the environment's `localVariables` and
+  into a private file, `.sannr/stacks/<stack>/local/<environment>.env`,
+  which the environment's `envFile` points at and Git ignores; a variable
+  typed secret, untyped or disabled is named in a comment there and is not
+  listed. The plan is printed before anything is written. An environment
+  with no non-production sign in its host is written as production and
+  reported for confirmation (`--production`, `--not-production`); an
+  environment changed by hand is left alone unless `--replace-edited` names
+  it; a filled-in line of the private file is never rewritten. A later import
+  manages `localVariables` name by name: it keeps a name added by hand,
+  leaves one taken off by hand off, and takes a name the export types secret
+  off the list. `--copy-plain-values` copies values Postman types `default`,
+  that neither read nor look like a credential, into the private file only.
+  New read command `import readiness [--suite <name>] [--json]` says per
+  environment which names are set, missing or withheld and which requests
+  that blocks, without the source files. The report gains `environments` and
+  `environment.base_url_variable`. See "Postman environments" in
+  `docs/imports.md`.
+- New per-environment key `localVariables` in `stack.json`: a list of names.
+  A `{name}` placeholder in a stack request may take its value from a line
+  of the environment's local `envFile` only when that list names it, after
+  captures and the committed `variables`. Without the key, with an empty
+  list or for an unlisted name, no line is offered, for any `envFile`. A
+  listed line is still not offered when a credential reference uses its
+  name, when the name reads like a credential or when the value has a
+  credential's shape. A step that was refused only because no value was
+  known now runs when a listed line supplies one; a step whose placeholder
+  nothing defines is refused with `UNRESOLVED_PLACEHOLDER` as before. A
+  release that does not know the key refuses a stack that uses it with
+  `STACK_KEY_UNKNOWN`. See "The local file" in `docs/stacks.md`.
+- `import` names a credential reference after the variable a Postman auth
+  block holds: `{{ORDERS_TOKEN}}` imports as `bearer:ORDERS_TOKEN` instead of
+  `bearer:POSTMAN_BEARER_TOKEN`, and an API key value the same way. Other
+  spellings are rewritten to an upper-case environment-variable name
+  (`{{accessToken}}` becomes `ACCESS_TOKEN`) and reported under
+  `credential_references`. A literal credential is still omitted and keeps the
+  generic reference. An import of a collection whose auth block names a
+  variable therefore writes a different reference than before; set that
+  variable instead of the generic one. See "Credential reference names" in
+  `docs/imports.md`.
+- New read command `import conversions <collection> [--suite <name>] [--json]`
+  lists every script an import quarantined: the request, the event, the
+  reason, a kind, and a JSON Pointer with a line range into the source file,
+  plus the constructs a suite has and what no suite step can say. It writes
+  nothing, runs no script and never prints script text. Postman v2.1 and v3
+  only. The installed request skill tells a coding agent how to work through
+  the list. See "Converting what an import left" in `docs/imports.md`.
+- `import` chains Postman requests where it is exact. A test statement that
+  stores one response field in a variable (`pm.collectionVariables.set("id",
+  pm.response.json().id)`) becomes `capture` on that step, and later requests
+  that use `{{id}}` take `{id}`. It applies only when no other script in the
+  collection could change the variable, every storing request is runnable and
+  nothing credential-shaped is involved; otherwise both requests import as
+  before. The report gains `chains` and `counts.chained_variables` when a
+  chain is made, and `translateTests` returns the recognized writes as
+  `captures`. See "Chained requests" in `docs/imports.md`.
+- `import` translates more of a Postman test script, only where the suite
+  clause is exactly the statement: a type followed by `not.empty`,
+  `lengthOf.at.least(1)` or `lengthOf(n)` becomes one clause that carries the
+  type and the check together (`{"type": "array", "not_equals": []}`), also
+  when an earlier statement of the same test asserted the type. Inclusive
+  comparisons, emptiness with no known type and response-time checks are now
+  quarantined with a reason that names the form, and a refused assertion no
+  longer stops the statements after it from translating. See "Postman
+  assertion coverage" in `docs/imports.md`.
 
 - Native Windows is supported from this version: Windows paths and `node.exe`
   are used directly for MCP registration, a package-manager MCP launch runs

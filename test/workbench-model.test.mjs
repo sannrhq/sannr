@@ -181,9 +181,17 @@ test('responses: a save returns only its note, the index carries listed notes wi
 test('stacks come in order: handlers in this code first, then stacks with notes, then stacks with none, each by name', async t => {
   const { root, handlers } = lab(t, { survey: false });
   createFixtureStack(root, { name: 'archive', title: 'Archive Lab' });
+  // A file stored by name at setup is not a handler this scan found.
   editJson(fixtureContextFile(root, 'parcel'), ctx => { ctx.operations['GET /health'].source_file = 'parcel-service/routes.mjs'; });
-  const index = await handlers.workbench.run({});
+  let index = await handlers.workbench.run({});
+  assert.deepEqual(index.stacks.map(stack => stack.name), ['ledger', 'parcel', 'archive', 'vendor'], 'with no survey no stack counts as implemented');
+  // The retained survey's current definitions decide: parcel's routes are
+  // found beside its contract; ledger's are gone.
+  rmSync(join(root, 'ledger-service', 'routes.mjs'));
+  generateSurvey(root, { now: '2026-10-29T12:00:00.000Z' });
+  index = await handlers.workbench.run({});
   assert.deepEqual(index.stacks.map(stack => stack.name), ['parcel', 'ledger', 'archive', 'vendor']);
+  assert.equal(index.api_name, 'Parcel Lab');
 });
 
 test('in a single-store repository the Map names the store as the Workbench does, so its notes and runs join', async t => {

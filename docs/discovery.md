@@ -93,12 +93,29 @@ binding. Where stacks share a host, an unresolved contract or route identity
 stays unresolved rather than being paired by resemblance.
 
 The code index names routes and outbound hosts without a stack, and stack
-operations without a matching location. Saved source provenance can identify a
-previously recorded file; if it has disappeared, it reads **not found at the
-working tree**. A saved file that still exists but is not rediscovered stays a
-remembered location. Neither state removes the operation or its knowledge.
-Secret-shaped locations read `withheld`, with a count; source contents,
-credentials and query values are never included.
+operations without a matching location. Every `defined_in` and `called_from`
+location is one the current scan found. Secret-shaped locations read
+`withheld`, with a count; source contents, credentials and query values are
+never included.
+
+Setup also stores a hint in each new operation's `source_file`: one file chosen
+at setup. `init`, `connect`, `stack add` and `stack import` write it only for a
+stack this repository serves, meaning the stack's contract is, by path or by
+exact bytes, the contract of exactly one service the scan finds here. The hint
+is the file where the scan found the operation's definition, when it found it in
+exactly one file. Otherwise it is the file inside that service whose name and
+quoted paths best resemble the operation's path; a tie stores nothing. Every
+other stack stores `null`. The hint is used only by the staleness grade and by
+`review`'s check for a source file that moved. It is never shown as a code
+location, and `show --json` keeps the stored field.
+
+Limits. For a stack served here, when the scan finds no definition and two
+files resemble the path, the hint can name the wrong file; it then only steers
+the staleness grade. A consumer that saves a vendor's contract under a
+conventional contract name, such as `openapi.json` at its root, is taken as
+serving it; the hint still stays inside that directory. Frameworks the route
+scan does not parse get no `defined_in`. A store written by an earlier build
+keeps its hints, and they still steer the grade.
 
 Each invocation checks local file identities and reuses a bounded, process-local
 snapshot of unchanged source and discovery results. Source edits, additions,
@@ -110,9 +127,8 @@ repository-relative locations for the requested operation in `known.code`,
 within its normal result budget. Its `bytes` field reports the UTF-8 size of
 that code block, including the field itself. Under a smaller budget the client
 may omit locations and report their count. `API_CONTEXT_OFF=1` disables delivery with
-the rest of `known`. When current locations exist in the selected environment,
-`known.code` omits older `remembered` attribution so it cannot displace those
-locations. Read views and saved provenance retain that history.
+the rest of `known`. Its location keys are `defined_in` and `called_from` only;
+an operation with no location in the selected environment has no `known.code`.
 
 ## When discovery finds nothing
 

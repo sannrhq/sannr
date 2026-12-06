@@ -251,17 +251,42 @@ curl or an SDK.
 Send a request by hand, change a value and send it again, then save it for
 reuse. Three columns, resized like the Workbench view's.
 
-- **Left: what you can send.** Stack chips, the stack's environments
-  (production ones are marked), the saved requests for the stack, and its
-  operations with the same squares as Activity. **Another endpoint** takes a
-  method and a path; with a contract bound, the path must be one the contract
-  declares.
+- **Left: what you can send.** Stack chips, each with the stack's number of
+  operations, the stack's environments (production ones are marked), the saved
+  requests for the stack, and its operations with the same squares as
+  Activity. **Another endpoint** takes a method and a path; with a contract
+  bound, the path must be one the contract declares.
+
+  Each stack's list is read when you choose the stack, and again whenever the
+  page reads the stacks again, such as after a send. It shows the stack's
+  first 500 operations, whatever the other stacks hold. A list can be cut
+  shorter to fit the page's read size, and an operation name longer than
+  2,048 bytes is never listed. When a list is cut, a line says how many of
+  the stack's operations it shows and how many the stack holds, and that
+  **Another endpoint** opens one that is not shown. Only a stack with no
+  operations is called empty. While the list is read it says so; if the read
+  fails, it says the operations could not be read, and **Another endpoint**
+  still works.
 - **Middle: the request.** Choosing an operation builds a draft from the
   current contract: its structure and required fields, never examples, defaults
   or credential values. Building a draft sends nothing. Each field shows where
   it goes (path, query, header or body) and its type. A string is sent as
   typed; any other type is entered as JSON. A field the draft marks sensitive
-  is masked until you choose **Show**. **Send request**, or Enter in a field,
+  is masked until you choose **Show**, and the page says beside the fields
+  that a masked value is also removed from the recorded request and response:
+  a value shorter than six characters only where it is a whole value (a JSON
+  field, a URL path segment, a query value or a header value; a path segment
+  or query value also where the path sits inside a longer string, such as an
+  operation name), never from inside a longer word; a longer value wherever
+  it appears. So with an id of
+  `1` the host, port and `Date` header are kept, but a header or body field
+  whose whole value is `1` still reads `[redacted]`. A field with an
+  environment source (its box reads "From NAME unless entered") is a secret by
+  declaration: its value, entered or read from the variable, is removed
+  wherever it appears at any length, so a PIN of `1` also rewrites the host
+  and `Date` header. A string field is sensitive by default; the page has
+  no control to change that (see [saved requests](saved-requests.md#format-version-1)
+  for the document's `sensitive` flag). **Send request**, or Enter in a field,
   sends the request once through the same client, credentials and production
   policy as the CLI and the MCP tool. A missing value is named and nothing is
   sent. Entered values stay in the tab, so you can adjust one and send again;

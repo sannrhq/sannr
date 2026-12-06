@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadWorkbenchPage } from './helpers/workbench-dom.mjs';
 import { buildWorkbenchLab } from './fixtures/workbench-lab.mjs';
-import { fixtureContextFile } from './helpers/stack-fixture.mjs';
+import { createSizedStack, fixtureContextFile } from './helpers/stack-fixture.mjs';
 import { workbenchHandlers } from '../lib/workbench-engine.mjs';
 import { ENV_PREFIX, HOME_ENV_NAME } from '../lib/brand.mjs';
 import { LAYOUT } from '../lib/layout.mjs';
@@ -107,6 +107,8 @@ test('Request sends once, shows the recorded response as masked text, and keeps 
   await show(page, 'request'); await choose(page, QUOTE);
   const field = input(page, 'path_orderId');
   assert.equal(field.getAttribute('type'), 'password', 'a sensitive input is masked until the operator shows it');
+  assert.match(page.text('[data-req-mask-note]'), /masked value is also removed from the recorded request and response/u, 'the page says what masking does to the record');
+  assert.match(page.text('[data-req-mask-note]'), /a field with an environment source wherever it appears at any length/u, 'and what an environment source does');
   await type(page, field, ORDER);
   // Enter in a field sends, as the button does.
   await page.key('Enter', input(page, 'path_orderId')); await page.settle(160);
@@ -359,4 +361,175 @@ test('with no named stacks the review decision is drawn disabled and names the m
   await page.click('[data-review-decide-toggle]');
   assert.ok(page.all('[data-review-choice]').every(node => node.disabled));
   assert.match(page.text('[data-review-readonly]'), /Reviews can’t be recorded here until this repository moves to named stacks.*migrate --dry-run/u);
+});
+
+// The Request view's list on a repository of generated stacks, with no API
+// behind them: `build(root)` writes the stacks. Listing never sends.
+async function sizedRequest(t, build, wrap = handlers => handlers) {
+  const parent = mkdtempSync(join(tmpdir(), 'workbench-list-')), home = join(parent, 'home'), root = join(parent, 'repo');
+  mkdirSync(home); mkdirSync(root);
+  const owned = key => key === 'HOME' || key.startsWith('API_') || key.startsWith(`${ENV_PREFIX}_`);
+  const previous = Object.fromEntries(Object.entries(process.env).filter(([key]) => owned(key)));
+  for (const key of Object.keys(process.env)) if (owned(key)) delete process.env[key];
+  process.env.HOME = home; process.env[HOME_ENV_NAME] = join(home, '.state');
+  t.after(() => { for (const key of Object.keys(process.env)) if (owned(key)) delete process.env[key];
+    Object.assign(process.env, previous); rmSync(parent, { recursive: true, force: true }); });
+  const built = build(root) ?? {};
+  const page = loadWorkbenchPage(wrap(workbenchHandlers(root)));
+  await page.settle(120);
+  return { root, page, ...built };
+}
+const listed = page => page.all('[data-req-op]').map(node => node.getAttribute('data-req-op'));
+async function chooseStack(page, name) { await page.click(by(page, 'data-req-stack', name)); await page.settle(80); }
+const threeStacks = root => ({ alpha: createSizedStack(root, 'alpha', 450), beta: createSizedStack(root, 'beta', 80), gamma: createSizedStack(root, 'gamma', 40) });
+
+test('choosing a stack lists its own operations and never calls a stack with operations empty', async t => {
+  const { page, beta, gamma } = await sizedRequest(t, threeStacks);
+  await show(page, 'request');
+  assert.deepEqual(page.all('[data-req-stack]').map(chip => [chip.getAttribute('data-req-stack'), chip.querySelector('.count').textContent]),
+    [['alpha', '450'], ['beta', '80'], ['gamma', '40']], 'every chip shows its true total before its rows are read');
+  await chooseStack(page, 'gamma');
+  assert.deepEqual(listed(page).sort(), [...gamma].sort(), 'gamma lists its 40 operations');
+  assert.equal(page.all('[data-empty-list="operations"]').length, 0, 'a stack with operations is not called empty');
+  await chooseStack(page, 'beta');
+  assert.deepEqual(listed(page).sort(), [...beta].sort(), 'beta lists its 80 operations');
+  assert.equal(page.all('[data-empty-list="operations"]').length, 0);
+});
+
+test('a stack past the bound lists its first 500, names the rest as not shown, and opens the 501st through Another endpoint', async t => {
+  const { page, big } = await sizedRequest(t, root => ({ big: createSizedStack(root, 'big', 600) }));
+  await show(page, 'request');
+  const shown = listed(page), cut = page.q('[data-list-cut]');
+  // The stack's own order is by operation name; the list is its first 500.
+  const ordered = [...big].sort((a, b) => a.localeCompare(b));
+  assert.equal(shown.length, 500);
+  assert.equal(shown[0], ordered[0]); assert.equal(shown[499], ordered[499]);
+  assert.ok(!shown.includes(ordered[500]), 'the 501st is not shown');
+  assert.deepEqual(shown, ordered.slice(0, 500));
+  assert.deepEqual([cut.getAttribute('data-shown'), cut.getAttribute('data-total')], ['500', '600']);
+  assert.equal(page.all('[data-empty-list="operations"]').length, 0);
+  const unlisted = big.filter(operation => !shown.includes(operation));
+  assert.equal(unlisted.length, 100, 'shown plus not shown is the total');
+  await page.click('[data-req-other]');
+  await type(page, by(page, 'data-focus', 'req-path'), unlisted[0].slice(4));
+  await page.click('[data-req-load]'); await page.settle(80);
+  assert.equal(page.all('[data-req-problem]').length, 0);
+  assert.ok(page.q('[data-req-send]'), 'the unlisted operation opens as a draft');
+});
+
+test('a stack whose operations cannot be listed is not called empty and says none of its total are shown', async t => {
+  // Names over 2,048 bytes are left out and counted, never shortened.
+  const { page } = await sizedRequest(t, root => { createSizedStack(root, 'long', 2, { path: index => `/r${index}/${'x'.repeat(2100)}` }); });
+  await show(page, 'request');
+  assert.equal(page.all('[data-req-op]').length, 0);
+  assert.equal(page.all('[data-empty-list="operations"]').length, 0, 'a stack with operations is not called empty');
+  const cut = page.q('[data-list-cut]');
+  assert.deepEqual([cut.getAttribute('data-shown'), cut.getAttribute('data-total')], ['0', '2']);
+  assert.ok(page.q('[data-req-other]'), 'Another endpoint is offered');
+});
+
+test('a stack with no operations still reads as empty, and a repository with no stack names its setup step', async t => {
+  const { page } = await sizedRequest(t, root => { createSizedStack(root, 'empty', 0); });
+  await show(page, 'request');
+  assert.equal(page.q('[data-list-state]').getAttribute('data-list-state'), 'ready');
+  assert.equal(page.all('[data-empty-list="operations"]').length, 1);
+  assert.equal(page.all('[data-list-cut]').length, 0);
+  const none = await sizedRequest(t, () => {});
+  await show(none.page, 'request');
+  assert.equal(none.page.all('[data-req-stack]').length, 0);
+  assert.equal(none.page.q('[data-list-state]').getAttribute('data-list-state'), 'none');
+  assert.equal(none.page.all('[data-empty-list="operations"]').length, 1, 'the setup step is shown where the list would be');
+  assert.equal(none.page.calls.filter(name => name === 'stackOperations').length, 0, 'no stack, no list read');
+});
+
+test('choosing a second stack before the first one\'s rows arrive shows the second stack\'s rows', async t => {
+  // alpha's answer is held back until gamma's has been shown.
+  let release, held = 0;
+  const gate = new Promise(resolve => { release = resolve; });
+  const hold = handlers => ({ ...handlers, stackOperations: { touch: true, run: async params => {
+    if (params.stack === 'alpha') { held++; await gate; }
+    return handlers.stackOperations.run(params);
+  } } });
+  const { page, gamma } = await sizedRequest(t, threeStacks, hold);
+  const tick = async () => { for (let i = 0; i < 40; i++) await new Promise(resolve => setImmediate(resolve)); };
+  // Clicks without waiting on every read: alpha's stays in flight.
+  page.q('[data-mode="request"]').click();
+  for (let i = 0; i < 50 && !held; i++) await tick();
+  assert.equal(held, 1, 'alpha, the first stack, is being read');
+  assert.equal(page.q('[data-list-state]').getAttribute('data-list-state'), 'loading');
+  assert.equal(page.all('[data-empty-list="operations"]').length, 0, 'a list being read is not called empty');
+  by(page, 'data-req-stack', 'gamma').click();
+  for (let i = 0; i < 50 && listed(page).length !== gamma.length; i++) await tick();
+  assert.deepEqual(listed(page).sort(), [...gamma].sort());
+  release(); await page.settle(80);
+  assert.equal(by(page, 'data-req-stack', 'gamma').getAttribute('aria-pressed'), 'true');
+  assert.deepEqual(listed(page).sort(), [...gamma].sort(), 'alpha\'s late answer is dropped');
+});
+
+test('after a send the operation\'s row shows the recorded response without a reload', async t => {
+  const ctx = await lab(t); if (!ctx) return;
+  const { page, seen } = ctx;
+  await show(page, 'request');
+  assert.equal(by(page, 'data-req-op', QUOTE).getAttribute('data-req-recorded'), 'none');
+  await choose(page, QUOTE);
+  await type(page, input(page, 'path_orderId'), ORDER);
+  await send(page);
+  assert.deepEqual(seen().map(row => row.status), [422]);
+  assert.equal(by(page, 'data-req-op', QUOTE).getAttribute('data-req-recorded'), 'failure', 'the row is read again with the snapshot');
+  assert.equal(by(page, 'data-req-op', QUOTE).getAttribute('aria-current'), 'true');
+});
+
+test('a stack whose rows cannot be read says so and still offers Another endpoint', async t => {
+  const refuse = handlers => ({ ...handlers, stackOperations: { touch: true, run: async () => { throw Object.assign(new Error('unreadable'), { code: 'WORKBENCH_STACK_UNREADABLE' }); } } });
+  const { page } = await sizedRequest(t, threeStacks, refuse);
+  await show(page, 'request');
+  assert.equal(page.q('[data-list-state]').getAttribute('data-list-state'), 'failed');
+  assert.equal(page.all('[data-empty-list="operations"]').length, 0, 'an unread list is not called empty');
+  assert.equal(page.all('[data-list-cut]').length, 0);
+  await page.click('[data-req-other]');
+  assert.ok(page.q('[data-req-load]'), 'Another endpoint still opens');
+});
+
+// A switch that holds alpha's reads back while it is on.
+function alphaGate() {
+  const gate = { on: false, held: 0, release: null };
+  gate.wrap = handlers => ({ ...handlers, stackOperations: { touch: true, run: async params => {
+    if (gate.on && params.stack === 'alpha') { gate.held++; await new Promise(resolve => { gate.release = resolve; }); }
+    return handlers.stackOperations.run(params);
+  } } });
+  return gate;
+}
+const ticks = async (until, rounds = 50) => { for (let i = 0; i < rounds && !until(); i++) for (let j = 0; j < 40; j++) await new Promise(resolve => setImmediate(resolve)); };
+
+test('going back to a stack read before shows its rows at once while they are read again', async t => {
+  const gate = alphaGate();
+  const { page, alpha, gamma } = await sizedRequest(t, threeStacks, gate.wrap);
+  await show(page, 'request');
+  assert.deepEqual(listed(page).sort(), [...alpha].sort());
+  await chooseStack(page, 'gamma');
+  assert.deepEqual(listed(page).sort(), [...gamma].sort());
+  gate.on = true;
+  by(page, 'data-req-stack', 'alpha').click();
+  await ticks(() => gate.held === 1);
+  assert.equal(gate.held, 1, 'alpha is being read again');
+  assert.equal(page.q('[data-list-state]').getAttribute('data-list-state'), 'ready', 'no loading state for rows already read');
+  assert.deepEqual(listed(page).sort(), [...alpha].sort(), 'alpha\'s kept rows are shown at once');
+  gate.release(); await page.settle(80);
+  assert.deepEqual(listed(page).sort(), [...alpha].sort());
+});
+
+test('a held re-read of one stack never replaces the list of the stack chosen meanwhile', async t => {
+  const gate = alphaGate();
+  const { page, gamma } = await sizedRequest(t, threeStacks, gate.wrap);
+  await show(page, 'request');
+  await chooseStack(page, 'gamma');
+  gate.on = true;
+  by(page, 'data-req-stack', 'alpha').click();
+  await ticks(() => gate.held === 1);
+  assert.equal(gate.held, 1);
+  by(page, 'data-req-stack', 'gamma').click();
+  await ticks(() => by(page, 'data-req-stack', 'gamma').getAttribute('aria-pressed') === 'true' && page.q('[data-list-state]').getAttribute('data-list-state') === 'ready');
+  gate.release(); await page.settle(80);
+  assert.equal(by(page, 'data-req-stack', 'gamma').getAttribute('aria-pressed'), 'true');
+  assert.deepEqual(listed(page).sort(), [...gamma].sort(), 'alpha\'s answer does not appear under gamma');
 });

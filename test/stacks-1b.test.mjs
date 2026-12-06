@@ -209,7 +209,9 @@ test('STACKS-1B(a) dry run suggests but never applies a split; explicit migratio
   const old = knowledge(f, 'unsorted').operations[looseOp];
   passed(await command(f, ['stack', 'move', '--to', 'npm', looseOp, '--json']));
   assert.equal(knowledge(f, 'unsorted').operations[looseOp], undefined);
-  assert.deepEqual(knowledge(f, 'npm').operations[looseOp], old);
+  // The move stores the moved note's identifier (NOTES-1) and changes nothing else.
+  const { note_identifiers: named, ...moved } = knowledge(f, 'npm').operations[looseOp];
+  assert.deepEqual(moved, old); assert.equal(named.length, 1);
   const shown = passed(await command(f, ['show', looseOp, '--stack', 'npm']));
   assert.deepEqual(shown.notes, old.notes);
   noPromotedValues(sharedText(f));

@@ -38,6 +38,8 @@ refuses with `STACKS_MIGRATION_REQUIRED`.
 | `.sannr/README.md` | Generated introduction to the directory. |
 | `.sannr/stacks/<name>/stack.json` | Per-API environments, contracts and credential-variable references. |
 | `.sannr/stacks/<name>/sannr.json` | Per-API knowledge: operations, authored notes, verdicts and retained structural observations. |
+| `.sannr/stacks/<name>/origin.json` | Committed stack origin, generated once; see [stacks](stacks.md). |
+| `.sannr/stacks/<name>/local/<environment>.env` | Private values for one environment, written by `import --environment-file` and named by that environment's `envFile`. `.sannr/.gitignore` ignores `/stacks/*/local/`. A request reads a variable's line only when the environment's `localVariables` in `stack.json` lists its name. |
 | `.sannr/stacks/.sannr-graph.json` | Committed graph manifest with stable repository, provider, node and operation identities. |
 | `.sannr/stacks/graph.snapshot.json` | Default portable cross-repository snapshot; review it before publication. |
 | `.sannr/defaults.json` | Optional project defaults, including `default_stack`. |
@@ -63,8 +65,11 @@ Git, including a directory that has not been initialized as a Git repository.
 ## The files an agent host reads
 
 The full pointer block stays in `AGENTS.md`, where agents load it passively.
-An existing `CLAUDE.md` receives the same block; when absent, it is created with
-the single line `@AGENTS.md` to load that shared guidance. The block names the
+An existing `CLAUDE.md` receives the same block, unless it already imports
+`AGENTS.md` with an exact `@AGENTS.md` line (outside a code fence, an HTML
+comment or front matter); when absent, it is created with the single line
+`@AGENTS.md` to load that shared guidance. The block lists which operations
+have saved notes and how to look them up; it carries no note text. The block names the
 knowledge and guidance paths inside `.sannr/`.
 Host-native registrations stay in `.mcp.json` and `.codex/config.toml`, with
 additional supported host files where those hosts are present. They bind the

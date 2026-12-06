@@ -10,6 +10,7 @@ import { createMcpSession } from '../lib/mcp-transport.mjs';
 import { HOME_ENV_NAME, TOOL_NAME } from '../lib/brand.mjs';
 import { createFixtureStack, fixtureContextFile } from './helpers/stack-fixture.mjs';
 import { buildApiMapModel } from '../lib/api-map.mjs';
+import { budgetTokens } from '../lib/budget-measure.mjs';
 
 const packageRoot = fileURLToPath(new URL('../', import.meta.url));
 const op = 'GET /users';
@@ -282,8 +283,10 @@ test('Requests receive only their operation code locations, capped and disabled 
   t.diagnostic(`known.code: ${Buffer.byteLength(JSON.stringify(result.known.code))} UTF-8 bytes; complete envelope: ${Buffer.byteLength(JSON.stringify(result))} UTF-8 bytes`);
   assert.equal((await call('/unrelated')).known?.code, undefined);
   for (let n = 0; n < 7; n++) rmSync(join(f.root, `consumer-beta-${n}.mjs`));
-  assert.deepEqual((await call('/users')).known.code.remembered, ['old-url-helper.mjs'],
-    'the same MCP process notices removal and retains the honest historical fallback');
+  // The stored source_file was chosen by name at setup; it is never a code
+  // location, so with no call left the request has no known.code.
+  assert.equal((await call('/users')).known?.code, undefined,
+    'the same MCP process notices removal and does not fall back to the stored file');
   writeFileSync(join(f.root, 'new-beta-call.mjs'), `fetch(${JSON.stringify(`${f.servers.beta.baseUrl}/users`)});\n`);
   const refreshed = await call('/users');
   assert.deepEqual(refreshed.known.code.called_from, ['new-beta-call.mjs:1']);
@@ -291,7 +294,7 @@ test('Requests receive only their operation code locations, capped and disabled 
   const off = passed(await request({ ...f, env: { ...f.env, API_CONTEXT_OFF: '1' } }, '/users', ['--stack', 'beta']));
   assert.equal(off.known, null);
   const bounded = passed(await request({ ...f, env: { ...f.env, API_BUDGET: '500' } }, '/users', ['--stack', 'beta']));
-  assert.ok(Math.ceil(JSON.stringify(bounded).length / 4) <= 500 || bounded.budget_min);
+  assert.ok(budgetTokens(bounded) <= 500 || bounded.budget_min);
   if (!bounded.known?.code) assert.ok(bounded.known?.withheld?.code || bounded.known?.withheld?.known);
 });
 

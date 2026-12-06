@@ -8,27 +8,28 @@
 //
 // No execution happens in `init`. `learn` executes GET/HEAD only, never writes.
 
-import { codePathWithheld, forOperationCode, withCodeLocations } from '../lib/code-locations.mjs';
+import { codePathWithheld, forOperationCode, scopeBinding, sourceHints, withCodeLocations } from '../lib/code-locations.mjs';
 import { accessSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import {
-  CONTEXT_FILE as LEGACY_CONTEXT_FILE, MAX_CONTEXT_BYTES, readContract, operationsFrom, responseSchema, mapSourceFiles,
-  sourceFileFor, emptyContext, loadContext, loadContextSnapshot, inspectContext,
-  saveContext, saveContextNote, acceptNoteHistory, inspectNoteHistory, baselineNoteHistory, indexOf,
+  CONTEXT_FILE as LEGACY_CONTEXT_FILE, MAX_CONTEXT_BYTES, readContract, operationsFrom, responseSchema,
+  emptyContext, loadContext, loadContextSnapshot, inspectContext,
+  saveContext, saveContextNote, confirmContextNote, acceptNoteHistory, inspectNoteHistory, baselineNoteHistory, indexOf,
   freshnessFor, learnFromResponse, promotionPreview, liveContractDigest,
   noOperationsReason, provenanceStamp, ageReason, activeNotes,
   recordReachabilityFailure, recordLearnFailure, mergeVerifiedEntry,
 } from "../lib/context.mjs";
 import { noteEntries, noteKeyLabel, validNoteOperations } from "../lib/note-key.mjs";
+import { noteRevisionView } from "../lib/note-history.mjs";
 import { recordNoteReview, retireNote, noteReviewFailure } from '../lib/note-review-actions.mjs';
 import { reviewError, validateReviewActor } from '../lib/note-reviews.mjs';
 import { readAccountFacts, writeAccountFact } from "../lib/account-facts.mjs";
 import { contextFileFor, currentStackScope, withStackScope } from "../lib/stack-scope.mjs";
 import { projectPathProblem as setupPathProblem } from "../lib/connect.mjs";
-import { stackCatalog, resolveStack, stackScope, createStack, planStack, stackNameFromTitle, isBuiltinStack, isBuiltinFeedbackTarget, assertWritableStack } from "../lib/stacks.mjs";
+import { stackCatalog, resolveStack, stackScope, createStack, planStack, planStackDocument, writeStackDocument, stackNameFromTitle, isBuiltinStack, isBuiltinFeedbackTarget, assertWritableStack, stackOrigin } from "../lib/stacks.mjs";
 import { detectFirstStack, stackNameFromHost } from "../lib/first-stack.mjs";
 import { importRecord, parseImportSource, openImportSource, planImport, applyImport, importReceipt } from "../lib/stack-import.mjs";
 import { resolveConfig, authReadiness, credentialEnvironment, FALLBACK_BASE_URL, BUILTIN_DEFAULTS } from "../lib/config.mjs";
@@ -68,19 +69,21 @@ import { safeMcpValue } from "../lib/mcp-facts.mjs";
 import { renderMcpReport } from "../lib/mcp-report.mjs";
 import { inspectedToolFor, renderInlineMcp } from "../lib/mcp-delivery.mjs";
 import { blockText, blockCode, hasCommentMarkup, assertManagedBody, BLOCK_TEXT_MAX } from "../lib/block-text.mjs";
-import { registeredContextTools, renderInheritedLessons, renderStackContext } from "../lib/pointer-context.mjs";
-import { safeOutputPath as inspectOutputPath, writeOutputFile } from '../lib/output-path.mjs';
+import { registeredContextTools } from "../lib/pointer-context.mjs";
+import { lookupTopic } from "../lib/topic-lookup.mjs";
+import { addReference, removeReference, loadReferences, REFERENCES_FILE, MAX_REFERENCE_BYTES } from "../lib/references.mjs";
+import { safeOutputPath as inspectOutputPath, writeOutputFile, writeOutputFileAtomic } from '../lib/output-path.mjs';
 import { auditMcpDeclarations } from "../lib/mcp-audit.mjs";
 import { resolveOutputPath } from "../lib/output-path.mjs";
 import { evidenceDirectory, retainViewModel, writeViewFile, secretOnPage } from "../lib/view-records.mjs";
-import { buildApiMapModel, renderApiMapHtml, renderApiMapText, apiMapSummary, selectContractFile } from "../lib/api-map.mjs";
+import { buildApiMapModel, renderApiMapHtml, renderApiMapText, apiMapSummary, selectContractFile, mergeWithheld } from "../lib/api-map.mjs";
 import { setupGuidance, setupReceipt, renderSetupReceipt } from "../lib/onboarding.mjs";
 import { installPointerSentence, doctorSummaryLine, renderDoctorZen } from "../lib/install-voice.mjs";
 import { doctorTargetUrl, queryDoctorObservation, recordDoctorObservation, renderDoctorObservation } from "../lib/doctor-observation.mjs";
 import { currentSetupBinding } from "../lib/setup-binding.mjs";
 import { planSetupContract } from "../lib/setup-contract.mjs";
 import { emptyApiDiscoveryNext, emptyContractDiscoveryNext } from '../lib/discovery-guidance.mjs';
-import { captureOperationContext, queryOperationContext, migrateOperationContext } from "../lib/operation-context.mjs";
+import { captureOperationContext, queryOperationContext, migrateOperationContext, inspectOperationContext, latestRepairApply, presentRepairIssue, recordedRepairs, repairOperationContext } from "../lib/operation-context.mjs";
 import { contextCommandError } from "../lib/context-errors.mjs";
 import { backfillKeySources, renderKeySourceReport } from "../lib/key-source-evidence.mjs";
 import { importedClaimBindings, prepareImportedTestClaims, saveImportedTestClaims,
@@ -88,10 +91,11 @@ import { importedClaimBindings, prepareImportedTestClaims, saveImportedTestClaim
 import { resolveNoteEvidence } from '../lib/note-evidence.mjs';
 import { noteBasisStamp, NOTE_BASIS_KINDS } from '../lib/note-basis.mjs';
 import { noteDataText, noteCorrectionConflicts, NOTE_DATA_MEANING, decorateNoteRecord } from '../lib/note-projection.mjs';
+import { noteConfirmationView, confirmationLine, typedNoteDates, writtenDate, NOTE_DATE_ISSUE } from '../lib/note-confirmations.mjs';
 import { loadNoteReadContext, reviewLaneSummary, reviewAuthorSummary } from '../lib/note-read-model.mjs';
 import { configuredHttpContracts, loadHttpContract, httpContractMountInfo } from '../lib/http-operation-context.mjs';
 import { showObservationSummary, observationConfidence } from '../lib/show-observations.mjs';
-import { planPointers, refreshNotePointers, inspectPointerFiles, pointerPathProblem, writableDestinationProblem, containsMachineLocalPath } from '../lib/note-pointers.mjs';
+import { planPointers, refreshNotePointers, stackRefreshLines, stackRefreshAdvice, inspectPointerFiles, pointerPathProblem, writableDestinationProblem, containsMachineLocalPath, printableOperationKey } from '../lib/note-pointers.mjs';
 import { stacksMigrationRequired } from '../lib/stack-migration-state.mjs';
 import { readDraftNote, markDraftNoteAccepted } from '../lib/draft-notes.mjs';
 import { stackEvidenceClasses, formatEvidenceClassCounts, evidenceClass, projectKnownNotes, rankNoteRecords } from '../lib/evidence-confidence.mjs';
@@ -101,7 +105,7 @@ function requireStackMigrationBeforeWriting(root) {
   if (refusal) die(refusal.code, refusal.message, refusal.command);
 }
 
-import { cliStart, noticeText, takeConnectNotice, telemetryStatus, telemetryShow, telemetryOff, telemetryOn, telemetryReset, renderStatus, renderShow } from '../lib/telemetry.mjs';
+import { cliStart, noticeText, printOnNotice, takeConnectNotice, telemetryStatus, telemetryShow, telemetryOff, telemetryOn, telemetryReset, renderStatus, renderShow } from '../lib/telemetry.mjs';
 import { LAYOUT, LEGACY_LAYOUT, layoutFor, planLayout, ensureLayout, inspectLayoutReadme, legacyLayoutEntries, migrateLayout, projectedLayoutFiles } from "../lib/layout.mjs";
 
 const PACKAGE_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -319,16 +323,117 @@ async function cmdProtocol(argv) {
   if (!stackCatalog(repoRoot()).stacks.length && !isBuiltinStack(input.stack))
     selectRequestConfig(repoRoot(), environment ?? input.environment);
   if (environment !== undefined) input.environment = environment;
-  const { apiRequest, runEnvelope, transportError } = await import("../lib/client.mjs");
+  const { apiRequest, runEnvelope, transportFailure, missingCredentialWarnings } = await import("../lib/client.mjs");
   let result;
   try { result = Object.hasOwn(input, "requests") ? await runEnvelope(input, { initiator: "cli.protocol" }) : await apiRequest(input, { initiator: "cli.protocol" }); }
-  catch (error) { result = { ok: false, error: transportError(error), attempted: error.requestAttempts ?? 0 }; }
+  catch (error) { result = transportFailure(error, { ok: false, attempted: error.requestAttempts ?? 0 }); }
   console.log(JSON.stringify(result, null, 1));
+  for (const line of missingCredentialWarnings(result)) console.error(line);
   process.exitCode = result.ok ? 0 : 1;
+}
+
+// Registered reference files (lib/references.mjs). The registry holds paths,
+// titles and stacks, never file text; registering or removing one refreshes
+// managed blocks that already exist.
+function refreshReferencePointers(root) {
+  const saved = "The reference registry was saved";
+  const retry = `The reference registry is saved. Fix the named file, then run ${CLI_NAME} connect to refresh the managed instructions.`;
+  const catalog = stackCatalog(root);
+  let pointers;
+  if (!catalog.stacks.length) pointers = refreshNotePointers(root, retry, { saved, onlyWithBlock: true });
+  else {
+    const name = catalog.defaults.default_stack ?? catalog.stacks.map(row => row.name).sort()[0];
+    pointers = refreshStackPointers(root, () => stackScope(root, { stack: name }), saved);
+  }
+  if (pointers.state !== "failed") return pointers;
+  // The same advice the stack commands give, in reference wording.
+  return { ...pointers, retry, failures: pointers.failures.map(failure => ({ ...failure,
+    next: (failure.next ?? stackRefreshAdvice(failure, CLI_NAME)).replaceAll("the stack change is saved", "the reference registry is saved")
+      .replaceAll("The stack change is saved", "The reference registry is saved") })) };
+}
+function cmdReference(argv) {
+  const [, action, ...rest] = argv;
+  const usage = `Use: ${CLI_NAME} reference add <path> --title "<title>" [--stack <name>] | ${CLI_NAME} reference list | ${CLI_NAME} reference remove <path>`;
+  const positional = [], options = {};
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i];
+    if (arg === "--json") continue;
+    const match = /^--(title|stack)(?:=(.*))?$/su.exec(arg);
+    if (match) {
+      const value = match[2] ?? rest[++i];
+      if (value === undefined || options[match[1]] !== undefined) die("REFERENCE_ARGUMENTS_INVALID", `Provide --${match[1]} once with a value.`, usage);
+      options[match[1]] = value;
+    } else if (arg.startsWith("--")) die("REFERENCE_ARGUMENTS_INVALID", `Unknown reference flag.`, usage);
+    else positional.push(arg);
+  }
+  const root = repoRoot();
+  const refuse = error => {
+    const code = /^REFERENCE_[A-Z_]+$/u.test(error.code ?? "") ? error.code : "REFERENCE_FAILED";
+    console.error(JSON.stringify({ error: { code, message: code === "REFERENCE_FAILED" ? "The reference registry could not be changed." : error.message,
+      next: code === "REFERENCE_SECRET" ? "Remove the credential from the file, or register a different file. Nothing was registered." : usage } }, null, 1));
+    process.exit(["REFERENCE_SECRET", "REFERENCE_PATH_SECRET"].includes(code) ? 2 : 1);
+  };
+  if (action === "list") {
+    if (positional.length || Object.keys(options).length) die("REFERENCE_ARGUMENTS_INVALID", "reference list takes no arguments.", usage);
+    // Tolerant, so a person can see a bad entry and remove it by its path.
+    const registry = loadReferences(root, { tolerant: true });
+    console.log(JSON.stringify({ file: REFERENCES_FILE, references: registry.references,
+      ...(registry.problems.length ? { problems: registry.problems } : {}), max_bytes: MAX_REFERENCE_BYTES, requests_executed: 0 }, null, 1));
+    return;
+  }
+  if (action === "add") {
+    if (positional.length !== 1 || options.title === undefined) die("REFERENCE_ARGUMENTS_REQUIRED", "Provide one repository-relative path and --title.", usage);
+    let result;
+    try { result = addReference(root, { path: positional[0], title: options.title, stack: options.stack,
+      knownStacks: stackCatalog(root).stacks.map(row => row.name) }); }
+    catch (error) { refuse(error); }
+    const pointers = result.state === "unchanged" ? null : refreshReferencePointers(root);
+    console.log(JSON.stringify({ ...result, file: REFERENCES_FILE, ...(pointers ? { pointers } : {}), requests_executed: 0 }, null, 1));
+    if (pointers?.state === "failed") process.exitCode = 1;
+    return;
+  }
+  if (action === "remove") {
+    if (positional.length !== 1 || Object.keys(options).length) die("REFERENCE_ARGUMENTS_REQUIRED", "Provide the registered path to remove.", usage);
+    let result;
+    try { result = removeReference(root, positional[0]); } catch (error) { refuse(error); }
+    const pointers = refreshReferencePointers(root);
+    console.log(JSON.stringify({ ...result, file: REFERENCES_FILE, file_untouched: true, pointers, requests_executed: 0 }, null, 1));
+    if (pointers.state === "failed") process.exitCode = 1;
+    return;
+  }
+  die("REFERENCE_ACTION_UNKNOWN", "Choose reference add, list or remove.", usage);
 }
 
 function cmdContext(argv) {
   const [, action, file, ...extra] = argv;
+  if (action === 'repair') {
+    const flags = argv.slice(2), options = {};
+    for (let i = 0; i < flags.length; i++) {
+      const flag = flags[i];
+      if (flag === '--apply') options.apply = true;
+      else if (flag === '--accept-claims') options.acceptClaims = true;
+      else if (flag === '--json' || flag === '--dry-run') continue;
+      else if (['--if-digest', '--backup'].includes(flag) && flags[i + 1] && !flags[i + 1].startsWith('--'))
+        options[flag === '--backup' ? 'backup' : 'expectedDigest'] = flags[++i];
+      else die('CONTEXT_ARGUMENTS_INVALID', 'Unsupported context repair argument.', `Use: ${CLI_NAME} context repair [--apply --if-digest <digest> [--accept-claims]] [--backup <file>] [--json]`);
+    }
+    if (flags.includes('--dry-run') && options.apply)
+      die('CONTEXT_ARGUMENTS_INVALID', '--dry-run and --apply cannot be combined.');
+    if (options.acceptClaims && !options.apply)
+      die('CONTEXT_ARGUMENTS_INVALID', '--accept-claims applies only with --apply.');
+    try { console.log(JSON.stringify(repairOperationContext(repoRoot(), options), null, 1)); }
+    catch (error) {
+      const diagnostic = contextCommandError(error);
+      // The refusal carries the same claims list as the preview: validated
+      // identities, fixed sentences and lessons from readable observations only.
+      if (diagnostic.code === 'CONTEXT_REPAIR_CLAIMS_AT_RISK') {
+        console.error(JSON.stringify({ error: { ...diagnostic, details: error.details } }, null, 1));
+        process.exit(1);
+      }
+      die(diagnostic.code, diagnostic.message, diagnostic.next);
+    }
+    return;
+  }
   if (action === "query" && file === "--onboarding" && (!extra.length || extra.length === 1 && extra[0] === "--human")) {
     try {
       const receipt = queryDoctorObservation(repoRoot());
@@ -336,6 +441,35 @@ function cmdContext(argv) {
     }
     catch (error) { die(error.code?.startsWith("ONBOARDING_") ? error.code : "ONBOARDING_OBSERVATION_INVALID",
       "The saved onboarding observation is unavailable or damaged.", "Review the local onboarding evidence; retrieval never sends a request."); }
+    return;
+  }
+  if (action === "search") {
+    // One lookup by topic over every saved note and registered reference. No
+    // operation, no request, no file written.
+    const rest = argv.slice(2);
+    const texts = [];
+    let stack, limit;
+    for (let i = 0; i < rest.length; i++) {
+      const arg = rest[i];
+      if (arg === "--json") continue;
+      if (arg === "--stack" || arg === "--limit") {
+        const value = rest[++i];
+        if (value === undefined || value.startsWith("--")) die("CONTEXT_ARGUMENTS_INVALID", `Provide ${arg} with a value.`, `Use: ${CLI_NAME} context search "<text>" [--stack <name>] [--limit <n>]`);
+        if (arg === "--stack") stack = value; else limit = /^\d+$/u.test(value) ? Number(value) : NaN;
+      } else if (arg.startsWith("--stack=")) stack = arg.slice(8);
+      else if (arg.startsWith("--limit=")) limit = /^\d+$/u.test(arg.slice(8)) ? Number(arg.slice(8)) : NaN;
+      else if (arg.startsWith("--")) die("CONTEXT_ARGUMENTS_INVALID", "context search accepts only --stack, --limit and --json.", `Use: ${CLI_NAME} context search "<text>" [--stack <name>] [--limit <n>]`);
+      else texts.push(arg);
+    }
+    if (texts.length !== 1) die("CONTEXT_ARGUMENTS_REQUIRED", "Provide the search text as one quoted argument.", `Use: ${CLI_NAME} context search "<text>" [--stack <name>]`);
+    let result;
+    try { result = typedNoteDates(lookupTopic(repoRoot(), { search: texts[0], stack, ...(limit !== undefined ? { limit } : {}), cli: CLI_NAME })); }
+    catch (error) {
+      const code = /^(?:TOPIC_|STACK_|REFERENCE_)[A-Z_]+$/u.test(error.code ?? "") ? error.code : "CONTEXT_SEARCH_FAILED";
+      die(code, code === "CONTEXT_SEARCH_FAILED" ? "The saved notes could not be searched." : error.message,
+        code === "STACK_NOT_FOUND" ? `List stacks with ${CLI_NAME} stacks.` : `Use: ${CLI_NAME} context search "<text>" [--stack <name>]`);
+    }
+    console.log(JSON.stringify(result, null, 1));
     return;
   }
   if (action === "keys") {
@@ -356,7 +490,7 @@ function cmdContext(argv) {
   }
   const commands = { capture: captureOperationContext, query: queryOperationContext, migrate: migrateOperationContext };
   if (action && !Object.hasOwn(commands, action))
-    die("CONTEXT_ACTION_UNKNOWN", "The context action is not supported.", `Use: ${CLI_NAME} context <capture|query|migrate> input.json, or ${CLI_NAME} context keys`);
+    die("CONTEXT_ACTION_UNKNOWN", "The context action is not supported.", `Use: ${CLI_NAME} context <capture|query|migrate> input.json, ${CLI_NAME} context search "<text>", or ${CLI_NAME} context keys`);
   if (!action || !file || extra.length)
     die("CONTEXT_ARGUMENTS_REQUIRED", "Provide a context action and one JSON input file.", `Use: ${CLI_NAME} context <capture|query|migrate> input.json`);
   const input = commandJsonInput(file);
@@ -498,13 +632,19 @@ function inventoryContext(root, { write = true, contractPath = findContract(root
       message: "The context exceeds the 16 MiB storage limit; setup left it untouched.",
       next: "Reduce the existing knowledge file before running setup again." } };
 
-  const sources = mapSourceFiles(root);
+  // The hint is stored only for a stack this repository serves (one writer,
+  // shared with stack import). Operations already stored are never rewritten.
+  // The single store's configuration may name a base URL and no contract; its
+  // environment then uses the contract being inventoried, as its requests do.
+  const missing = ops.filter(({ op }) => !ctx.operations[op]);
+  const hints = missing.length ? sourceHints(root, { ...scopeBinding(root, currentStackScope(),
+    currentStackScope() ? null : { ...resolveConfig(root), contract: contractPath }), contract: contractPath }, missing) : new Map();
   let added = 0, omitted = 0;
   let hasOperations = Object.keys(ctx.operations).length > 0;
-  for (const { op, path } of ops) {
+  for (const { op } of ops) {
     if (ctx.operations[op]) continue;
     const entry = baselineNoteHistory({
-      source_file: sourceFileFor(path, sources),
+      source_file: hints.get(op) ?? null,
       verified_at: null,
       contract_digest: null,
       shape_hash: null,
@@ -584,22 +724,63 @@ function cmdStack(argv) {
     if (created.scope.config.contract) {
       const inventory = inventoryContext(root, { contractPath: created.scope.config.contract });
       if (inventory.error) die(inventory.error.code, inventory.error.message, inventory.error.next);
-    } else saveContext(root, emptyContext({ name: created.document.title, contractPath: null, contractDigest: null }));
+    } else saveEmptyStackKnowledge(root, created.scope, created.document.title);
   });
-  const report = { stack: created.stack, wrote: created.stackFile, context: created.contextFile, files: created.created };
-  console.log(argv.includes('--json') ? JSON.stringify(report, null, 2) : `${created.stack}: ${created.stackFile}\nKnowledge: ${created.contextFile}`);
+  const pointers = refreshStackPointers(root, () => created.scope);
+  const report = { stack: created.stack, wrote: created.stackFile, context: created.contextFile, files: created.created, pointers };
+  console.log(argv.includes('--json') ? JSON.stringify(report, null, 2)
+    : `${created.stack}: ${created.stackFile}\nKnowledge: ${created.contextFile}${stackPointerLine(pointers)}`);
+  if (pointers.state === 'failed') process.exitCode = 1;
+}
+// A stack created with no contract starts with an empty knowledge file, so a
+// note or a stack fact can be saved on it at once. Every path that creates
+// such a stack (`stack add`, setup, an import of environments) saves it here.
+function saveEmptyStackKnowledge(root, scope, name) {
+  withStackScope(scope, () => saveContext(root, emptyContext({ name, contractPath: null, contractDigest: null })));
+  return scope.contextFile;
+}
+// The managed blocks connect wrote into AGENTS.md and CLAUDE.md list the
+// stacks. A command that adds a stack or moves an operation between stacks
+// refreshes them the way a second connect would (the same refresh a note
+// runs), so the agent is never told there is no stack when there is. Only
+// blocks that already exist are rewritten; a repository that never ran
+// connect gets no agent file, and text outside the block is left as it is.
+// Every stack-changing command (stack add, stack move, stack import, init)
+// gives the same advice: the change is saved, so fix the named file and run
+// connect. Repeating the command is not offered: on init's first-stack path
+// it would refuse with CONTRACT_SELECTION_CONFLICT. Each failure carries its
+// own advice as `next`, so --json and init's JSON output say it too.
+const STACK_REFRESH_RETRY = `The stack change is saved. Fix the named file, then run ${CLI_NAME} connect to refresh the managed instructions.`;
+function withStackAdvice(pointers) {
+  return pointers.state !== 'failed' ? pointers : { ...pointers, retry: STACK_REFRESH_RETRY,
+    failures: pointers.failures.map(failure => ({ ...failure, next: stackRefreshAdvice(failure, CLI_NAME) })) };
+}
+function refreshStackPointers(root, selectScope, saved = 'The stack change was saved') {
+  let scope;
+  try { scope = selectScope(); }
+  catch (error) { return withStackAdvice({ state: 'failed', files: [], failures: [{ code: error.code ?? 'POINTER_WRITE_FAILED',
+    reason: `${saved}, but the managed instruction blocks could not be refreshed.` }] }); }
+  return withStackAdvice(withStackScope(scope, () => refreshNotePointers(root, STACK_REFRESH_RETRY, { saved, onlyWithBlock: true })));
+}
+// The report and per-failure advice live in lib/note-pointers.mjs so they
+// can be tested without running a command.
+function stackPointerLine(pointers) {
+  const lines = stackRefreshLines(pointers, CLI_NAME);
+  return lines.length ? `\n${lines.join('\n')}` : '';
 }
 function cmdStacks(argv) {
   if (argv.some((value, i) => i && value !== '--json')) die('STACK_ARGUMENT_INVALID', `Use ${CLI_NAME} stacks [--json].`);
   const root = repoRoot(), catalog = stackCatalog(root, { includeBuiltin: true });
-  const stacks = catalog.problems.length ? catalog.stacks.map(row => ({ name: row.name,
+  // `origin` is the stack's stored origin (lib/stack-origin.mjs), or null for
+  // a stack that has none.
+  const stacks = catalog.problems.length ? catalog.stacks.map(row => ({ name: row.name, origin: stackOrigin(row),
     environments: Object.keys(row.document.environments), contract: { state: 'unavailable' }, counts: null }))
     : catalog.stacks.map(row => withStackScope(stackScope(root, { stack: row.name }), () => {
     const ctx = loadContext(root), records = Object.values(ctx?.api_context?.operations ?? {});
     const cfg = resolveConfig(root);
     const confidence = stackEvidenceClasses(root, ctx ?? {}, { config: cfg, commits: false });
     const origin = importRecord(ctx);
-    return { name: row.name, environments: Object.keys(row.document.environments),
+    return { name: row.name, origin: stackOrigin(row), environments: Object.keys(row.document.environments),
       ...(origin ? { imported: { source: origin.source, ...(origin.commit ? { commit: origin.commit } : {}), at: origin.imported_at } } : {}),
       contract: { state: cfg.contract ? (existsSync(cfg.contract) ? 'bound' : 'missing') : 'not_bound',
         ...(cfg.contract ? { path: relative(root, cfg.contract) } : {}) },
@@ -664,6 +845,11 @@ function cmdInit(argv) {
     `Make that project target writable, then re-run ${commandResolution.local.command} init --agents.`);
   saveContext(root, ctx);
   const pointers = applyPointerPlans(pointerPlans);
+  // Without --agents, init still changed the stack's knowledge (and on the
+  // first-stack path created the stack), so blocks connect already wrote are
+  // refreshed as after stack add. --agents has just written them in full.
+  const refreshed = argv.includes("--agents") ? null
+    : refreshStackPointers(root, () => currentStackScope(), "The stack's knowledge was saved");
   const omitted = argv.includes("--agents")
     ? pointerOmissions(commandResolution, POINTER_FILES) : [];
 
@@ -674,22 +860,26 @@ function cmdInit(argv) {
     ...(r.skippedRoutes.length ? { skipped_routes: r.skippedRoutes } : {}),
     source_mapped: `${mapped}/${Object.keys(ctx.operations).length}`,
     pointers_written: pointers,
+    ...(refreshed ? { pointers: refreshed } : {}),
     omitted,
     command_resolution: publicCommandResolution(commandResolution),
     next: `${CLI_NAME} learn — execute safe reads and record what is actually true.`,
   }, null, 1));
+  if (refreshed?.state === "failed") process.exitCode = 1;
 }
 
 // Pointer blocks.
 //
-// AGENTS.md is the canonical instruction file. Existing CLAUDE.md files get
-// the same managed block; a new one is only an import bridge for older hosts.
+// AGENTS.md is the canonical instruction file. An existing CLAUDE.md gets the
+// same managed block unless it imports AGENTS.md (an exact `@AGENTS.md` line)
+// and AGENTS.md holds the block; a new one is only an import bridge.
 //
-// The split inside the block matters as much as the location. An agent will look
-// up an enum when it needs one; it will never look up "is anything weird about
-// this endpoint", because it does not know to ask. So gotchas are PUSHED into
-// the auto-loaded file, and everything else is PULLED from sannr.json when
-// there is an actual question.
+// The block says what saved knowledge exists and how to fetch it, never the
+// knowledge itself: which operations have notes (identifiers and counts), the
+// how many references are registered, and the retrieval paths. Notes arrive with the
+// request that needs them (`known`) or through one topic lookup
+// (`context search`, `api_note_context` with `search`), so every session does
+// not pay for every note, and the block asks for that lookup before advice.
 // POINTER_FILES is owned by lib/capabilities.mjs and imported above, so the
 // capabilities manifest and the code that writes these blocks name the SAME set.
 // The delimiters come from lib/brand.mjs, not from a literal here: unwire finds
@@ -1011,7 +1201,7 @@ async function cmdStackImport(argv) {
       // covers only the stacks that are in place, and names the one that failed.
       if (applied.failed) receipt = { ...importReceipt(plan, { written: applied.written }), ...(applied.written.length ? {} : { layout_files: [] }),
         failed: applied.failed, not_attempted: applied.not_attempted };
-      receipt.pointers = applied.scope ? withStackScope(applied.scope, () => refreshNotePointers(root, 'Repeat the same import command; an unchanged import only retries the refresh.'))
+      receipt.pointers = applied.scope ? refreshStackPointers(root, () => applied.scope)
         : { state: 'not-run', files: [] };
     }
     opened.release();
@@ -1045,7 +1235,9 @@ async function cmdStackImport(argv) {
     }
     if (receipt.layout_files.length) lines.push(`${dryRun ? 'Would also write' : 'Also wrote'} the managed directory's own files: ${receipt.layout_files.join(', ')}`);
     if (receipt.failed) lines.push(`Not written: ${[receipt.failed.stack, ...receipt.not_attempted].join(', ')}.`);
-    lines.push(dryRun ? 'Dry run: nothing was written. No API request was sent.' : `No API request was sent. Managed instructions: ${receipt.pointers.state}.`);
+    lines.push(dryRun ? 'Dry run: nothing was written. No API request was sent.' : 'No API request was sent.');
+    // The same file-by-file report and advice as stack add and stack move.
+    if (!dryRun) lines.push(...stackRefreshLines(receipt.pointers.state === 'not-run' ? { state: 'not-run', files: [] } : receipt.pointers, CLI_NAME));
     console.log(lines.join('\n'));
   }
   if (receipt.failed) {
@@ -1073,12 +1265,15 @@ async function cmdStackMove(argv) {
   }
   if (!to || !operation) die('STACK_MOVE_ARGUMENT_INVALID', 'Name one operation and a destination stack.', `${CLI_NAME} stack move --to <stack> "<METHOD /path>"`);
   assertWritableStack(to); assertWritableStack(from);
-  try {
-    const report = moveStackOperation(repoRoot(), { to, from, operation });
-    console.log(argv.includes('--json') ? JSON.stringify(report, null, 2)
-      : `${report.state}: ${operation} → ${to}. Run ${CLI_NAME} connect to refresh managed instructions.`);
-  } catch (error) { die(error.code ?? 'STACK_MOVE_FAILED', error.message,
+  const root = repoRoot();
+  let report;
+  try { report = moveStackOperation(root, { to, from, operation }); }
+  catch (error) { die(error.code ?? 'STACK_MOVE_FAILED', error.message,
     error.next ?? `Inspect ${CLI_NAME} stacks and name an unambiguous source with --from.`); }
+  report.pointers = refreshStackPointers(root, () => stackScope(root, { stack: to }));
+  console.log(argv.includes('--json') ? JSON.stringify(report, null, 2)
+    : `${report.state}: ${operation} → ${to}.${stackPointerLine(report.pointers)}`);
+  if (report.pointers.state === 'failed') process.exitCode = 1;
 }
 
 async function cmdConnect(argv, { silent = false, selectedContract, createdStackFiles = [], firstStackReport = null } = {}) {
@@ -1275,7 +1470,26 @@ async function cmdConnect(argv, { silent = false, selectedContract, createdStack
   let context = ctx ? "present" : "skipped";
   let inventoryPlan = null;
   let contextProblem = null;
-  if (!argv.includes("--no-pointers")) {
+  // Several stacks and none selected: there is no single knowledge file to
+  // plan, and the legacy path is not one of them. Report each stack's own
+  // store, read from disk, instead of that file as missing.
+  const stackSummary = (row, { planned } = {}) => withStackScope(stackScope(root, { stack: row.name }), () => {
+    const stackCtx = planned ? planned.ctx : loadContext(root), stackCfg = planned ? cfg : resolveConfig(root);
+    const classes = stackEvidenceClasses(root, stackCtx ?? {}, planned ? { config: stackCfg,
+      contract: planned.contract ? loadHttpContract(planned.contract, { pathPrefix: stackCfg.contractPathPrefix }) : null }
+      : { config: stackCfg, commits: false });
+    return { stack: row.name, ...(row.name === stackCatalog(root).defaults?.default_stack ? { default: true } : {}),
+      ...(planned ? { selected: true } : {}), knowledge: contextFile(),
+      state: planned ? planned.state : stackCtx ? "present" : "missing",
+      contract: stackCfg.contract ? (existsSync(stackCfg.contract) ? "bound" : "missing") : "not_bound",
+      base_url: stackCfg.baseUrlSource === "config" ? "configured" : "missing",
+      operations: classes.operations.size, evidence_classes: classes.counts };
+  });
+  let stackSummaries = unselectedStacks ? stackCatalog(root).stacks.map(row => stackSummary(row)) : null;
+  if (stackSummaries) {
+    const missing = stackSummaries.filter(row => row.state !== "present").map(row => row.stack);
+    context = missing.length ? `partial — no knowledge file for ${missing.join(", ")}` : "present";
+  } else if (!argv.includes("--no-pointers")) {
     // The setup plan is authoritative, including a refused or absent contract.
     const r = inventoryContext(root, { write: false, contractPath: cfg.contract });
     if (r.error) {
@@ -1289,6 +1503,12 @@ async function cmdConnect(argv, { silent = false, selectedContract, createdStack
       context = loadContext(root) ? "present" : (dryRun ? "would write" : "wrote");
     }
   }
+
+  // With a stack selected (a default, or --stack) among several, the closing
+  // lines still list every stack; the selected one shows connect's own plan.
+  if (!stackSummaries && currentStackScope() && stackCatalog(root).stacks.length > 1)
+    stackSummaries = stackCatalog(root).stacks.map(row => stackSummary(row, row.name === currentStackScope().stack
+      ? { planned: { ctx, contract: contractPlan.contract, state: context.split(" — ")[0] } } : undefined));
 
   // connect is the documented cold-install entrypoint too. Plan its first
   // inventory in the current layout, using the same creator as init/start.
@@ -1475,7 +1695,7 @@ async function cmdConnect(argv, { silent = false, selectedContract, createdStack
     if (bareStack) {
       const created = createStack(root, bareStack.plan.name, { baseUrl: bareStack.choice.base_url,
         ...(stackFlags.auth ? { auth: stackFlags.auth } : {}), ...(stackFlags.environment ? { environment: stackFlags.environment } : {}) });
-      withStackScope(created.scope, () => saveContext(root, emptyContext({ name: created.document.title ?? created.stack, contractPath: null, contractDigest: null })));
+      saveEmptyStackKnowledge(root, created.scope, created.document.title ?? created.stack);
       return withStackScope(created.scope, () => cmdConnect(argv, { silent, createdStackFiles: [...created.created, created.contextFile],
         firstStackReport: { ...firstStack_, action: "created" } }));
     }
@@ -1522,6 +1742,7 @@ async function cmdConnect(argv, { silent = false, selectedContract, createdStack
 
   const report = {
     ...(unselectedStacks ? { stack_selection: { state: 'not_selected', code: 'STACK_REQUIRED', available: stackCatalog(root).stacks.map(row => row.name) } } : {}),
+    ...(stackSummaries ? { stacks: stackSummaries } : {}),
     registry: registryStep,
     ...(firstStack_ ? { first_stack: firstStack_ } : {}),
     ...(dryRun ? { dry_run: true } : {}),
@@ -1607,9 +1828,15 @@ async function cmdConnect(argv, { silent = false, selectedContract, createdStack
     if (registryStep.reason) out.push(`       ${registryStep.reason}`);
     // "skipped" carries its reason after an em dash; render the reason on its
     // own line so the filename stays in the column every other row uses.
-    const [ctxState, ...ctxWhy] = context.split(" — ");
-    out.push(`  ${ctxState.padEnd(9)} ${contextFile()}`);
-    if (ctxWhy.length) out.push(`       ${ctxWhy.join(" — ")}`);
+    if (stackSummaries) for (const row of stackSummaries) {
+      out.push(`  ${row.state.padEnd(9)} ${row.knowledge}${row.default ? "   (default stack)" : ""}`);
+      if (row.selected && context.includes(" — ")) out.push(`       ${context.split(" — ").slice(1).join(" — ")}`);
+    }
+    else {
+      const [ctxState, ...ctxWhy] = context.split(" — ");
+      out.push(`  ${ctxState.padEnd(9)} ${contextFile()}`);
+      if (ctxWhy.length) out.push(`       ${ctxWhy.join(" — ")}`);
+    }
     const unresolved = credentials.filter((c) => c.state !== "envFile");
     if (unresolved.length) {
       out.push("", "  credentials an MCP host will NOT inherit from your shell:");
@@ -1919,21 +2146,27 @@ async function cmdLearn(argv) {
 
   let learned = 0, failed = 0, drifted = 0, requestAttempts = 0;
   const preview = [], outcomes = [];
-  const { apiLearnRead, transportError } = reads.length ? await import("../lib/client.mjs") : {};
+  const { apiLearnRead, transportError, missingCredentialWarnings } = reads.length ? await import("../lib/client.mjs") : {};
+  // One standard-error line per variable for the whole command, printed after
+  // the reads: "sent" if any read without it got a response, else "attempted".
+  const credentialNotices = [];
   for (const [op, entry] of reads) {
     const [method, path] = op.split(" ");
     let observation;
     try {
       observation = await apiLearnRead({ method, path, onAttempt: () => { requestAttempts += 1; } });
     } catch (error) {
+      if (error?.authMissing) credentialNotices.push({ auth_missing: error.authMissing });
       const detail = transportError(error).code;
       const transportFailed = ["TRANSPORT_FAILED", "REQUEST_TIMEOUT", "ECONNREFUSED", "ECONNRESET",
         "ENOTFOUND", "EAI_AGAIN", "ETIMEDOUT", "UND_ERR_CONNECT_TIMEOUT"].includes(detail);
       if (transportFailed) failed += 1;
       const receipt = { op, outcome: transportFailed ? "unreachable" : "client_failed", code: detail, verified: false };
-      outcomes.push(receipt);
+      // The report (never the recorded knowledge) says the read went out without its credential.
+      const reported = error?.authMissing ? { ...receipt, auth_missing: error.authMissing } : receipt;
+      outcomes.push(reported);
       if (dryRun) {
-        preview.push(transportFailed ? { op, unreachable: detail } : { ...receipt, status: null,
+        preview.push(transportFailed ? { op, unreachable: detail, ...(reported.auth_missing ? { auth_missing: reported.auth_missing } : {}) } : { ...reported, status: null,
           would_promote: { status_codes: [], fields: {} }, would_refuse: [] });
         continue;
       }
@@ -1946,6 +2179,7 @@ async function cmdLearn(argv) {
     }
 
     const { result, status, drift, body, verified } = observation;
+    if (result.auth_missing) credentialNotices.push(result);
     const redirected = drift.some(item => item.kind === "redirect");
     if (redirected) drifted += 1;
     const outcome = verified ? "verified" : status === 401 || status === 403 ? "authentication_failed"
@@ -1953,19 +2187,21 @@ async function cmdLearn(argv) {
     const receipt = { op, outcome, status, verified, evidence: result.evidence ?? null,
       assertions: result.assertions ? { passed: result.assertions.passed, failed: result.assertions.failed } : null,
       ...(result.error?.code ? { code: result.error.code } : {}) };
-    outcomes.push(receipt);
+    // The report (never the recorded knowledge) says the read went out without its credential.
+    const reported = result.auth_missing ? { ...receipt, auth_missing: result.auth_missing } : receipt;
+    outcomes.push(reported);
     const contract = responseSchema(doc, method, path);
     const environment = { name: cfg.name, production: cfg.production };
 
     if (!verified) {
-      if (dryRun) preview.push({ ...receipt, would_promote: { status_codes: [], fields: {} }, would_refuse: [],
+      if (dryRun) preview.push({ ...reported, would_promote: { status_codes: [], fields: {} }, would_refuse: [],
         ...(drift.length ? { drift } : {}) });
       else ctx.operations[op] = recordLearnFailure(entry, { ...receipt, stamp: learnStamp, drift });
       continue;
     }
     if (dryRun) {
       const { promoted, refused } = promotionPreview({ op, body, status, contract, environment });
-      preview.push({ ...receipt, would_promote: { status_codes: promoted.status_codes, fields: promoted.fields },
+      preview.push({ ...reported, would_promote: { status_codes: promoted.status_codes, fields: promoted.fields },
         would_refuse: refused, ...(drift.length ? { drift } : {}) });
       continue;
     }
@@ -1978,6 +2214,7 @@ async function cmdLearn(argv) {
     delete ctx.operations[op].shape_diverged_at;
     learned += 1;
   }
+  if (reads.length) for (const line of missingCredentialWarnings({ results: credentialNotices })) console.error(line);
 
   if (dryRun) {
     // No saveContext or pointer refresh. Private client evidence is retained.
@@ -3313,10 +3550,32 @@ function cmdRepos(argv) {
 
 function noteProjection(entry, operation, options = {}) {
   const projection = projectKnownNotes(entry, { ...options, operation });
-  for (const record of projection.history.records) Object.assign(record, decorateNoteRecord(record, { ...options, entry, history: projection.history }));
+  // Full records show when each note was written and last confirmed. The
+  // request envelope's known block is a separate projection and is unchanged.
+  const confirmation = record => noteConfirmationView(entry, record, { currentEvidence: options.reviewEvidenceFor });
+  // Each revision after the first carries what changed from the one before,
+  // computed here on every read; nothing is stored for it.
+  const revisions = new Map(projection.history.records.map(record => [record.id, record]));
+  for (const record of projection.history.records) Object.assign(record, decorateNoteRecord(record, { ...options, entry, history: projection.history }),
+    noteRevisionView(record, revisions), { confirmation: confirmation(record) });
+  for (const record of projection.records ?? []) if (record?.id) Object.assign(record, noteRevisionView(record, revisions), { confirmation: confirmation(record) });
   return { active_notes: projection.notes, note_history: projection.history,
     note_projection: { meaning: NOTE_DATA_MEANING, records: projection.records,
       conflicts: noteCorrectionConflicts(entry, projection.history, { operation, stack: currentStackScope()?.stack }) } };
+}
+// One line naming the note a record is a revision of.
+function noteNameLine(record) {
+  if (!record?.identifier) return "";
+  return `note ${record.identifier}${record.identifier_stored ? " (kept from a move or an import)" : ""}; revision ${record.revision} of ${record.revisions}${record.last_changed_at ? `; last changed ${record.last_changed_at}` : ""}`;
+}
+// What a revision changed from the one before: [-removed-] and {+added+} words.
+function changesLine(record) {
+  if (!Array.isArray(record?.changes)) return "";
+  const parts = record.changes.map(part => part.op === "removed" ? `[-${part.text}-]` : part.op === "added" ? `{+${part.text}+}` : part.text);
+  return `Changed from revision ${record.revision - 1}: ${parts.join("")}`;
+}
+function printNoteEvidence(reference) {
+  console.log(`    Evidence ${reference.run_id}: attachment-time state ${reference.state}; current receipt availability not checked; ${reference.provenance?.initiator ?? "unknown"}; ${reference.provenance?.transport ?? "unknown"}; ${reference.provenance?.observed_at ?? "unknown time"}${reference.scope?.operation ? `; ${reference.scope.operation}` : ""}. This link does not verify the explanation.`);
 }
 function printNoteReviewData(record) {
   console.log(`    ${terminalText(noteDataText(record))}`);
@@ -3362,33 +3621,42 @@ function stackFactDetail(ctx, { evidence, operation } = {}) {
     }
   }
   projection.note_projection.records = [...records.values()].map(record => ({ ...record.best,
-    contradictions: [...record.kinds], contradicted_operations: record.operations }));
+    contradictions: [...record.kinds], contradicted_operations: record.operations,
+    confirmation: noteConfirmationView(ctx.stack_facts, record.best) }));
   return { key: { kind: "stack" }, ...projection };
 }
 function printStackFacts(facts, argv) {
   if (!facts) return;
   console.log("Stack facts (authored guidance):");
+  // Each fact's review line and evidence print under that fact, the same
+  // shape as operation notes. Evidence is looked up by id in the history.
+  const evidenceByNote = new Map(facts.note_history.active.map(record => [record.id, record.provenance?.evidence ?? []]));
   for (const note of facts.note_projection?.records ?? facts.note_history.active) {
-    printNoteReviewData(note);
     const operations = note.provenance?.operations;
     const scope = operations === undefined ? "every operation" : validNoteOperations(operations) ? operations.map(terminalText).join(", ") : "invalid scope; review history";
-    console.log(`  ${terminalText(note.text)}\n    ${note.id}; ${terminalText(note.provenance?.by ?? "unknown author")}; ${terminalText(note.provenance?.at ?? "unknown date")}; applies to: ${scope}${note.contradictions?.length ? `; conflicts with latest observation (${note.contradictions.join(", ")}) on ${note.contradicted_operations.map(terminalText).join(", ")}` : ""}`);
+    console.log(`  ${terminalText(note.text)}\n    ${note.id}; ${terminalText(note.provenance?.by ?? "unknown author")}; ${terminalText(note.provenance?.at ?? "unknown date")}; applies to: ${scope}${noteNameLine(note) ? `; ${noteNameLine(note)}` : ""}${note.contradictions?.length ? `; conflicts with latest observation (${note.contradictions.join(", ")}) on ${note.contradicted_operations.map(terminalText).join(", ")}` : ""}`);
+    printNoteReviewData(note);
+    if (note.confirmation) console.log(`    ${terminalText(confirmationLine(note.confirmation))}`);
+    if (argv.includes("--history") && changesLine(note)) console.log(`    ${terminalText(changesLine(note))}`);
+    for (const reference of evidenceByNote.get(note.id) ?? []) printNoteEvidence(reference);
   }
   for (const issue of facts.note_history.issues) console.log(`  ${issue.code}: ${issue.message}`);
-  if (argv.includes("--history")) for (const note of facts.note_history.history) console.log(`  Superseded: ${terminalText(note.text)}; ${note.id}`);
+  if (argv.includes("--history")) for (const note of facts.note_history.history) console.log(`  Superseded: ${terminalText(note.text)}; ${note.id}${noteNameLine(note) ? `\n    ${noteNameLine(note)}` : ""}${changesLine(note) ? `\n    ${terminalText(changesLine(note))}` : ""}`);
   if (facts.note_history.state === "invalid") process.exitCode = 1;
 }
 
+// Every location printed here is one the current source scan found.
 function printCodeLocations(code) {
   if (!code) return;
-  console.log("Code locations (declared by code; not execution evidence):");
-  for (const key of ['defined_in', 'called_from']) for (const location of code[key] ?? []) {
-    const state = location.state === 'not-found' ? '; not found at the working tree'
-      : location.state === 'remembered' ? '; remembered source location' : '';
-    console.log(`  ${key}: ${terminalText(location.file)}${location.line ? `:${location.line}` : ''}${state}`);
+  if (!code.defined_in?.length && !code.called_from?.length) {
+    console.log("Code locations: the source scan found none for this operation.");
+    return;
   }
+  console.log("Code locations (declared by code; not execution evidence):");
+  for (const key of ['defined_in', 'called_from']) for (const location of code[key] ?? [])
+    console.log(`  ${key}: ${terminalText(location.file)}${location.line ? `:${location.line}` : ''}`);
 }
-async function printOperationDetail(detail, argv) {
+async function printOperationDetail(detail, argv, { digest: withDigest = true } = {}) {
   if (!detail.from && /^[A-Z]+ \//u.test(detail.op ?? '')) {
     detail = { ...detail, code: forOperationCode(repoRoot(), currentStackScope()?.stack, detail.op) };
     const { querySurvey } = await import('../lib/survey.mjs');
@@ -3399,8 +3667,22 @@ async function printOperationDetail(detail, argv) {
       detail.why = detail.why?.map(reason => String(reason).split(source).join('withheld'));
     }
   }
+  // The digest a write to this operation must name (null: nothing saved to
+  // read, so a write is not held). The same value a held write's refusal and
+  // api_note_context return; local notes and stack facts only. A caller whose
+  // loose match landed on another operation than the name asked about passes
+  // digest: false, and none is printed.
+  if (!withDigest) detail = { ...detail, notes_digest: null };
+  else if (!detail.from && typeof detail.op === "string") {
+    const { notesDigestFor } = await import("../lib/client.mjs");
+    const digest = notesDigestFor({ stack: currentStackScope()?.stack, environment: currentStackScope()?.config.name, operation: detail.op });
+    detail = { ...detail, notes_digest: digest };
+  }
+  // Every note record's dates are typed before any format prints them.
+  detail = typedNoteDates(detail);
   const history = detail.note_history;
   if (argv.includes("--human")) {
+    if (detail.notes_digest) console.log(`Notes digest for writes: ${detail.notes_digest}`);
     printStackFacts(detail.stack_facts, argv);
     printCodeLocations(detail.code);
     if (detail.survey) console.log(detail.survey.state === 'ready'
@@ -3429,14 +3711,20 @@ async function printOperationDetail(detail, argv) {
       console.log(`Note history: ${history.state}; ${history.digest}`);
       for (const issue of history.issues) console.log(`  ${issue.severity}: ${issue.code} — ${issue.message}`);
       console.log("Active guidance:");
-      for (const record of detail.note_projection?.records ?? history.active) console.log(`  ${record.id}\n    ${terminalText(record.text)}\n    ${record.provenance?.by ?? "unknown author"}; ${record.provenance?.at ?? "unknown date"}; ${record.evidence_class?.class ?? 'written'}${record.contradictions?.length ? `; conflicts with latest observation: ${record.contradictions.join(', ')}` : ''}${`\n    ${terminalText(noteDataText(record))}`}`);
+      // Each note's evidence prints directly under that note. The displayed
+      // records are a ranked copy of history.active, so the stored evidence
+      // is looked up by note id rather than by position: printing it after
+      // the loop put every run under whichever note happened to be last.
+      const evidenceByNote = new Map(history.active.map(record => [record.id, record.provenance?.evidence ?? []]));
+      for (const record of detail.note_projection?.records ?? history.active) {
+        console.log(`  ${record.id}\n    ${terminalText(record.text)}${noteNameLine(record) ? `\n    ${noteNameLine(record)}` : ""}${argv.includes("--history") && changesLine(record) ? `\n    ${terminalText(changesLine(record))}` : ""}\n    ${record.provenance?.by ?? "unknown author"}; ${record.provenance?.at ?? "unknown date"}; ${record.evidence_class?.class ?? 'written'}${record.contradictions?.length ? `; conflicts with latest observation: ${record.contradictions.join(', ')}` : ''}${`\n    ${terminalText(noteDataText(record))}`}${record.confirmation ? `\n    ${terminalText(confirmationLine(record.confirmation))}` : ''}`);
+        for (const reference of evidenceByNote.get(record.id) ?? []) printNoteEvidence(reference);
+      }
       printNoteConflicts(detail.note_projection);
-      for (const record of history.active) for (const reference of record.provenance?.evidence ?? [])
-        console.log(`    Evidence ${reference.run_id}: attachment-time state ${reference.state}; current receipt availability not checked; ${reference.provenance?.initiator ?? "unknown"}; ${reference.provenance?.transport ?? "unknown"}; ${reference.provenance?.observed_at ?? "unknown time"}${reference.scope?.operation ? `; ${reference.scope.operation}` : ""}. This link does not verify the explanation.`);
       if (!history.active.length) console.log("  No active notes.");
       if (argv.includes("--history")) {
         console.log("Superseded history (retained claims):");
-        for (const record of history.history) console.log(`  ${record.id}\n    ${record.text}\n    ${record.provenance?.by ?? "unknown author"}; ${record.provenance?.at ?? "unknown date"}\n    ${JSON.stringify(record.superseded)}`);
+        for (const record of history.history) console.log(`  ${record.id}\n    ${record.text}${noteNameLine(record) ? `\n    ${noteNameLine(record)}` : ""}${changesLine(record) ? `\n    ${terminalText(changesLine(record))}` : ""}\n    ${record.provenance?.by ?? "unknown author"}; ${record.provenance?.at ?? "unknown date"}\n    ${JSON.stringify(record.superseded)}${record.confirmation ? `\n    ${terminalText(confirmationLine(record.confirmation))}` : ''}`);
         if (!history.history.length) console.log("  No superseded notes.");
       } else if (history.history.length) console.log(`  ${history.history.length} superseded note(s); use --history to read them.`);
     }
@@ -3472,7 +3760,7 @@ function showAccountFacts(argv) {
       }
     } else die("SHOW_OPTION_INVALID", "Account facts use --scope account, --env, --human, --history or --json; they do not take an operation.");
   }
-  const projection = readAccountFacts(repoRoot(), { scope, history: argv.includes("--history"), maxFacts: 100 });
+  const projection = typedNoteDates(readAccountFacts(repoRoot(), { scope, history: argv.includes("--history"), maxFacts: Infinity }));
   const report = { stack: scope.stack, environment: scope.config.name, scope: "account", ...projection };
   if (argv.includes("--human")) {
     console.log(`Account facts: ${terminalText(scope.stack)} / ${terminalText(scope.config.name)}. Authored account guidance, not API-wide truth.`);
@@ -3480,14 +3768,36 @@ function showAccountFacts(argv) {
       const state = fact.credential_state === "changed" ? "credential changed since observed"
         : fact.credential_state === "unconfirmed" ? "not confirmed for this machine's credential"
           : fact.credential_state === "missing" ? "credential unavailable; cannot confirm applicability" : "credential unchanged since confirmation";
-      console.log(`  ${terminalText(fact.text)}\n    ${terminalText(fact.id)}; ${terminalText(fact.at ?? "unknown date")}; ${fact.shared ? "shared" : "private"}; ${terminalText(fact.credential_reference)}; ${state}${fact.superseded ? "; superseded" : ""}`);
+      console.log(`  ${terminalText(fact.text)}${noteNameLine(fact) ? `\n    ${noteNameLine(fact)}` : ""}${argv.includes("--history") && changesLine(fact) ? `\n    ${terminalText(changesLine(fact))}` : ""}\n    ${terminalText(fact.id)}; ${terminalText(fact.at ?? "unknown date")}; ${fact.shared ? "shared" : "private"}; ${terminalText(fact.credential_reference)}; ${state}${fact.superseded ? "; superseded" : ""}`);
       for (const evidence of fact.evidence ?? []) console.log(`    Evidence ${terminalText(evidence.run_id)}: attachment-time state ${terminalText(evidence.state)}; current receipt availability not checked. This link does not verify the explanation.`);
     }
     if (!projection.records.length) console.log("  No applicable account facts.");
-    if (projection.omitted) console.log(`Omitted ${projection.omitted} account fact(s). ${terminalText(projection.show_command)}`);
     for (const issue of projection.issues ?? []) console.log(`  ${terminalText(issue.code ?? issue)}: account history or confirmation needs attention.`);
   } else console.log(JSON.stringify(report, null, 1));
   if (projection.issues?.length) process.exitCode = 1;
+}
+
+// A stored operation entry as show prints it: every saved field except the
+// stored confirmation map, which is unprotected by any digest and reaches
+// output only through the validated view on each note record.
+// Its note dates are typed as every note output types them: a stored date
+// not in the form Sannr writes is printed as null, and the entry carries the
+// invalid-history issue.
+function storedEntryView(entry) {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return entry;
+  const { note_confirmations: _stored, ...rest } = entry;
+  let invalid = false;
+  const date = value => { if (value === undefined || value === null || writtenDate(value) !== null) return value; invalid = true; return null; };
+  if (Array.isArray(rest.notes_provenance)) rest.notes_provenance = rest.notes_provenance.map(item => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return item;
+    const typed = typedNoteDates({ provenance: item });
+    if (typed.history_issue) invalid = true;
+    return typed.provenance;
+  });
+  if (Object.hasOwn(rest, "noted_at")) rest.noted_at = date(rest.noted_at);
+  if (Array.isArray(rest.note_replacements)) rest.note_replacements = rest.note_replacements.map(item =>
+    item && typeof item === "object" && !Array.isArray(item) && Object.hasOwn(item, "at") ? { ...item, at: date(item.at) } : item);
+  return invalid ? { ...rest, history_issue: NOTE_DATE_ISSUE } : rest;
 }
 
 async function cmdShow(argv) {
@@ -3524,10 +3834,21 @@ async function cmdShow(argv) {
     // knowing an omitted operation's name. Reuse the map projection so its
     // inventory and observation counts cannot invent a second grading rule.
     const map = buildApiMapModel(root, { environment, learnedReasons: false });
-    const scoped = queryOperationContext(root, { stack: currentStackScope().stack }, { maxItems: 100, maxBytes: 1024 * 1024 });
+    const scopedRead = queryOperationContext(root, { stack: currentStackScope().stack }, { maxItems: 100, maxBytes: 1024 * 1024 });
+    // A stored operation key that is unsafe to print (printableOperationKey: a
+    // line break, a control or format character, a credential shape) is
+    // withheld here in every format, and counted as the map counts a withheld
+    // key. Routes under /Users, /home or /tmp are listed.
+    const unprintable = new Set();
+    const printable = op => { if (typeof op !== "string" || printableOperationKey(op)) return true; unprintable.add(op); return false; };
+    const scoped = { ...scopedRead,
+      operations: (scopedRead.operations ?? []).filter(record => printable(record?.identity?.operation)),
+      ...(scopedRead.note_context ? { note_context: { ...scopedRead.note_context,
+        records: (scopedRead.note_context.records ?? []).filter(record => printable(record?.operation)) } } : {}) };
+    const mapOperations = (map.operations ?? []).filter(row => printable(row.op));
     const evidence = stackEvidenceClasses(root, ctx ?? {}, { config: resolveConfig(root, environment ? { environment } : {}) });
     const noteRead = loadNoteReadContext(root, ctx);
-    const operations = (map.operations ?? []).map(row => {
+    const operations = mapOperations.map(row => {
       const grade = evidence.operations.get(row.op);
       return { ...row, ...(row.op && ctx?.operations?.[row.op]
         ? noteProjection(ctx.operations[row.op], row.op, { summary: grade?.summary, freshness: grade?.freshness, ...noteRead.forOperation(row.op) }) : { active_notes: [] }) };
@@ -3538,7 +3859,9 @@ async function cmdShow(argv) {
         responses: map.observations?.counted ?? 0, notes: map.counts?.notes ?? 0 },
       lanes: reviewLaneSummary(operations.flatMap(row => row.note_projection?.records ?? [])),
       authors: reviewAuthorSummary(operations.flatMap(row => row.note_projection?.records ?? [])),
-      operations, scoped, omissions: map.omissions ?? {}, withheld: map.withheld ?? {} };
+      operations, scoped, omissions: map.omissions ?? {},
+      withheld: unprintable.size ? mergeWithheld(map.withheld ?? {}, { "operation-key": unprintable.size }) : map.withheld ?? {} };
+    Object.assign(report, typedNoteDates(report));
     if (argv.includes("--human")) {
       console.log(`Stack ${report.stack}: ${report.counts.operations} operations; ${formatEvidenceClassCounts(report.counts.evidence_classes)}; ${report.counts.responses} retained responses; ${report.counts.notes} authored notes.`);
       console.log(report.meaning);
@@ -3557,6 +3880,7 @@ async function cmdShow(argv) {
       for (const record of scoped.operations) for (const observation of record.observations)
         if (observation.basis === "authored") for (const note of observation.notes ?? [])
           console.log(`\n${terminalText(record.identity.operation)} — inherited authored guidance (${terminalText(record.identity.environment)}): ${terminalText(note)}`);
+      if (unprintable.size) console.log(`${unprintable.size} stored operation key${unprintable.size === 1 ? "" : "s"} not listed because the key is unsafe to repeat here; find ${unprintable.size === 1 ? "it" : "them"} in the knowledge file.`);
       for (const [kind, count] of Object.entries(scoped.omissions)) if (count) console.log(`Omitted ${kind}: ${count}. Inspect an exact operation with show --stack ${report.stack} "<METHOD /path>".`);
       for (const issue of scoped.issues) console.log(`Unavailable history: ${terminalText(issue.code)}.`);
     } else console.log(JSON.stringify(report, null, 1));
@@ -3570,8 +3894,27 @@ async function cmdShow(argv) {
     `Qualify the tool with its registration label: ${CLI_NAME} show "<label>/<tool>"`);
   if (inspected) { console.log(JSON.stringify(inspected, null, 1)); return; }
   const keys = ctx ? Object.keys(ctx.operations) : [];
+  // An exact key first; then the saved operation a request to METHOD /path
+  // reaches (the resolver the hold and api_note_context use); then a
+  // substring of a saved key.
+  let resolverOperation;
+  const resolvedKey = async () => {
+    if (!/^[A-Za-z]+ \//u.test(wanted)) return undefined;
+    const { resolveStoredOperation } = await import("../lib/client.mjs");
+    const found = resolveStoredOperation({ stack: currentStackScope()?.stack, environment: environment ?? currentStackScope()?.config.name, operation: wanted }).operation;
+    resolverOperation = found ?? null;
+    return found && keys.includes(found) ? found : undefined;
+  };
   const key = keys.find((k) => k.toLowerCase() === wanted.toLowerCase())
+    ?? await resolvedKey()
     ?? keys.find((k) => k.toLowerCase().includes(wanted.toLowerCase()));
+  // A digest is printed only for the operation the shared resolver gives for
+  // the name as typed (a name it does not resolve: only its exact key). A
+  // case-insensitive or substring match that lands on another saved
+  // operation still shows it, named, with no digest: a write to the name
+  // asked about may need another one.
+  if (key !== undefined && resolverOperation === undefined) await resolvedKey();
+  const digestApplies = resolverOperation ? key === resolverOperation : key === wanted;
   const fromTests = inspectImportedTestClaims(root, key ?? wanted, {
     bindings: importedClaimBindings(resolveConfig(root, environment ? { environment } : {})) });
   if (!key) {
@@ -3599,7 +3942,7 @@ async function cmdShow(argv) {
         from: { repo: hit.provider.name, root: hit.provider.root },
         why: age?.stale ? [...reasons, `BUT ${ageLine}`] : reasons,
         ...(age ? { age } : {}),
-        ...hit.entry,
+        ...storedEntryView(hit.entry),
         ...showObservationProjection(root, hit.key, { configRoot: hit.provider.root, environment, legacyConfidence: confidence, entry: hit.entry, ctx: hit.ctx }),
         // Query from the consumer so only its current grants apply. A provider
         // may itself have grants that this consumer is not allowed to inherit.
@@ -3648,13 +3991,13 @@ async function cmdShow(argv) {
     ...(ctx?.stack_facts !== undefined ? { stack_facts: stackFactDetail(ctx, { evidence: stackEvidenceClasses(root, ctx, { config: resolveConfig(root, environment ? { environment } : {}) }), operation: key }) } : {}), op: key,
     why: age?.stale ? [...reasons, `BUT ${ageLine}`] : reasons,
     ...(age ? { age } : {}),
-    ...ctx.operations[key],
+    ...storedEntryView(ctx.operations[key]),
     ...showObservationProjection(root, key, { environment, legacyConfidence: confidence, entry: ctx.operations[key], ctx }),
     // Legacy verification and scoped client observations are separate records.
     // Show both without copying a response into a stronger legacy claim.
     scoped: queryOperationContext(root, { protocol: "http", operation: key }),
     ...(fromTests.claims.length ? { from_tests: fromTests } : {}),
-  }, argv);
+  }, argv, { digest: digestApplies });
 }
 
 // --- note ------------------------------------------------------------------
@@ -3676,7 +4019,7 @@ async function cmdShow(argv) {
 function noteArguments(argv) {
   argv = argv.filter(value => value !== "--json");
   const words = [], evidence = [], operations = [];
-  let supersedes, retires, reason, by, actor, basis, source, alongside = false, scope = "operation", scoped = false, shared = false, environment;
+  let supersedes, retires, reason, by, actor, basis, source, confirms, alongside = false, scope = "operation", scoped = false, shared = false, environment;
   for (let index = 1; index < argv.length; index++) {
     const value = argv[index];
     if (value === "--shared") {
@@ -3697,6 +4040,11 @@ function noteArguments(argv) {
       if (value === '--reason') { if (reason !== undefined) noteRefusal(noteReviewFailure(reviewError('NOTE_RETIRE_INVALID'))); reason = argument; }
       if (value === '--by') { if (by !== undefined) noteRefusal(noteReviewFailure(reviewError('NOTE_REVIEW_BY_REQUIRED'))); by = argument; }
       if (value === '--actor') { if (actor !== undefined) noteRefusal(noteReviewFailure(reviewError('NOTE_REVIEW_ACTOR_REQUIRED'))); actor = argument; }
+    } else if (value === "--confirms") {
+      const argument = argv[++index];
+      if (confirms !== undefined || !/^sha256:[a-f0-9]{64}$/.test(argument ?? ""))
+        noteArgumentError("NOTE_OPTION_INVALID", "--confirms needs one full note id (sha256:<64 hex>) and may appear once.");
+      confirms = argument;
     } else if (value === '--basis' || value === '--source') {
       const argument = argv[++index];
       if (!argument || argument.startsWith('--') || (value === '--basis' ? basis : source) !== undefined)
@@ -3716,16 +4064,18 @@ function noteArguments(argv) {
         if (supersedes) noteArgumentError("NOTE_OPTION_INVALID", "Provide --supersedes once.");
         supersedes = argument;
       }
-    } else if (value.startsWith("--")) noteArgumentError("NOTE_OPTION_INVALID", "Unknown note option.", "Use --scope stack or account, --operations, --shared, --supersedes, --alongside, --evidence or --json.");
+    } else if (value.startsWith("--")) noteArgumentError("NOTE_OPTION_INVALID", "Unknown note option.", "Use --scope stack or account, --operations, --shared, --supersedes, --alongside, --confirms, --evidence or --json.");
     else words.push(value);
   }
   if (supersedes && alongside) noteArgumentError("NOTE_OPTION_INVALID", "Choose --supersedes or --alongside, not both.");
   if (retires !== undefined && (supersedes || alongside || scope !== 'operation') || reason !== undefined && retires === undefined)
     noteRefusal(noteReviewFailure(reviewError('NOTE_RETIRE_INVALID')));
+  if (confirms !== undefined && (supersedes || alongside || retires !== undefined || operations.length || scope === "account"))
+    noteArgumentError("NOTE_OPTION_INVALID", "--confirms names one saved note; it takes no relationship, --operations or account scope.");
   if (operations.length && scope !== "stack") noteArgumentError("NOTE_OPTION_INVALID", "--operations requires --scope stack.");
   if (shared && scope !== "account") noteArgumentError("NOTE_OPTION_INVALID", "--shared requires --scope account.");
   const op = scope === "operation" ? words.shift() : undefined;
-  return { op, scope, operations, shared, text: words.join(" ").trim(), evidence, retires, reason, by, actor, basis, source,
+  return { op, scope, operations, shared, text: words.join(" ").trim(), evidence, retires, reason, by, actor, basis, source, confirms,
     relation: supersedes ? { supersedes } : alongside ? { alongside: true } : undefined };
 }
 
@@ -3800,11 +4150,19 @@ function draftNoteArguments(root, argv) {
   return { argv: expanded, draft, textDigest };
 }
 
-function cmdNote(argv) {
+// The note's own name beside the revision's hash: its stored identifier and
+// which revision the hash names. Absent when the history is not readable.
+function noteNameReceipt(record) {
+  return record?.identifier ? { identifier: record.identifier, revision: record.revision, revisions: record.revisions } : {};
+}
+
+async function cmdNote(argv) {
   const migration = stacksMigrationRequired(repoRoot());
   if (migration) noteRefusal({ refused: migration.code, reason: migration.message, next: migration.command });
   const acceptance = draftNoteArguments(repoRoot(), argv);
-  const { op, scope, operations, shared, text, relation, evidence, retires, reason, by, actor, basis, source } = noteArguments(acceptance.argv);
+  const { op, scope, operations, shared, text, relation, evidence, retires, reason, by, actor, basis, source, confirms } = noteArguments(acceptance.argv);
+  if (confirms !== undefined && (text || acceptance.draft || basis !== undefined || source !== undefined))
+    noteArgumentError("NOTE_OPTION_INVALID", "--confirms takes no note text, draft or basis; it re-dates the saved note.", `Use: ${CLI_NAME} note "<METHOD /path>" --confirms <note-id> [--evidence <run-id>]`);
   let basisStamp;
   try { basisStamp = noteBasisStamp(basis, source); }
   catch (error) { noteRefusal({ refused: error.code, reason: error.message }, error.code === 'SECRET_IN_NOTE' ? 2 : 3); }
@@ -3818,13 +4176,12 @@ function cmdNote(argv) {
     return;
   }
   if (by !== undefined || actor !== undefined) {
-    if (scope !== 'operation') noteArgumentError('NOTE_OPTION_INVALID', '--by and --actor currently apply to operation notes.');
     try { validateReviewActor(by ?? provenanceStamp(repoRoot()).by, actor === 'imported' ? 'agent' : actor ?? 'agent'); }
     catch (error) { reviewWriteError(error); }
   }
   const noteKey = scope === "stack" ? { kind: "stack" } : { kind: "operation", op };
   if (scope !== "operation" && !currentStackScope()) noteArgumentError("STACK_REQUIRED", "Choose a stack for its facts with --stack <name>.");
-  if ((scope === "operation" && !op) || !text) {
+  if ((scope === "operation" && !op) || (!text && confirms === undefined)) {
     noteArgumentError("NOTE_ARGUMENTS_REQUIRED", "Provide an operation and note.", `Use: ${CLI_NAME} note "<METHOD /path>" "<what you learned>" [--json]`);
   }
   if ([op, ...operations].filter(Boolean).some(containsMachineLocalPath)) {
@@ -3872,7 +4229,9 @@ function cmdNote(argv) {
 
   const root = repoRoot();
   if (scope === "account") {
-    const bound = currentStackScope(), cfg = bound.config, stamp = { ...provenanceStamp(root), ...basisStamp };
+    const bound = currentStackScope(), cfg = bound.config, stamp = { ...provenanceStamp(root), ...basisStamp, recorded_at: new Date().toISOString() };
+    if (by !== undefined) stamp.by = by;
+    if (actor !== undefined) stamp.actor = actor;
     let evidenceWarnings = [];
     if (evidence.length) {
       try {
@@ -3894,9 +4253,10 @@ function cmdNote(argv) {
     }
     const recorded = result.history?.records.find(record => record.id === result.note_id)?.provenance;
     console.log(JSON.stringify({ key: result.key, stack: bound.stack, environment: cfg.name, shared,
-      note_id: result.note_id, ...(result.unchanged ? { unchanged: "that active account fact is already recorded" } : { recorded: text }),
+      note_id: result.note_id, ...noteNameReceipt(result.history?.records.find(record => record.id === result.note_id)),
+      ...(result.unchanged ? { unchanged: "that active account fact is already recorded" } : { recorded: text }),
       reconfirmed: result.reconfirmed ?? false, credential_state: result.credential_state,
-      by: recorded?.by ?? stamp.by, at: recorded?.at ?? stamp.at, file: result.file,
+      by: recorded?.by ?? stamp.by, at: recorded ? writtenDate(recorded.at) : stamp.at, ...(recorded && writtenDate(recorded.at) === null ? { history_issue: NOTE_DATE_ISSUE } : {}), file: result.file,
       evidence: recorded?.evidence ?? [], ...(recorded?.basis ? { basis: recorded.basis, source: recorded.source } : {}),
       evidence_attachment: result.unchanged ? "unchanged; the receipt shows the original saved references; requested references were not attached" : "the receipt lists every saved reference; evidence from superseded notes is not inherited",
       ...(evidence.length ? { [result.unchanged ? "requested_evidence_warnings" : "evidence_warnings"]: evidenceWarnings } : {}),
@@ -3913,16 +4273,24 @@ function cmdNote(argv) {
 
   // A note about an operation nobody has recorded is still worth keeping: the
   // whole point is capturing knowledge about endpoints the contract missed.
-  const key = scope === "stack" ? undefined : Object.keys(ctx.operations).find((k) => k === op)
+  let key = scope === "stack" ? undefined : Object.keys(ctx.operations).find((k) => k === op)
     ?? Object.keys(ctx.operations).find((k) => k.replace(/\/+$/, "") === op.replace(/\/+$/, ""));
+  // A confirmation names a saved note, so its operation is the saved entry a
+  // request to METHOD /path reaches, as show and api_note_context resolve it.
+  if (confirms !== undefined && scope !== "stack" && key === undefined && /^[A-Za-z]+ \//u.test(op)) {
+    const { resolveStoredOperation } = await import("../lib/client.mjs");
+    const found = resolveStoredOperation({ stack: currentStackScope()?.stack, environment: currentStackScope()?.config.name, operation: op }).operation;
+    if (found && Object.hasOwn(ctx.operations, found)) key = found;
+  }
   const target = key ?? op;
   const stamp = provenanceStamp(root);
   Object.assign(stamp, basisStamp);
   // Keep the established authored date (and its presentation order). The
   // precise creation time lets self-trust distinguish a later same-day run.
-  if (scope === 'operation') stamp.recorded_at = new Date().toISOString();
+  // Every kind of note records it. An author kind is stored only when given.
+  stamp.recorded_at = new Date().toISOString();
   if (by !== undefined) stamp.by = by;
-  if (actor !== undefined || by !== undefined) stamp.actor = actor ?? 'agent';
+  if (actor !== undefined) stamp.actor = actor;
   let evidenceWarnings = [];
   if (evidence.length) {
     const cfg = resolveConfig(root);
@@ -3935,8 +4303,15 @@ function cmdNote(argv) {
   }
   let result;
   try {
-    result = saveContextNote(root, snapshot, { key: noteKey, ...(scope === "stack" ? { operations } : {}), note: text, stamp, relation });
+    result = confirms !== undefined
+      ? confirmContextNote(root, snapshot, { key: scope === "stack" ? noteKey : { kind: "operation", op: target }, note_id: confirms, stamp })
+      : saveContextNote(root, snapshot, { key: noteKey, ...(scope === "stack" ? { operations } : {}), note: text, stamp, relation, confirm: true });
   } catch (error) {
+    if (error.code === "NOTE_CONFIRM_RETIRED") noteRefusal({ refused: error.code, reason: error.message, note_id: error.note_id,
+      next: `Inspect ${CLI_NAME} show "${target}" --history for the retirement and its reason. To record that the claim holds again, save it as a new note.` });
+    if (error.code === "NOTE_CONFIRM_SUPERSEDED") noteRefusal({ refused: error.code, reason: error.message, note_id: error.note_id,
+      ...(error.replacement ? { replacement: error.replacement } : {}),
+      next: error.replacement ? `Read the replacement, then confirm it: ${CLI_NAME} note ${scope === "stack" ? "--scope stack" : `"${target}"`} --confirms ${error.replacement}` : `Inspect ${CLI_NAME} show "${target}" --history; the note is no longer active.` });
     if (error.code === 'NOTE_REVIEW_EVIDENCE_REQUIRED') reviewWriteError(error, { operation: scope === 'operation' ? target : undefined, stack: currentStackScope()?.stack });
     noteWriteError(error, scope);
   }
@@ -3950,15 +4325,19 @@ function cmdNote(argv) {
   const savedRecord = result.history?.records.find(record => record.id === result.note_id);
   const recordedStamp = savedRecord?.provenance;
   console.log(JSON.stringify({
-    ...(scope === "stack" ? { key: noteKey, stack: currentStackScope().stack } : { op: result.target }), ...(result.unchanged ? { unchanged: "that active note is already recorded" } : { recorded: text }),
-    ...draftReceipt, note_id: result.note_id, by: recordedStamp?.by ?? null, at: recordedStamp?.at ?? null, file: contextFile(),
+    ...(scope === "stack" ? { key: noteKey, stack: currentStackScope().stack } : { op: result.target }),
+    ...(result.unchanged ? { unchanged: "that active note is already recorded" } : { recorded: text }),
+    ...(result.confirmed ? { confirmed: true, ...result.confirmed } : {}),
+    ...draftReceipt, note_id: result.note_id, ...noteNameReceipt(savedRecord), by: recordedStamp?.by ?? null, at: writtenDate(recordedStamp?.at), ...(recordedStamp && writtenDate(recordedStamp.at) === null ? { history_issue: NOTE_DATE_ISSUE } : {}), file: contextFile(),
     evidence: recordedStamp?.evidence ?? [], ...(recordedStamp?.basis ? { basis: recordedStamp.basis, source: recordedStamp.source } : {}),
-    evidence_attachment: result.unchanged
+    evidence_attachment: result.confirmed
+      ? "the note's own references are unchanged; requested references were attached to the confirmation only"
+      : result.unchanged
       ? "unchanged; the receipt shows the original saved references; requested references were not attached"
       : "the receipt lists every saved reference; evidence from superseded notes is not inherited",
     // A retry preserves the original record, including its evidence. Warnings
     // about references supplied on this invocation must not describe that record.
-    ...(evidence.length ? { [result.unchanged ? "requested_evidence_warnings" : "evidence_warnings"]: evidenceWarnings } : {}), pointers,
+    ...(evidence.length ? { [result.unchanged && !result.confirmed ? "requested_evidence_warnings" : "evidence_warnings"]: evidenceWarnings } : {}), pointers,
     undeclared_operation: scope === "stack" || key ? undefined : "this operation was not in the contract; the note is kept anyway",
   }, null, 1));
   if (pointers.state === "failed") process.exitCode = 1;
@@ -4133,7 +4512,10 @@ async function cmdSuiteRun(argv) {
   // The client resolves config, context and auth at module load; importing it
   // lazily keeps every other sannr command (init/show/note/…) free of
   // that work and of any env problems it might surface.
-  const { runEnvelope, transportError } = await import("../lib/client.mjs");
+  const { runEnvelope, transportError, missingCredentialWarnings } = await import("../lib/client.mjs");
+  // One line per variable for the whole command, not one per suite, printed
+  // after every suite ran: "sent" if any step without it got a response.
+  const credentialNotices = [];
 
   const reports = [];
   for (const name of names) {
@@ -4159,9 +4541,11 @@ async function cmdSuiteRun(argv) {
         attempted: e.requestAttempts ?? (suite.requests.length ? 1 : 0),
         error: transportError(e) };
     }
+    credentialNotices.push(result, ...(result.results ?? []), ...(result.finally ?? []));
     reports.push({ file: file.slice(root.length + 1), ...suiteReport(suite, result) });
   }
 
+  for (const line of missingCredentialWarnings({ results: credentialNotices })) console.error(line);
   const allOk = reports.every((r) => r.ok);
   const requestAttempts = reports.reduce((sum, report) => sum + report.request_attempts, 0);
   const targetFields = requestAttempts > 0
@@ -4250,7 +4634,683 @@ async function cmdImport(argv) {
   }
 }
 
+// What the last import of a collection left to convert by hand: every
+// quarantined script with its request, its reason and its place in the source
+// file. A read: it writes nothing, sends nothing and never prints script text.
+async function cmdImportConversions(argv) {
+  const { importPostman, importPostmanV3, envValues, stableStringify } = await import("../lib/import.mjs");
+  const { conversionPacket, renderConversionPacket } = await import("../lib/import-conversions.mjs");
+  const { suiteNameProblem, SUITE_DIR } = await import("../lib/suites.mjs");
+  const usage = `${CLI_NAME} import conversions <collection.json|collection.yaml> [--suite <name>] [--values <postman-env.json>] [--json]`;
+  const source = argv.slice(2).find((arg, index, rest) => !arg.startsWith("-") && rest[index - 1] !== "--suite" && rest[index - 1] !== "--values");
+  if (!source || !existsSync(source))
+    die("IMPORT_SOURCE_NOT_FOUND", `No collection file at ${source ?? "(none given)"}.`, usage);
+  const unsupported = () => die("IMPORT_CONVERSIONS_UNSUPPORTED_SOURCE",
+    "The conversion listing reads Postman collections: v2.1 JSON or v3 YAML.",
+    "For other formats the import report names each quarantined script.");
+  if (statSync(source).isDirectory() || /\.bru$/i.test(source)) unsupported();
+  const sourceText = readFileSync(source, "utf8");
+  let document;
+  try { document = JSON.parse(sourceText); }
+  catch { document = (await import("../lib/yaml.mjs")).parseYaml(sourceText); }
+  if ((document?.resources && document?._type === "export") || /insomnia/i.test(document?.type ?? "") || document?._format_version !== undefined) unsupported();
+  const suiteFlag = flagValue(argv, "--suite");
+  let out, pointerPrefix = "";
+  if (/collection\/v2/i.test(document?.info?.schema ?? "")) {
+    const valuesFlag = flagValue(argv, "--values");
+    const values = valuesFlag ? envValues(JSON.parse(readFileSync(valuesFlag, "utf8"))) : {};
+    out = importPostman(document, { values, suiteName: suiteFlag ?? undefined, sourceText });
+  } else {
+    out = importPostmanV3(sourceText, { suiteName: suiteFlag ?? undefined, sourceText });
+    if (document?.collection && !document.item) pointerPrefix = "/collection";
+  }
+  const nameProblem = suiteNameProblem(out.name);
+  if (nameProblem) die(nameProblem.code, nameProblem.message, nameProblem.next);
+  // The manifest stores a digest, not a path, so the source is named again
+  // here and compared with what was imported.
+  let saved = "none";
+  const manifest = join(repoRoot(), SUITE_DIR, `${out.name}.provenance.json`);
+  if (existsSync(manifest)) {
+    try { saved = JSON.parse(readFileSync(manifest, "utf8")).source_sha256 === out.provenance.source_sha256 ? "matches" : "differs"; }
+    catch { saved = "differs"; }
+  }
+  const packet = conversionPacket(out, { path: source, pointerPrefix, saved });
+  console.log(argv.includes("--json") ? stableStringify(packet) : renderConversionPacket(packet, { cli: CLI_NAME }));
+}
+
+// --- import: Postman environment files -------------------------------------
+//
+// `--environment-file` turns a team's Postman environment exports into the
+// stack's environments. lib/import-environments.mjs decides everything and
+// prints no value; this part reads the files, asks Git whether the private
+// file would really be private, and writes in an order that leaves nothing
+// half-described: the ignore rule first, then stack.json, then the private
+// files, then the suite and, last, the record of the environments.
+const ENVIRONMENT_VALUE_FLAGS = ["--environment-file", "--environment-name", "--stack", "--production", "--not-production", "--replace-edited", "--requests-environment"];
+const flagValues = (argv, name) => argv.flatMap((value, index) => {
+  if (value !== name) return [];
+  const next = argv[index + 1];
+  if (next === undefined || next.startsWith("--")) die("IMPORT_FLAG_VALUE_REQUIRED", `${name} needs a value after it.`, `Give one value after each ${name}.`);
+  return [next];
+});
+
+async function environmentImportInput(argv) {
+  const paths = flagValues(argv, "--environment-file"), named = flagValues(argv, "--environment-name");
+  // A name stands for an export with no variables; mixing it with real
+  // exports would leave it unclear which one an environment came from.
+  if (paths.length && named.length) die("IMPORT_ENVIRONMENT_FLAGS_CONFLICT", "--environment-file and --environment-name were both given.",
+    "Use --environment-file for each Postman environment export, or --environment-name <name> when there is no export to pass; not both.");
+  if (!paths.length && !named.length) {
+    const stray = ["--production", "--not-production", "--replace-edited", "--requests-environment", "--copy-plain-values"].filter((flag) => argv.includes(flag));
+    if (stray.length) die("IMPORT_ENVIRONMENT_FILE_REQUIRED", `${stray.join(", ")} applies to Postman environment files, and none was given.`,
+      "Add --environment-file <postman-environment.json> once for each environment export, or --environment-name <name> when the collection spells out its host.");
+    return null;
+  }
+  const { readPostmanEnvironment, namedEnvironment, ENVIRONMENT_FILE_BYTES } = await import("../lib/import-environments.mjs");
+  const files = named.length ? named.map((name) => namedEnvironment(name)) : paths.map((path) => {
+    let stat;
+    try { stat = statSync(path); } catch { die("IMPORT_ENVIRONMENT_FILE_NOT_FOUND", `No environment file at ${path}.`, "Export the environment from Postman and pass its path after --environment-file."); }
+    if (!stat.isFile() || stat.size > ENVIRONMENT_FILE_BYTES) die("IMPORT_ENVIRONMENT_FILE_INVALID", `${basename(path)} is not a readable environment export.`, "Pass a Postman environment or globals export, as Postman writes it.");
+    try { return readPostmanEnvironment(readFileSync(path, "utf8"), { file: basename(path) }); }
+    catch (error) { die(error.code ?? "IMPORT_ENVIRONMENT_FILE_INVALID", error.message, error.next ?? "Export the environment from Postman again."); }
+  });
+  return { files, named: named.length > 0, requestsEnvironment: flagValues(argv, "--requests-environment")[0] ?? null,
+    stack: flagValues(argv, "--stack")[0] ?? null, copyPlainValues: argv.includes("--copy-plain-values"),
+    stated: { production: new Set(flagValues(argv, "--production")), notProduction: new Set(flagValues(argv, "--not-production")) },
+    replaceEdited: new Set(flagValues(argv, "--replace-edited")) };
+}
+
+async function planEnvironmentImport(root, out, input) {
+  const { planEnvironments, referenceVariables, stackEnvironmentName, localFilePath, ENVIRONMENT_FACTS_SUFFIX } = await import("../lib/import-environments.mjs");
+  const { LOCAL_FILE_BYTES } = await import("../lib/local-variables.mjs");
+  const { SUITE_DIR } = await import("../lib/suites.mjs");
+  const catalog = stackCatalog(root);
+  // A stack whose configuration cannot be read safely is never written to.
+  if (catalog.problems.length) die(catalog.problems[0].code, catalog.problems[0].message, catalog.problems[0].next ?? "Repair the stack configuration, then import the environments again.");
+  let stack = input.stack ?? catalog.defaults.default_stack ?? (catalog.stacks.length === 1 ? catalog.stacks[0].name : null);
+  if (!stack && catalog.stacks.length) die("STACK_REQUIRED", `This repository has several stacks (${catalog.stacks.map((row) => row.name).join(", ")}); say which one receives these environments.`, "Add --stack <name>.");
+  if (!stack) stack = stackNameFromTitle(input.collection?.info?.name ?? out.name);
+  const row = catalog.stacks.find((candidate) => candidate.name === stack) ?? null;
+  const factsPath = join(root, SUITE_DIR, `${out.name}${ENVIRONMENT_FACTS_SUFFIX}`);
+  safeOutputPath(factsPath);
+  let previous = null;
+  if (existsSync(factsPath)) {
+    try { const parsed = JSON.parse(readFileSync(factsPath, "utf8")); if (parsed?.v === 1 && parsed.source_kind === "postman-environment") previous = parsed; }
+    catch { previous = null; }
+  }
+  const localFiles = new Map();
+  for (const file of input.files) {
+    const name = file.scope === "globals" ? null : stackEnvironmentName(file.name);
+    if (!name || localFiles.has(name)) continue;
+    const path = join(root, LAYOUT.collection, stack, localFilePath(name));
+    safeOutputPath(path);
+    let text = null;
+    if (existsSync(path)) {
+      if (statSync(path).size > LOCAL_FILE_BYTES) die("IMPORT_LOCAL_FILE_LIMIT", `The private file for environment '${name}' is larger than this command reads.`, "Shorten the file, then import again.");
+      text = readFileSync(path, "utf8");
+    }
+    localFiles.set(name, text);
+  }
+  const references = [...new Set([...out.suite.requests, ...out.todo].map((step) => step.auth).filter((auth) => typeof auth === "string" && auth !== "none"))];
+  const title = typeof input.collection?.info?.name === "string" && input.collection.info.name.trim() && !secretIn(input.collection.info.name)
+    ? input.collection.info.name.trim().slice(0, 200) : null;
+  let plan;
+  try {
+    plan = planEnvironments({ stack, suite: out.name, title, existing: row?.document ?? null, previous, files: input.files, collection: input.collection,
+      auth: out.report.environment?.auth ?? (references.length === 1 ? references[0] : null),
+      // With no variable for the base URL, it is the host most requests name
+      // (the importer's own ranking). Requests to another host stay as the
+      // importer left them.
+      literalBase: !out.report.environment?.base_url_variable && out.report.required_origins?.length >= 1 ? out.report.environment.baseUrl : null,
+      credentials: [...new Set(references.flatMap(referenceVariables))],
+      credentialSources: new Map((out.report.credential_references ?? []).filter((entry) => entry.env).map((entry) => [entry.variable, entry.env])),
+      stated: input.stated, replaceEdited: input.replaceEdited, copyPlainValues: input.copyPlainValues, localFiles,
+      stepReferences: out.suite.requests.map((step) => typeof step.auth === "string" ? step.auth : null),
+      withoutOrigin: out.requests?.without_origin ?? null, hostUnknown: out.requests?.host_unknown ?? null });
+  } catch (error) { die(error.code ?? "IMPORT_ENVIRONMENT_PLAN_FAILED", error.message, error.next ?? "Correct the environment files or flags, then import again."); }
+  // A new stack with no environment that could be created is not written.
+  plan.usable = Object.keys(plan.document.environments).length > 0;
+  plan.stackPlan = null;
+  if (plan.changed && plan.usable) {
+    try { plan.stackPlan = planStackDocument(root, stack, plan.document, { retry: "the import" }); }
+    catch (error) { die(error.code ?? "STACK_INVALID", error.message, error.next ?? "Repair the stack configuration, then import the environments again."); }
+  }
+  plan.factsPath = factsPath;
+  return plan;
+}
+
+// The private files must be ignored before one is written. Git is asked, not
+// trusted to follow the rule: the same two checks saved-request input files
+// pass. Outside a Git work tree there is nothing to leak into.
+async function prepareEnvironmentWrites(root, plan, valuesFiles = []) {
+  const { LOCAL_IGNORE_RULE } = await import("../lib/import-environments.mjs");
+  if (!plan.templates.length && !valuesFiles.length) return;
+  const ignoreFile = join(root, LAYOUT.gitignore);
+  safeOutputPath(ignoreFile);
+  const current = existsSync(ignoreFile) ? readFileSync(ignoreFile, "utf8") : "";
+  if (!current.replaceAll("\r\n", "\n").split("\n").includes(LOCAL_IGNORE_RULE))
+    writeOutputFile(ignoreFile, `${LOCAL_IGNORE_RULE}\n${current}`, { mkdir: true });
+  let inside = false;
+  try { inside = execFileSync("git", ["rev-parse", "--is-inside-work-tree"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() === "true"; }
+  catch { inside = false; }
+  if (!inside) return;
+  // The values files of saved requests sit under the same ignored folder and
+  // are asked about in the same way, before any of them is written.
+  for (const path of [...plan.templates.map((template) => [LAYOUT.collection, plan.stack, template.path].join("/")), ...valuesFiles]) {
+    let tracked = "unknown", ignored = false;
+    try { tracked = execFileSync("git", ["ls-files", "--", path], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }); } catch { tracked = "unknown"; }
+    try { execFileSync("git", ["check-ignore", "--quiet", "--", path], { cwd: root, stdio: "ignore" }); ignored = true; } catch { ignored = false; }
+    if (tracked.trim() || !ignored)
+      die("IMPORT_LOCAL_FILE_NOT_PRIVATE", `${path} is tracked by Git or is not ignored, so no private file was written.`,
+        `Keep the rule ${LOCAL_IGNORE_RULE} in ${LAYOUT.gitignore} and remove that path from the index, then import again.`);
+  }
+}
+function writeEnvironmentFiles(root, plan) {
+  if (plan.stackPlan) {
+    const written = writeStackDocument(plan.stackPlan);
+    console.log(`wrote ${written.stackFile}`);
+    // A stack this import created gets its origin with its first stack.json.
+    if (written.originFile) console.log(`wrote ${written.originFile}`);
+    // It also gets an empty knowledge file, as a stack from `stack add` does, so
+    // its first note is not refused. A stack that already existed keeps what it
+    // has: a knowledge file that is missing there is a person's to restore.
+    if (plan.stackPlan.existing === null) {
+      const document = plan.stackPlan.document;
+      const scope = stackScope(root, { stack: plan.stack, environment: document.default_environment });
+      if (!existsSync(join(root, scope.contextFile)))
+        console.log(`wrote ${saveEmptyStackKnowledge(root, scope, document.title ?? plan.stack)}`);
+    }
+  }
+  for (const template of plan.templates) {
+    const path = join(root, LAYOUT.collection, plan.stack, template.path);
+    safeOutputPath(dirname(path), { directory: true });
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    writeOutputFileAtomic(path, template.text, { mode: 0o600 });
+  }
+  if (plan.templates.length) console.log(`wrote ${plan.templates.length} private file(s) under ${[LAYOUT.collection, plan.stack, "local"].join("/")}/ (ignored by Git)`);
+}
+async function writeEnvironmentFacts(plan) {
+  const { stableStringify } = await import("../lib/import.mjs");
+  const { scanMetadataSecrets } = await import("../lib/verdicts.mjs");
+  scanMetadataSecrets(plan.facts);
+  writeOutputFile(plan.factsPath, stableStringify(plan.facts) + "\n", { mkdir: true });
+}
+
+// --- import: requests with no check become saved requests ------------------
+//
+// lib/import-saved-requests.mjs decides which requests and builds each
+// document; this part gives it what only the machine knows (the planned
+// stack, the files already there, how full the listing is, whether Git would
+// keep a values file private) and the product's own validators. Everything is
+// decided here, before the first write.
+const SAVED_REQUEST_LISTING = 500, REQUEST_VALUES_BYTES = 256 * 1024;
+const insideGitWorkTree = (root) => {
+  try { return execFileSync("git", ["rev-parse", "--is-inside-work-tree"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() === "true"; }
+  catch { return false; }
+};
+/** What the last import of this suite recorded about its saved requests. */
+function previousSavedRequests(provPath) {
+  try {
+    const recorded = JSON.parse(readFileSync(provPath, "utf8"))?.saved_requests;
+    if (recorded === null || typeof recorded !== "object" || Array.isArray(recorded)) return {};
+    return Object.fromEntries(Object.entries(recorded).filter(([, entry]) => entry && typeof entry.reference === "string" && typeof entry.id === "string" && typeof entry.sha256 === "string"));
+  } catch { return {}; }
+}
+/** The digest the last import or accepted capture recorded for the suite file it wrote, or null. */
+function recordedSuiteDigest(provPath) {
+  try { const digest = JSON.parse(readFileSync(provPath, "utf8"))?.suite_sha256; return typeof digest === "string" && /^[a-f0-9]{64}$/.test(digest) ? digest : null; }
+  catch { return null; }
+}
+const SUITE_FILE_BYTES = 16 * 1024 * 1024;
+/**
+ * What an import that ends with no checked request does about a suite file of
+ * its name. A suite cannot be empty, so there is nothing to write. The file is
+ * removed only when an import or an accepted capture wrote exactly those
+ * bytes, which the manifest's `suite_sha256` shows. Any other file is
+ * somebody's: one a person wrote, one from before the digest was recorded, or
+ * one changed since. It is left byte for byte, and the report says so.
+ */
+function suiteFilePlan(root, name, provPath, todo) {
+  const found = fileDigest(join(root, SUITE_DIR, `${name}.json`), SUITE_FILE_BYTES);
+  if (!found) return null;
+  const recorded = recordedSuiteDigest(provPath);
+  if (found.sha256 !== null && recorded === found.sha256) return { action: "remove" };
+  // A request this import puts back in the todo file may still be a step there.
+  let still = [];
+  try {
+    const steps = JSON.parse(found.bytes.toString("utf8"))?.requests, back = new Set(todo.map((entry) => entry.id));
+    still = (Array.isArray(steps) ? steps : []).map((step) => step?.id).filter((id) => typeof id === "string" && back.has(id));
+  } catch { still = []; }
+  return { action: "keep", reason: recorded ? "changed-since-written" : "not-written-by-an-import", ...(recorded ? { recorded } : {}), ...(still.length ? { still_steps: still } : {}) };
+}
+function renderSuiteFilePlan(plan, name, dryRun) {
+  if (plan.action === "remove") return ` The suite file the last import or an accepted capture wrote ${dryRun ? "would be" : "is"} removed: none of its steps has a check now.`;
+  const why = plan.reason === "changed-since-written" ? "It was changed since an import or an accepted capture wrote it" : "No import or accepted capture is on record as having written it";
+  const count = plan.still_steps?.length ?? 0;
+  return ` A suite file named ${name}.json is there. ${why}, so it is left as it is.${count ? ` ${count} request(s) now in the todo file ${count === 1 ? "is still a step" : "are still steps"} in that file: ${plan.still_steps.join(", ")}.` : ""}`;
+}
+async function planSavedRequestImport(root, out, environmentPlan, environmentInput, previous) {
+  // Only a Postman source says which of its requests are complete.
+  if (!out.requests) return null;
+  const plan = await planSavedRequestsFor(root, out, environmentPlan, environmentInput, previous);
+  // What capture could send afterwards: a saved request whose entry holds no
+  // variable nothing defines. Counted here; listed by `import capture`.
+  if (plan.report.environment !== null) {
+    const { undefinedVariables, requestKind } = await import("../lib/import-capture.mjs");
+    const entries = new Map(out.todo.map((entry) => [entry.id, entry]));
+    const able = plan.report.items.filter((item) => item.outcome === "saved" && plan.manifest[item.id] && entries.has(item.id) && !undefinedVariables(entries.get(item.id)).length);
+    const reads = able.filter((item) => requestKind(entries.get(item.id).method) === "read").length;
+    if (able.length) plan.report.capture = { candidates: able.length, reads, writes: able.length - reads, command: `${CLI_NAME} import capture --suite ${out.name}` };
+    // Why each of the others was not saved, for the listing capture gives later.
+    const unsaved = Object.fromEntries(plan.report.items.filter((item) => item.outcome !== "saved").map((item) => [item.id, item.reasons]));
+    if (Object.keys(unsaved).length) plan.unsaved = unsaved;
+  }
+  return plan;
+}
+async function planSavedRequestsFor(root, out, environmentPlan, environmentInput, previous) {
+  const { planSavedRequests, valuesFilePath } = await import("../lib/import-saved-requests.mjs");
+  const base = { suite: out.name, checked: out.suite.requests.length, order: out.requests.order, todo: out.todo, unchecked: out.requests.unchecked, observedSteps: new Set(out.report.observed?.kept ?? []) };
+  if (!environmentPlan) return planSavedRequests(base);
+  const { stackEnvironmentName } = await import("../lib/import-environments.mjs");
+  const environments = environmentPlan.usable ? environmentPlan.document.environments : {};
+  const asked = environmentInput.requestsEnvironment;
+  let name = asked === null ? environmentPlan.document.default_environment ?? null : Object.hasOwn(environments, asked) ? asked : stackEnvironmentName(asked);
+  if (asked !== null && (name === null || !Object.hasOwn(environments, name)))
+    die("IMPORT_REQUESTS_ENVIRONMENT_UNKNOWN", `The stack would hold no environment '${asked}' after this import, so no request can be bound to it.`,
+      Object.keys(environments).length ? `Environments it would hold: ${Object.keys(environments).join(", ")}. An environment this import does not create cannot be chosen.` : "This import creates no environment; its plan says why.");
+  if (name === null || !Object.hasOwn(environments, name))
+    return planSavedRequests({ ...base, noEnvironmentReason: "No environment of this import has a base URL, so none was written as a saved request." });
+  const { plannedStackScope } = await import("../lib/stacks.mjs");
+  const { validatePlannedSavedRequest, listSavedRequests, SAVED_REQUEST_DIR, SAVED_REQUEST_BYTES } = await import("../lib/saved-requests.mjs");
+  let scope;
+  try { scope = plannedStackScope(root, environmentPlan.stack, environmentPlan.document, name); }
+  catch (error) { die(error.code ?? "STACK_INVALID", error.message, error.next ?? "Repair the stack configuration, then import again."); }
+  // With a contract, a saved request is one of its operations: hand the
+  // builder each route with the path the engine itself would send for it.
+  let routes = null;
+  if (scope.config.contract) {
+    const { loadHttpContract, routeRequestPath } = await import("../lib/http-operation-context.mjs");
+    const contract = loadHttpContract(scope.config.contract, { pathPrefix: scope.config.contractPathPrefix ?? "" });
+    routes = (contract?.routes ?? []).map((route) => ({ method: route.method, path: route.path, sent: routeRequestPath(contract, scope.config.baseUrl, route) }));
+  }
+  const validate = (document) => {
+    try { validatePlannedSavedRequest(root, document, scope); return null; }
+    catch (error) { return typeof error?.code === "string" && /^[A-Z][A-Z0-9_]{2,80}$/.test(error.code) ? error.code : "SAVED_REQUEST_INVALID"; }
+  };
+  const existing = (reference) => { const found = fileDigest(join(root, SAVED_REQUEST_DIR, `${reference}.json`), SAVED_REQUEST_BYTES); return found ? { sha256: found.sha256 } : null; };
+  const valuesFile = (reference) => {
+    const found = fileDigest(join(root, valuesFilePath(environmentPlan.stack, reference)), REQUEST_VALUES_BYTES);
+    if (!found) return { state: "absent", values: {} };
+    try {
+      const values = JSON.parse(found.bytes.toString("utf8"));
+      return values !== null && typeof values === "object" && !Array.isArray(values) ? { state: "read", values } : { state: "unreadable" };
+    } catch { return { state: "unreadable" }; }
+  };
+  // The listing reads at most this many files; a file past it would not be
+  // listed, so none is written past it.
+  const listing = listSavedRequests(root, { limit: SAVED_REQUEST_LISTING });
+  const capacity = listing.scan_omitted ? 0 : Math.max(0, SAVED_REQUEST_LISTING - (listing.requests.length + listing.omitted + listing.issues.length + listing.issues_omitted));
+  return planSavedRequests({ ...base, target: { stack: environmentPlan.stack, environment: { name, baseUrl: scope.config.baseUrl, auth: scope.config.auth || null }, routes },
+    host: { variable: environmentPlan.base_url_variable ?? null, origins: out.report.required_origins ?? [], openers: out.requests.openers ?? [] },
+    validate, existing, valuesFile, previous, capacity, plainValues: environmentPlan.plainValues?.get(name) ?? new Map(),
+    identityAt: (id) => listing.requests.find((entry) => entry.id === id)?.ref ?? null,
+    unauthenticated: out.requests.unauthenticated ?? [],
+    referenceHolders: Object.entries(environments).filter(([, entry]) => entry?.auth).map(([environment]) => environment),
+    privateFiles: insideGitWorkTree(root) ? "git" : "none" });
+}
+/** The documents through the product's own save path, then the private values files. */
+async function writeSavedRequests(root, plan) {
+  const { saveSavedRequest } = await import("../lib/saved-requests.mjs");
+  const { stableJson } = await import("../lib/import-saved-requests.mjs");
+  let documents = 0, values = 0;
+  for (const write of plan.writes) {
+    if (write.action === "create" || write.action === "update") {
+      try { saveSavedRequest(root, write.document, { overwrite: write.action === "update" }); documents++; }
+      catch (error) { die(typeof error?.code === "string" ? error.code : "SAVED_REQUEST_SAVE_FAILED", `The saved request ${write.reference} passed the plan and was refused when saved; the requests before it were written.`, "Import again; the plan will name the request and the reason."); }
+    }
+    if (write.values_action === "create" || write.values_action === "update") {
+      const path = join(root, write.inputs_file);
+      safeOutputPath(dirname(path), { directory: true });
+      mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+      writeOutputFileAtomic(path, stableJson(write.values), { mode: 0o600 });
+      values++;
+    }
+  }
+  return { documents, values };
+}
+
+// Per environment: which names are set on this machine, which are missing, and
+// which requests a missing one blocks. A read of files already on disk: no
+// source file is needed, nothing is sent or written, and no value is printed.
+async function cmdImportReadiness(argv) {
+  const { readinessReport, renderReadiness, referenceVariables, ENVIRONMENT_FACTS_SUFFIX } = await import("../lib/import-environments.mjs");
+  const { readLocalFile, placeholderState } = await import("../lib/local-variables.mjs");
+  const { loadSuite, listSuites, SUITE_DIR } = await import("../lib/suites.mjs");
+  const { stableStringify } = await import("../lib/import.mjs");
+  const { homedir } = await import("node:os");
+  const usage = `${CLI_NAME} import readiness [--suite <name>] [--stack <name>] [--env <name>] [--json]`;
+  const root = repoRoot();
+  const factsFor = (name) => {
+    const path = join(root, SUITE_DIR, `${name}${ENVIRONMENT_FACTS_SUFFIX}`);
+    try { const parsed = JSON.parse(readFileSync(path, "utf8")); return parsed?.v === 1 && parsed.source_kind === "postman-environment" ? parsed : null; }
+    catch { return null; }
+  };
+  let name = flagValues(argv, "--suite")[0] ?? null;
+  if (!name) {
+    const suites = listSuites(root), withFacts = suites.filter((suite) => factsFor(suite));
+    name = withFacts.length === 1 ? withFacts[0] : suites.length === 1 ? suites[0] : null;
+    // An import with no check has no suite file; its record of the environments is how it is found.
+    if (!name && !suites.length) {
+      let recorded = [];
+      try { recorded = readdirSync(join(root, SUITE_DIR)).filter((file) => file.endsWith(ENVIRONMENT_FACTS_SUFFIX)).map((file) => file.slice(0, -ENVIRONMENT_FACTS_SUFFIX.length)).filter((candidate) => factsFor(candidate)); } catch { recorded = []; }
+      if (recorded.length === 1) name = recorded[0];
+    }
+    if (!name) die("IMPORT_READINESS_SUITE_REQUIRED", suites.length ? `Several suites are saved (${suites.join(", ")}); say which one.` : "No suite is saved in this repository yet.", usage);
+  }
+  let loaded;
+  try { loaded = loadSuite(root, name); }
+  catch (error) {
+    // A collection with no check leaves no suite file, only its manifest,
+    // sidecar and saved requests; readiness still has those to report on.
+    if (error.code !== "SUITE_NOT_FOUND" || !existsSync(join(root, SUITE_DIR, `${name}.provenance.json`))) die(error.code ?? "SUITE_NOT_FOUND", error.message, usage);
+    loaded = { suite: { name, requests: [] } };
+  }
+  const facts = factsFor(name), catalog = stackCatalog(root);
+  if (catalog.problems.length) die(catalog.problems[0].code, catalog.problems[0].message, catalog.problems[0].next ?? "Repair the stack configuration first.");
+  const stack = flagValues(argv, "--stack")[0] ?? loaded.suite.stack ?? facts?.stack ?? catalog.defaults.default_stack ?? (catalog.stacks.length === 1 ? catalog.stacks[0].name : null);
+  const row = catalog.stacks.find((candidate) => candidate.name === stack);
+  if (!row) die(stack ? "STACK_NOT_FOUND" : "STACK_REQUIRED", stack ? `No stack named '${stack}' is configured.` : "Say which stack this suite runs against.",
+    catalog.stacks.length ? `Stacks here: ${catalog.stacks.map((candidate) => candidate.name).join(", ")}. ${usage}` : `Import the environments first: ${CLI_NAME} import <collection.json> --environment-file <postman-environment.json>`);
+  const only = flagValues(argv, "--env")[0] ?? null;
+  if (only && !Object.hasOwn(row.document.environments, only))
+    die("ENVIRONMENT_NOT_FOUND", `Stack '${row.name}' has no environment '${only}'.`, `Use one of: ${row.environmentNames.join(", ") || "(none)"}.`);
+  const reserved = new Set(Object.values(row.document.environments).flatMap((environment) => referenceVariables(environment.auth)));
+  for (const step of loaded.suite.requests) for (const variable of referenceVariables(step.auth)) reserved.add(variable);
+  const state = new Map();
+  for (const [environment, config] of Object.entries(row.document.environments)) {
+    const path = typeof config.envFile === "string" && config.envFile
+      ? resolve(row.folder, config.envFile.startsWith("~/") ? join(homedir(), config.envFile.slice(2)) : config.envFile) : null;
+    const file = path ? readLocalFile(path) : { state: "none", entries: new Map() };
+    const credentials = new Map();
+    for (const variable of reserved) {
+      if (file.entries.get(variable)) credentials.set(variable, "local-file");
+      else if (process.env[variable]) credentials.set(variable, "process-environment");
+    }
+    // Which lines a {name} placeholder may take is one rule, asked by name.
+    const lines = placeholderState({ document: row.document, environment, files: path ? [path] : [], references: loaded.suite.requests.map((step) => step.auth) });
+    const inside = path && !relative(root, path).startsWith("..") && !isAbsolute(relative(root, path));
+    state.set(environment, { file: { path: path ? (inside ? relative(root, path).split(sep).join("/") : config.envFile) : null, state: file.state },
+      credentials, committed: new Set(Object.keys(config.variables ?? {})), listed: lines.listed, usable: lines.usable, withheld: lines.withheld, refusal: lines.refusal });
+  }
+  let todo = 0;
+  try { todo = JSON.parse(readFileSync(join(root, SUITE_DIR, `${name}.todo.json`), "utf8")).length ?? 0; } catch { todo = 0; }
+  const report = readinessReport({ suite: loaded.suite, stack: row.name, document: row.document, facts, state, todo, only });
+  // Checks capture observed, apart from the collection's own, and how many
+  // requests could still be captured.
+  {
+    const capture = await import("../lib/import-capture.mjs");
+    const counted = capture.observedCounts(loaded.suite.requests);
+    if (counted.checks) report.observed = counted;
+    let manifest = null, entries = [];
+    try { manifest = JSON.parse(readFileSync(join(root, SUITE_DIR, `${name}.provenance.json`), "utf8")); } catch { manifest = null; }
+    try { entries = JSON.parse(readFileSync(join(root, SUITE_DIR, `${name}.todo.json`), "utf8")); } catch { entries = []; }
+    const able = manifest?.saved_requests && typeof manifest.stack === "string" ? capture.captureCandidates({ todo: entries, manifest }).candidates : [];
+    if (able.length) report.capture = { candidates: able.length, reads: able.filter((row) => row.kind === "read").length, writes: able.filter((row) => row.kind === "write").length,
+      command: `${CLI_NAME} import capture --suite ${name}` };
+  }
+  const captureLines = () => [
+    ...(report.observed ? [`\nObserved checks: ${report.observed.checks} on ${report.observed.requests} step(s) come from capture, not from the collection's tests.`] : []),
+    ...(report.capture ? [`\n${report.capture.candidates} request(s) with no check can be captured (${report.capture.reads} read(s), ${report.capture.writes} write(s)). List them, sending nothing: ${report.capture.command}`] : []),
+  ].join("");
+  // The saved requests this import wrote: which have every input they declare
+  // in their values file. Names only; a values file is read for its keys and
+  // the JSON type of each value.
+  const recorded = previousSavedRequests(join(root, SUITE_DIR, `${name}.provenance.json`));
+  if (Object.keys(recorded).length) {
+    const { savedRequestReadiness, renderSavedRequestReadiness, valuesFilePath } = await import("../lib/import-saved-requests.mjs");
+    const { showSavedRequest, SAVED_REQUEST_DIR } = await import("../lib/saved-requests.mjs");
+    const processNames = new Set(Object.keys(process.env).filter((key) => process.env[key] !== ""));
+    const entries = [], kept = [];
+    for (const entry of Object.values(recorded).sort((a, b) => (a.reference < b.reference ? -1 : a.reference > b.reference ? 1 : 0))) {
+      if (!fileDigest(join(root, SAVED_REQUEST_DIR, `${entry.reference}.json`), 128 * 1024)) continue;        // removed by a person
+      if (entry.planned === false) { kept.push(entry.reference); continue; }
+      let document = null, code = null;
+      try { const shown = showSavedRequest(root, entry.reference); document = shown.document; if (shown.readiness.state === "unavailable") code = shown.readiness.code; }
+      catch (error) { code = typeof error?.code === "string" ? error.code : "SAVED_REQUEST_UNREADABLE"; }
+      if (document && only && document.environment !== only) continue;
+      const inputsFile = valuesFilePath(document?.stack ?? row.name, entry.reference), found = fileDigest(join(root, inputsFile), REQUEST_VALUES_BYTES);
+      let values = { state: "absent", values: {} };
+      if (found) {
+        try { const parsed = JSON.parse(found.bytes.toString("utf8")); values = parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? { state: "read", values: parsed } : { state: "unreadable" }; }
+        catch { values = { state: "unreadable" }; }
+      }
+      entries.push({ reference: entry.reference, inputs_file: inputsFile, code, document, values, credentials: new Set(state.get(document?.environment)?.credentials.keys() ?? []), environment: processNames });
+    }
+    report.saved_requests = savedRequestReadiness({ stack: row.name, entries, kept });
+    if (argv.includes("--json")) { console.log(stableStringify(report)); return; }
+    console.log(renderReadiness(report, { cli: CLI_NAME }));
+    const savedText = renderSavedRequestReadiness(report.saved_requests, { cli: CLI_NAME });
+    if (savedText) console.log(savedText);
+    if (captureLines()) console.log(captureLines());
+    return;
+  }
+  console.log(argv.includes("--json") ? stableStringify(report) : renderReadiness(report, { cli: CLI_NAME }) + captureLines());
+}
+
+// --- import capture ----------------------------------------------------------
+//
+// One imported request that has no check, sent once on the operator's word,
+// and a check proposed from the shape of what came back. The rules live in
+// lib/import-capture.mjs. This part reads what the import left, asks Git
+// whether the pending record would be private, sends through the same path a
+// suite step takes, reads the engine's own private run file for the response,
+// and on accept writes the step through the suite's own validation.
+const CAPTURE_USAGE = `${CLI_NAME} import capture [--suite <name>] [<item id>...] [--reads] [--env <name>] [--accept <observation>] [--discard <observation>] [--json]`;
+const RUN_FILE_BYTES = 16 * 1024 * 1024;
+async function cmdImportCapture(argv) {
+  const capture = await import("../lib/import-capture.mjs");
+  const { stableStringify } = await import("../lib/import.mjs");
+  const { ENVIRONMENT_FACTS_SUFFIX } = await import("../lib/import-environments.mjs");
+  const { ENVELOPE_VERSION } = await import("../lib/assertions.mjs");
+  const { randomBytes } = await import("node:crypto");
+  const { unlinkSync } = await import("node:fs");
+  const values = { "--suite": null, "--env": null, "--accept": null, "--discard": null }, flags = new Set(), ids = [];
+  for (let i = 2; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (Object.hasOwn(values, arg)) {
+      const value = argv[i + 1];
+      if (value === undefined || value.startsWith("--") || values[arg] !== null) die("IMPORT_CAPTURE_ARGUMENT_INVALID", `${arg} takes one value and may be given once.`, CAPTURE_USAGE);
+      values[arg] = value; i += 1;
+    } else if (arg === "--reads" || arg === "--json") flags.add(arg);
+    else if (arg.startsWith("--")) die("UNKNOWN_FLAG", /^--[a-z-]+$/.test(arg) ? `Unknown capture flag '${arg}'.` : "Unexpected capture argument; its value is not displayed.", CAPTURE_USAGE);
+    else ids.push(arg);
+  }
+  const asJson = flags.has("--json"), root = repoRoot();
+  const deciding = [values["--accept"], values["--discard"]].filter((value) => value !== null).length;
+  if (deciding > 1 || (deciding && (ids.length || flags.has("--reads"))) || (ids.length && flags.has("--reads")))
+    die("IMPORT_CAPTURE_ARGUMENT_INVALID", "Name item ids, or --reads, or --accept, or --discard: one of them per command.", CAPTURE_USAGE);
+
+  // Which import. A manifest is what an import leaves, with or without a suite file.
+  const manifestOf = (candidate) => {
+    const found = fileDigest(join(root, SUITE_DIR, `${candidate}.provenance.json`), RUN_FILE_BYTES);
+    try { const parsed = found?.bytes ? JSON.parse(found.bytes.toString("utf8")) : null; return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null; } catch { return null; }
+  };
+  let name = values["--suite"];
+  if (name === null) {
+    let recorded = [];
+    try { recorded = readdirSync(join(root, SUITE_DIR)).filter((file) => file.endsWith(".provenance.json")).map((file) => file.slice(0, -".provenance.json".length)).filter((candidate) => manifestOf(candidate)?.saved_requests); } catch { recorded = []; }
+    if (recorded.length !== 1) die("IMPORT_CAPTURE_SUITE_REQUIRED", recorded.length ? `Several imports left saved requests (${recorded.join(", ")}); say which one.` : "No import here has left a request that could be captured.",
+      recorded.length ? CAPTURE_USAGE : `Import a Postman collection with an environment named first: ${CLI_NAME} import <collection.json> --environment-name <name>`);
+    name = recorded[0];
+  }
+  const nameProblem = (await import("../lib/suites.mjs")).suiteNameProblem(name);
+  if (nameProblem) die(nameProblem.code, nameProblem.message, nameProblem.next);
+  const manifestPath = join(root, SUITE_DIR, `${name}.provenance.json`), todoPath = join(root, SUITE_DIR, `${name}.todo.json`);
+  const manifest = manifestOf(name);
+  if (!manifest) die("IMPORT_CAPTURE_NO_IMPORT", `No import named '${name}' has left a manifest here.`, `Import the collection first: ${CLI_NAME} import <collection.json> --environment-name <name>`);
+  const stack = typeof manifest.stack === "string" && /^[a-z0-9][a-z0-9-]{0,62}$/.test(manifest.stack) ? manifest.stack : null;
+  if (!stack) die("IMPORT_CAPTURE_NO_STACK", `The last import of '${name}' named no environment, so there is no stack to send its requests to.`,
+    `Import it again with --environment-file <postman-environment.json> or --environment-name <name>.`);
+  const catalog = stackCatalog(root);
+  if (catalog.problems.length) die(catalog.problems[0].code, catalog.problems[0].message, catalog.problems[0].next ?? "Repair the stack configuration first.");
+  const row = catalog.stacks.find((candidate) => candidate.name === stack);
+  if (!row) die("STACK_NOT_FOUND", `No stack named '${stack}' is configured.`, `Import '${name}' again with an environment named.`);
+  const todoFound = fileDigest(todoPath, RUN_FILE_BYTES);
+  let todo = [];
+  if (todoFound) {
+    try { todo = todoFound.bytes ? JSON.parse(todoFound.bytes.toString("utf8")) : null; } catch { todo = null; }
+    if (!Array.isArray(todo)) die("IMPORT_CAPTURE_TODO_UNREADABLE", `${name}.todo.json could not be read as the list an import writes.`, "Import the collection again.");
+  }
+  const listing = capture.captureCandidates({ todo, manifest });
+  const pendingDirectory = join(root, LAYOUT.collection, stack, capture.CAPTURES_DIRECTORY);
+  const readPending = (observation) => {
+    const found = fileDigest(join(root, capture.pendingPath(stack, observation)), 1024 * 1024);
+    if (!found) return { state: "absent" };
+    const record = found.bytes ? capture.readPendingRecord(found.bytes.toString("utf8")) : null;
+    return record && record.observation === observation && record.suite === name && record.stack === stack ? { state: "read", record } : { state: "unreadable" };
+  };
+  let waiting = [];
+  try { waiting = readdirSync(pendingDirectory).filter((file) => capture.OBSERVATION_ID.test(file.replace(/\.json$/, "")) && file.endsWith(".json")).map((file) => readPending(file.slice(0, -5))).filter((entry) => entry.state === "read").map((entry) => entry.record); } catch { waiting = []; }
+  const pending = waiting.sort((a, b) => (a.observed_at < b.observed_at ? -1 : a.observed_at > b.observed_at ? 1 : a.observation < b.observation ? -1 : 1))
+    .map((record) => ({ observation: record.observation, item: record.item, status: record.status, clauses: record.expect.length, observed_at: record.observed_at }));
+  const publicRows = (rows) => rows.map(({ entry: _entry, ...rest }) => rest);
+  const report = { suite: name, stack, environment: null, note: "A captured check says what the API answered when it was looked at. It is labelled observed, and it is not a test the collection had." };
+  const finish = (code = 0) => { console.log(asJson ? stableStringify(report) : capture.renderCapture(report, { cli: CLI_NAME })); process.exitCode = code; };
+  const refuse = (code, message, next) => die(code, message, next);
+
+  // --- discard: the pending record goes, and nothing else changes.
+  if (values["--discard"] !== null) {
+    const observation = values["--discard"];
+    if (!capture.OBSERVATION_ID.test(observation)) refuse("IMPORT_CAPTURE_ARGUMENT_INVALID", "--discard takes an observation id, as the capture output prints it.", CAPTURE_USAGE);
+    const found = readPending(observation);
+    if (found.state === "absent") refuse("IMPORT_CAPTURE_NOT_FOUND", `No pending observation ${observation} for '${name}'.`, `List them: ${CLI_NAME} import capture --suite ${name}`);
+    const path = join(root, capture.pendingPath(stack, observation));
+    safeOutputPath(path); unlinkSync(path);
+    report.discarded = observation;
+    return finish();
+  }
+
+  // --- accept: nothing is sent; the request becomes a step with an observed check.
+  if (values["--accept"] !== null) {
+    const observation = values["--accept"];
+    if (!capture.OBSERVATION_ID.test(observation)) refuse("IMPORT_CAPTURE_ARGUMENT_INVALID", "--accept takes an observation id, as the capture output prints it.", CAPTURE_USAGE);
+    const found = readPending(observation);
+    if (found.state === "absent") refuse("IMPORT_CAPTURE_NOT_FOUND", `No pending observation ${observation} for '${name}'.`, `List them: ${CLI_NAME} import capture --suite ${name}`);
+    if (found.state !== "read") refuse("IMPORT_CAPTURE_UNREADABLE", `The pending observation ${observation} cannot be read as one this command wrote; nothing was changed.`, `Discard it and observe again: ${CLI_NAME} import capture --suite ${name} --discard ${observation}`);
+    const { record } = found;
+    let existing = null;
+    try { existing = loadSuite(root, name).suite; }
+    catch (error) { if (error.code !== "SUITE_NOT_FOUND") refuse(error.code ?? "SUITE_CORRUPT", error.message, "Fix or re-save the suite file first."); }
+    const steps = Array.isArray(existing?.requests) ? existing.requests : [];
+    if (steps.some((step) => step?.id === record.item)) refuse("IMPORT_CAPTURE_ALREADY_STEP", `'${record.item}' is already a step of suite '${name}'; nothing was changed.`, `Drop the observation: ${CLI_NAME} import capture --suite ${name} --discard ${observation}`);
+    const entry = todo.find((candidate) => candidate?.id === record.item);
+    if (!entry || capture.entryDigest(entry) !== record.entry_sha256 || manifest.items?.[record.item] !== record.entry_sha256)
+      refuse("IMPORT_CAPTURE_ENTRY_CHANGED", `The todo entry of '${record.item}' is no longer the one that was sent; nothing was changed.`, `Observe it again: ${CLI_NAME} import capture --suite ${name} ${record.item}`);
+    const step = capture.observedStep(entry, record);
+    const { name: _stored, ...kept } = existing ?? {};
+    const norm = normalizeSuite(name, { ...(existing ? kept : { v: ENVELOPE_VERSION, stack }), requests: capture.placeInOrder(steps, step, manifest.order) });
+    const secret = norm.suite ? suiteSecretProblems(norm.suite) : [];
+    if (norm.problems?.length || secret.length) refuse(norm.problems?.[0]?.code ?? "IMPORT_CAPTURE_STEP_REFUSED", `The suite's own checks refused the step; nothing was changed: ${(norm.problems?.[0] ?? secret[0]).message}`, `Drop the observation: ${CLI_NAME} import capture --suite ${name} --discard ${observation}`);
+    for (const path of [manifestPath, todoPath]) safeOutputPath(path);
+    // The suite first: if it cannot be written, nothing else has changed.
+    const suiteDigest = createHash("sha256").update(readFileSync(saveSuite(root, norm.suite))).digest("hex");
+    writeOutputFile(todoPath, stableStringify(todo.filter((candidate) => candidate?.id !== record.item)) + "\n");
+    const date = record.observed_at.slice(0, 10);
+    writeOutputFile(manifestPath, stableStringify({ ...manifest,
+      items: { ...(manifest.items ?? {}), [record.item]: createHash("sha256").update(stableStringify(step)).digest("hex") },
+      ...(Array.isArray(manifest.complete) ? { complete: manifest.complete.filter((id) => id !== record.item) } : {}),
+      observed: { ...(manifest.observed ?? {}), [record.item]: { environment: record.environment, date, run: record.run, status: record.status, entry_sha256: record.entry_sha256 } },
+      // So that a later import can tell this file is one an accept wrote.
+      suite_sha256: suiteDigest }) + "\n");
+    const pendingFile = join(root, capture.pendingPath(stack, observation));
+    safeOutputPath(pendingFile); unlinkSync(pendingFile);
+    report.environment = record.environment;
+    report.accepted = { observation, item: record.item, clauses: record.expect.length, date, environment: record.environment, run: record.run, context: record.context ?? { state: "not-recorded", code: null } };
+    return finish();
+  }
+
+  // --- the bare command: what could be captured, and what could not. Nothing is sent.
+  if (!ids.length && !flags.has("--reads")) {
+    report.listing = { candidates: publicRows(listing.candidates), not_capturable: listing.not_capturable, pending };
+    return finish();
+  }
+
+  // --- observe. Everything that could stop it is settled before the first request.
+  const byId = new Map(listing.candidates.map((candidate) => [candidate.id, candidate])), blocked = new Map(listing.not_capturable.map((entry) => [entry.id, entry]));
+  const selected = flags.has("--reads") ? listing.candidates.filter((candidate) => candidate.kind === "read") : [];
+  const refused = [];
+  for (const id of [...new Set(ids)]) {
+    if (byId.has(id)) selected.push(byId.get(id));
+    else if (blocked.has(id)) refused.push({ item: id, method: blocked.get(id).method, path: "", outcome: "refused", code: blocked.get(id).code, reason: blocked.get(id).reason });
+    else refused.push({ item: id, method: "", path: "", outcome: "refused", code: "IMPORT_CAPTURE_UNKNOWN_ITEM", reason: "no request of the todo file has this id" });
+  }
+  const environment = values["--env"] ?? row.document.default_environment ?? null;
+  report.environment = environment;
+  const sendNothing = (code, reason) => { report.sent = [...refused, ...selected.map((candidate) => ({ item: candidate.id, method: candidate.method, path: String(candidate.entry.path ?? ""), outcome: "refused", code, reason }))]; return finish(1); };
+  if (refused.length) return sendNothing("IMPORT_CAPTURE_NOT_SENT", "another item named in the same command cannot be captured, so nothing was sent");
+  if (!selected.length) { report.sent = []; report.listing = { candidates: publicRows(listing.candidates), not_capturable: listing.not_capturable, pending }; return finish(); }
+  // A write goes out alone, by its own id.
+  if (selected.some((candidate) => candidate.kind === "write") && selected.length > 1)
+    return sendNothing("IMPORT_CAPTURE_WRITE_ALONE", "a write is sent only when it is the one item named; name it by itself");
+  if (environment === null || !Object.hasOwn(row.document.environments, environment))
+    return sendNothing("ENVIRONMENT_NOT_FOUND", `stack '${stack}' has no environment '${environment ?? "(none)"}'`);
+  // A production environment is used only when --env names it.
+  if (row.document.environments[environment].production === true && values["--env"] === null)
+    return sendNothing("IMPORT_CAPTURE_PRODUCTION_NOT_NAMED", `the stack's default environment '${environment}' is marked production; name it with --env ${environment} to capture there`);
+  // The pending record must be private before there is anything to put in it.
+  const observations = selected.map(() => `obs-${randomBytes(6).toString("hex")}`);
+  await prepareEnvironmentWrites(root, { templates: [], stack }, observations.map((observation) => capture.pendingPath(stack, observation)));
+
+  const { runEnvelope, transportError } = await import("../lib/client.mjs");
+  const { openEvidenceRoot, readEvidenceBytes } = await import("../lib/note-evidence.mjs");
+  const refusal = (clause) => {
+    const check = normalizeSuite("capture-proposal", { v: ENVELOPE_VERSION, requests: [{ id: "proposal", method: "GET", path: "/", expect: [clause] }] });
+    return check.problems?.length ? "invalid" : suiteSecretProblems(check.suite).length ? "secret" : null;
+  };
+  // The engine's private run file is where the whole response is kept, with
+  // secret-shaped strings already replaced. The proposal reads its shape there.
+  const runBody = (run) => {
+    try {
+      const opened = openEvidenceRoot(join(root, LAYOUT.evidence, stack));
+      if (!opened) return { state: "absent" };
+      const response = JSON.parse(readEvidenceBytes(opened, `${run}.json`, { maxBytes: RUN_FILE_BYTES }).toString("utf8"))?.response;
+      return response !== null && typeof response === "object" ? { state: "read", body: response.body } : { state: "absent" };
+    } catch { return { state: "absent" }; }
+  };
+  report.sent = [];
+  for (const [index, candidate] of selected.entries()) {
+    const row_ = { item: candidate.id, method: candidate.method, path: String(candidate.entry.path ?? "") };
+    let result;
+    try { result = await runEnvelope({ v: ENVELOPE_VERSION, stack, environment, requests: [capture.captureStep(candidate.entry)], on_failure: "continue" }); }
+    catch (error) { report.sent.push({ ...row_, outcome: "failed", code: transportError(error)?.code ?? "REQUEST_FAILED" }); continue; }
+    const first = result.results?.[0];
+    if (!first || !Number.isInteger(first.status)) {
+      const code = first?.error?.code ?? result.error?.code ?? "REQUEST_FAILED";
+      report.sent.push({ ...row_, outcome: result.attempted ? "failed" : "refused", code }); continue;
+    }
+    const run = typeof first.evidence === "string" && /^run-[A-Za-z0-9-]{8,80}$/.test(first.evidence) ? first.evidence : null;
+    if (first.status < 200 || first.status > 299) { report.sent.push({ ...row_, outcome: "nothing-proposed", status: first.status, run }); continue; }
+    const kept = run ? runBody(run) : { state: "absent" };
+    const proposal = capture.proposeCheck({ status: first.status, body: kept.state === "read" ? kept.body : undefined, refusal });
+    const captured = first.context_capture, recorded = Boolean(captured) && !captured.code && !captured.reason && !["limited", "disabled", "failed", "unavailable", "skipped"].includes(captured.state);
+    const context = { state: recorded ? "recorded" : "not-recorded", code: recorded ? null : captured?.code ?? captured?.reason ?? null };
+    const observation = observations[index];
+    const record = capture.pendingRecord({ observation, suite: name, item: candidate.id, entry: candidate.entry, stack, environment, status: first.status, proposal, run, observedAt: new Date().toISOString(), context });
+    const path = join(root, capture.pendingPath(stack, observation));
+    safeOutputPath(dirname(path), { directory: true });
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    writeOutputFileAtomic(path, stableStringify(record) + "\n", { mode: 0o600 });
+    report.sent.push({ ...row_, outcome: "proposed", status: first.status, run, observation, expect: proposal.expect, left_out: proposal.left_out, context,
+      ...(kept.state === "read" ? {} : { note: "The engine's run file for this request could not be read, so only the status is proposed." }),
+      accept: `${CLI_NAME} import capture --suite ${name} --accept ${observation}`, discard: `${CLI_NAME} import capture --suite ${name} --discard ${observation}` });
+  }
+  return finish(report.sent.every((entry) => entry.outcome === "proposed") ? 0 : 1);
+}
+
 async function cmdImportInput(argv) {
+  if (argv[1] === "conversions") return cmdImportConversions(argv);
+  if (argv[1] === "readiness") return cmdImportReadiness(argv);
+  if (argv[1] === "capture") return cmdImportCapture(argv);
   if (argv[1] === "workspace") {
     const { flattenPostmanCaptureDir, writeFlattenedWorkspace } = await import("../lib/postman-workspace.mjs");
     const { stableStringify } = await import("../lib/import.mjs");
@@ -4287,16 +5347,30 @@ async function cmdImportInput(argv) {
   const { normalizeSuite, serializeSuite, saveSuite, suitePath, suiteNameProblem, SUITE_DIR } =
     await import("../lib/suites.mjs");
 
-  const positional = argv.slice(1).filter((a, i, arr) => !a.startsWith("-") && arr[i - 1] !== "--suite" && arr[i - 1] !== "--values" && arr[i - 1] !== "--report");
+  const positional = argv.slice(1).filter((a, i, arr) => !a.startsWith("-") && arr[i - 1] !== "--suite" && arr[i - 1] !== "--values" && arr[i - 1] !== "--report"
+    && !ENVIRONMENT_VALUE_FLAGS.includes(arr[i - 1]));
   const source = argv[1] === "kong" ? argv[2] : positional[0];
   if (!source || !existsSync(source))
     die("IMPORT_SOURCE_NOT_FOUND", `No collection file at ${source ?? "(none given)"}.`,
-      `${CLI_NAME} import <collection.json|collection.yaml|request.bru> [--suite <name>] [--values <postman-env.json>] [--dry-run]`);
+      `${CLI_NAME} import <collection.json|collection.yaml|request.bru> [--suite <name>] [--values <postman-env.json>] [--environment-file <postman-environment.json>]... [--dry-run]`);
 
   let sourceText;
   let collection;
   const suiteFlag = flagValue(argv, "--suite");
   let out;
+  // Names only. A supplied environment makes its variables runtime names; no
+  // value from it is handed to the importer.
+  const environmentInput = await environmentImportInput(argv);
+  const environmentOptions = async (document, values) => {
+    if (!environmentInput) return { values };
+    const { baseUrlVariable } = await import("../lib/import-environments.mjs");
+    for (const file of environmentInput.files) for (const variable of file.variables) if (variable.enabled && !Object.hasOwn(values, variable.key)) values[variable.key] = "";
+    environmentInput.collection = document;
+    const base = baseUrlVariable(document, environmentInput.files).variable;
+    // `environmentHost`: these environments get a base URL from this import,
+    // so a request the collection gives no host is not attached to one.
+    return { values, ...(base ? { baseUrlVariable: base } : {}), environmentHost: true };
+  };
   try {
     const sourceIsDirectory = statSync(source).isDirectory();
     if (!sourceIsDirectory) sourceText = readFileSync(source, "utf8");
@@ -4314,15 +5388,19 @@ async function cmdImportInput(argv) {
       } else if (/collection\/v2/i.test(collection?.info?.schema ?? "")) {
         const valuesFlag = flagValue(argv, "--values");
         const values = valuesFlag ? envValues(JSON.parse(readFileSync(valuesFlag, "utf8"))) : {};
-        out = importPostman(collection, { values, suiteName: suiteFlag ?? undefined, sourceText });
+        out = importPostman(collection, { ...(await environmentOptions(collection, values)), suiteName: suiteFlag ?? undefined, sourceText });
       } else {
-        out = importPostmanV3(sourceText, { suiteName: suiteFlag ?? undefined, sourceText });
+        const options = environmentInput ? await environmentOptions((await import("../lib/import.mjs")).postmanV3Collection(sourceText), {}) : {};
+        out = importPostmanV3(sourceText, { ...options, suiteName: suiteFlag ?? undefined, sourceText });
       }
     }
   } catch (e) {
     die(e.code ?? "IMPORT_SOURCE_UNPARSEABLE", "Import source at $: document must satisfy the selected format and field rules",
       "Supported formats: Postman v2.1 JSON, Postman v3 YAML, Insomnia v4/v5 JSON or YAML, and Bruno .bru.");
   }
+  if (environmentInput && !environmentInput.collection)
+    die("IMPORT_ENVIRONMENT_FILE_UNSUPPORTED_SOURCE", environmentInput.named ? "--environment-name applies to a Postman collection." : "--environment-file reads Postman environment exports and applies to a Postman collection.",
+      `Import this source without ${environmentInput.named ? "--environment-name" : "--environment-file"}; its report names the variables it uses.`);
 
   // Re-import: an existing provenance manifest means we can name source drift
   // BEFORE overwriting anything.
@@ -4349,6 +5427,22 @@ async function cmdImportInput(argv) {
     console.log(`wrote ${factsPath}; variable names only, no runnable suite or API knowledge`);
     return;
   }
+  // A check that capture observed and a person accepted lives in the suite
+  // file only. It is carried over while its source request is what it was
+  // when observed; see carryObserved for the other cases.
+  let observedRecords = {};
+  if (out.requests && !suiteNameProblem(out.name)) {
+    let last = null;
+    try { last = JSON.parse(readFileSync(join(repoRoot(), SUITE_DIR, `${out.name}.provenance.json`), "utf8")); } catch { last = null; }
+    if (last?.observed !== null && typeof last?.observed === "object" && !Array.isArray(last.observed) && Object.keys(last.observed).length) {
+      const { carryObserved } = await import("../lib/import-capture.mjs");
+      let onDisk = [];
+      try { onDisk = loadSuite(repoRoot(), out.name).suite.requests ?? []; } catch { onDisk = []; }
+      const carried = carryObserved(out, { observed: last.observed, suiteSteps: onDisk });
+      observedRecords = carried.records;
+      out.report.observed = { kept: carried.kept, stale: carried.stale, replaced: carried.replaced, gone: carried.gone };
+    }
+  }
   // A todo step can carry the same named auth reference as a runnable step.
   // Permit only that typed field; prose and arbitrary metadata remain scanned.
   const scanSecrets = (v, path = []) => typeof v === "string"
@@ -4360,13 +5454,35 @@ async function cmdImportInput(argv) {
   if (scanSecrets(out.todo))
     die("IMPORT_SECRET_REFUSED", "The importer produced a secret-shaped value; nothing was written or printed.", "Repair the importer before writing or printing this result.");
   const intakeCheck = normalizeSuite(out.name, out.suite);
-  if (intakeCheck.problems?.[0]?.code === 'SUITE_EMPTY') {
+  const root = repoRoot();
+  const provPath = join(root, SUITE_DIR, `${out.name}.provenance.json`);
+  const { renderSavedRequestPlan } = await import("../lib/import-saved-requests.mjs");
+  // No request has a check. Such a collection still imports when an
+  // environment is named and at least one of its requests can be written as a
+  // saved request: there is then something to send. In every other case this
+  // stays the refusal it was.
+  const noCheck = intakeCheck.problems?.[0]?.code === 'SUITE_EMPTY';
+  let environmentPlan = null, savedPlan = null, planned = false;
+  if (noCheck && environmentInput && out.requests && Object.values(out.requests.unchecked).some((fact) => fact.complete)) {
+    for (const suffix of ['.json', '.todo.json', '.provenance.json']) safeOutputPath(join(root, SUITE_DIR, `${out.name}${suffix}`));
+    environmentPlan = await planEnvironmentImport(root, out, environmentInput);
+    savedPlan = await planSavedRequestImport(root, out, environmentPlan, environmentInput, previousSavedRequests(provPath));
+    planned = true;
+  }
+  const suiteless = noCheck && Boolean(savedPlan?.report.counts.saved);
+  if (noCheck && !suiteless) {
     // Parsing an export is not a runnable test suite. Keep its named losses
     // inspectable without writing or retracting operation knowledge.
+    // Environments are written with a suite, never beside a failed import, so
+    // "context unchanged" stays true. Say so, or the files look ignored.
+    savedPlan ??= await planSavedRequestImport(root, out, null, environmentInput, {});
+    if (savedPlan) out.report.saved_requests = savedPlan.report;
     if (argv.includes('--json')) console.log(stableStringify({ state: 'needs-work', code: 'SUITE_EMPTY', context_unchanged: true,
-      report: out.report, suite: out.suite, todo: out.todo }));
+      ...(environmentInput ? { environment_files_applied: false } : {}), report: out.report, suite: out.suite, todo: out.todo }));
     else {
       console.log(renderImportReport(out.report, { cli: CLI_NAME }));
+      if (savedPlan) console.log(renderSavedRequestPlan(savedPlan.report, { cli: CLI_NAME, dryRun: true, suite: out.name }));
+      if (environmentInput) console.log(`\nThe ${environmentInput.named ? "named environment was" : "environment files were"} not applied: no request is runnable yet, so no stack environment or private file was written.`);
       if (!argv.includes('--dry-run')) {
         const lossPath = join(repoRoot(), SUITE_DIR, `${out.name}.import-losses.json`);
         writeOutputFile(lossPath, stableStringify({ state: 'needs-work', code: 'SUITE_EMPTY', context_unchanged: true,
@@ -4378,12 +5494,24 @@ async function cmdImportInput(argv) {
     process.exitCode = 1;
     return;
   }
-  if (intakeCheck.problems?.length)
+  if (!suiteless && intakeCheck.problems?.length)
     die(intakeCheck.problems[0].code, intakeCheck.problems[0].message, intakeCheck.problems[0].next);
-  const root = repoRoot();
-  const provPath = join(root, SUITE_DIR, `${out.name}.provenance.json`);
   let previousProvenance = null;
   for (const suffix of ['.json', '.todo.json', '.provenance.json']) safeOutputPath(join(root, SUITE_DIR, `${out.name}${suffix}`));
+  // Everything an import with environment files would change is decided here,
+  // before the first write, and shown with the report.
+  if (!planned) {
+    environmentPlan = environmentInput ? await planEnvironmentImport(root, out, environmentInput) : null;
+    savedPlan = await planSavedRequestImport(root, out, environmentPlan, environmentInput, previousSavedRequests(provPath));
+  }
+  if (environmentPlan) {
+    out.report.environments = environmentPlan.entries;
+    if (environmentPlan.usable) out.suite.stack = environmentPlan.stack;
+  }
+  if (savedPlan) out.report.saved_requests = savedPlan.report;
+  // Decided here, before anything is printed or written, like the rest of the plan.
+  const suiteFile = suiteless ? suiteFilePlan(root, out.name, provPath, out.todo) : null;
+  if (suiteFile) { const { recorded: _digest, ...shown } = suiteFile; out.report.suite_file = shown; }
   if (existsSync(provPath)) {
     const prev = previousProvenance = JSON.parse(readFileSync(provPath, "utf8"));
     const drift = sourceDrift(prev, out.provenance);
@@ -4396,39 +5524,68 @@ async function cmdImportInput(argv) {
     } else if (drift && !argv.includes("--json")) console.log("source unchanged since last import.\n");
   }
 
-  const normalizedForGate = normalizeSuite(out.name, out.suite);
+  const normalizedForGate = suiteless ? {} : normalizeSuite(out.name, out.suite);
   const suiteSecrets = normalizedForGate.suite ? (await import("../lib/suites.mjs")).suiteSecretProblems(normalizedForGate.suite) : [];
   if (suiteSecrets.length)
     die("IMPORT_SECRET_REFUSED", "The importer produced a secret-shaped value; nothing was written or printed.", "Repair the importer before writing or printing this result.");
   const report = renderImportReport(out.report, { cli: CLI_NAME });
   if (argv.includes("--json")) { console.log(stableStringify({ report: out.report, suite: out.suite, todo: out.todo })); return; }
   console.log(report);
+  const environmentText = environmentPlan ? (await import("../lib/import-environments.mjs")).renderEnvironmentPlan(environmentPlan, { cli: CLI_NAME, dryRun: argv.includes("--dry-run") }) : "";
+  if (environmentText) console.log(environmentText);
+  const savedText = savedPlan ? renderSavedRequestPlan(savedPlan.report, { cli: CLI_NAME, dryRun: argv.includes("--dry-run"), suite: out.name }) : "";
+  if (savedText) console.log(savedText);
+  const observedText = out.report.observed ? (await import("../lib/import-capture.mjs")).renderObserved(out.report.observed, { cli: CLI_NAME, suite: out.name }) : "";
+  if (observedText) console.log(observedText);
+  if (suiteless) console.log(`\nNo request of this collection has a check, so no suite file ${argv.includes("--dry-run") ? "would be" : "is"} written; its requests are sent as saved requests.${suiteFile ? renderSuiteFilePlan(suiteFile, out.name, argv.includes("--dry-run")) : ""}`);
   const reportFlag = flagValue(argv, "--report");
-  if (reportFlag) writeOutputFile(resolveUserOutputPath(repoRoot(), reportFlag, { allowOutside: argv.includes("--allow-outside-project") }), report + "\n");
+  if (reportFlag) writeOutputFile(resolveUserOutputPath(repoRoot(), reportFlag, { allowOutside: argv.includes("--allow-outside-project") }), report + (environmentText ? `\n${environmentText}` : "") + (savedText ? `\n${savedText}` : "") + "\n");
   if (argv.includes("--dry-run")) { console.log("\n(dry run: nothing written)"); return; }
 
   // Writes: the suite (through the same validator/guards as `suite save`, so
   // the secret guard and mandatory-expect rule hold on this path too), the
   // todo sidecar, and the provenance manifest with the timestamp stamped here
   // (the library stays pure).
-  const norm = normalizeSuite(out.name, out.suite);
+  const norm = suiteless ? {} : normalizeSuite(out.name, out.suite);
   const secretHits = norm.suite ? (await import("../lib/suites.mjs")).suiteSecretProblems(norm.suite) : [];
   if (norm.problems?.length || secretHits.length)
     die("IMPORT_PRODUCED_INVALID_SUITE",
       `Converted suite failed validation: ${(norm.problems?.[0] ?? secretHits[0]).message}`,
       "This is an importer bug — please report it with the collection (secrets are omitted before this point).");
-  const preparedClaims = prepareImportedTestClaims(out, { bindings: importedClaimBindings(resolveConfig(root)) });
-  saveSuite(root, norm.suite);            // creates SUITE_DIR; todo/prov follow it
+  // Order: the ignore rule and the two Git questions for every private file,
+  // then stack.json and the environments' private files, the suite, the
+  // record of the environments, the sidecar, the saved requests and their values
+  // files, and last the manifest that says what was written.
+  const valuesFiles = (savedPlan?.writes ?? []).filter((write) => write.values_action === "create" || write.values_action === "update").map((write) => write.inputs_file);
+  if (environmentPlan) { await prepareEnvironmentWrites(root, environmentPlan, valuesFiles); writeEnvironmentFiles(root, environmentPlan); }
+  // A collection with no check leaves no suite and no test knowledge.
+  const preparedClaims = suiteless ? null : prepareImportedTestClaims(out, { bindings: importedClaimBindings(resolveConfig(root)) });
+  // The digest of the suite file as written goes into the manifest: it is how
+  // a later import knows the file is its own before it ever removes it.
+  let suiteDigest = null;
+  if (!suiteless) { const written = saveSuite(root, norm.suite); if (out.requests) suiteDigest = createHash("sha256").update(readFileSync(written)).digest("hex"); }   // creates SUITE_DIR; todo/prov follow it
+  else if (suiteFile?.action === "remove") { const { unlinkSync } = await import("node:fs"); safeOutputPath(suitePath(root, out.name)); unlinkSync(suitePath(root, out.name)); }
+  else if (suiteFile?.recorded) suiteDigest = suiteFile.recorded;
+  if (environmentPlan) await writeEnvironmentFacts(environmentPlan);
   if (out.todo.length)
-    writeOutputFile(join(root, SUITE_DIR, `${out.name}.todo.json`), stableStringify(out.todo) + "\n");
+    writeOutputFile(join(root, SUITE_DIR, `${out.name}.todo.json`), stableStringify(out.todo) + "\n", { mkdir: true });
+  const savedWritten = savedPlan?.writes.length ? await writeSavedRequests(root, savedPlan) : null;
   const unchangedSource = previousProvenance && sourceDrift(previousProvenance, out.provenance)?.same_source;
   writeOutputFile(provPath, stableStringify({ ...out.provenance,
-    imported_at: unchangedSource ? previousProvenance.imported_at : new Date().toISOString().slice(0, 10) }) + "\n");
+    ...(savedPlan && Object.keys(savedPlan.manifest).length ? { saved_requests: savedPlan.manifest } : {}),
+    ...(savedPlan?.unsaved ? { unsaved: savedPlan.unsaved } : {}),
+    ...(Object.keys(observedRecords).length ? { observed: observedRecords } : {}),
+    ...(suiteDigest ? { suite_sha256: suiteDigest } : {}),
+    // The stack this import's environments went to, for a collection that
+    // leaves no suite file to say it.
+    ...(out.requests && environmentPlan?.usable ? { stack: environmentPlan.stack } : {}),
+    imported_at: unchangedSource ? previousProvenance.imported_at : new Date().toISOString().slice(0, 10) }) + "\n", { mkdir: true });
+  if (savedWritten) console.log(`wrote ${savedWritten.documents} saved request(s) under ${LAYOUT.requests}/${out.name}/ and ${savedWritten.values} values file(s) under ${[LAYOUT.collection, environmentPlan.stack, "local", "requests"].join("/")}/ (ignored by Git)`);
   const claimReceipt = saveImportedTestClaims(root, preparedClaims);
   if (preparedClaims) {
     console.log(`imported test knowledge: ${claimReceipt.state}; ${claimReceipt.claims} source claims (import does not verify them)`);
     // Refresh only existing owned blocks. Import never installs an agent host.
-    const plans = planPointers(root, loadContext(root), advertisementPlan(root))
+    const plans = planPointers(root, loadContext(root), advertisementPlan(root), undefined, undefined, { existingOnly: true })
       .filter(p => existsSync(p.path) && readFileSync(p.path, 'utf8').includes(BEGIN));
     for (const plan of plans) {
       if (plan.action === 'conflict') console.log(`pointer not refreshed: ${plan.file} (${plan.reason})`);
@@ -4436,8 +5593,215 @@ async function cmdImportInput(argv) {
     }
   }
   retainViewModel(root, "import", out.report, { source: out.name, basis: `Imported ${out.report.source_kind}; translated and inferred assertions, not executed` });
+  if (suiteless) {
+    console.log(`\nwrote ${join(root, SUITE_DIR, `${out.name}.todo.json`)} (${out.todo.length} request(s)); no suite file, because no request has a check`);
+    console.log(`next: ${CLI_NAME} import readiness --suite ${out.name}   — which saved requests have every value they need.`);
+    return;
+  }
   console.log(`\nwrote ${suitePath(root, out.name)}${out.todo.length ? ` (+${out.todo.length} steps in ${out.name}.todo.json)` : ""}`);
   console.log(`next: ${CLI_NAME} suite run ${out.name}   — execute it with evidence; that is the half no other importer does.`);
+}
+
+// --- export ----------------------------------------------------------------
+//
+// The way back: one suite, or the saved requests of one stack, as a Postman
+// Collection v2.1 file, with a report of what the format could not carry. The rules live in lib/export-postman.mjs.
+// This handler owns the one write: a destination the person named, inside the
+// project unless explicitly allowed, never through a link, never inside the
+// managed directory, and never over an existing file without --overwrite.
+
+const EXPORT_USAGE = `${CLI_NAME} export postman (--suite <name> | --saved <stack>) --out <file> [--overwrite] [--allow-outside-project] [--dry-run] [--json]`;
+
+// The record an import with environments leaves beside a suite. Export takes
+// three things from it: the NAME of the base URL variable; for each
+// environment where its base URL came from, with the digest the import took
+// of it; and the ids of the requests the import could not tie to that base
+// URL (`record`). It is read like any managed file, never through a link
+// and never past a bound, and a file that is not what an import writes is
+// "unreadable", which the export report then says. No other field of it is
+// looked at, and it holds no URL.
+const ENVIRONMENT_FACTS_BYTES = 16 * 1024 * 1024;
+function recordedBaseVariable(path, suiteName) {
+  const none = { state: "none", record: { state: "none" } }, unreadable = { state: "unreadable", record: { state: "unreadable" } };
+  try {
+    inspectOutputPath(path);
+    const stat = lstatSync(path);
+    if (!stat.isFile() || stat.size > ENVIRONMENT_FACTS_BYTES) return unreadable;
+    const facts = JSON.parse(readFileSync(path, "utf8"));
+    if (facts === null || typeof facts !== "object" || Array.isArray(facts) || typeof facts.source_kind !== "string") return unreadable;
+    // Another importer's facts file of the same name records no such variable.
+    if (facts.source_kind !== "postman-environment") return none;
+    if (facts.v !== 1 || facts.suite !== suiteName) return unreadable;
+    // An entry with no `base_url` field was written before import recorded it.
+    const record = { state: "read", stack: typeof facts.stack === "string" ? facts.stack : null,
+      hostUnknown: Array.isArray(facts.host_unknown) && facts.host_unknown.every((id) => typeof id === "string") ? facts.host_unknown : null,
+      environments: (Array.isArray(facts.environments) ? facts.environments : []).filter((entry) => entry !== null && typeof entry === "object" && typeof entry.name === "string")
+        .map((entry) => ({ name: entry.name, recorded: Object.hasOwn(entry, "base_url"), base_url: entry.base_url ?? null })) };
+    return facts.base_url_variable === null || facts.base_url_variable === undefined ? { state: "none", record } : { state: "recorded", name: facts.base_url_variable, record };
+  } catch (error) { return error?.code === "ENOENT" ? none : unreadable; }
+}
+
+// A managed file read whole, with its digest: `null` when it is not there, and
+// no bytes when it is not a regular file, is reached through a link or is
+// larger than the bound. Import and export both read what an import left
+// through this.
+const fileDigest = (path, maxBytes) => {
+  try {
+    inspectOutputPath(path);
+    const stat = lstatSync(path);
+    if (!stat.isFile() || stat.size > maxBytes) return { sha256: null, bytes: null };
+    const bytes = readFileSync(path);
+    return { sha256: createHash("sha256").update(bytes).digest("hex"), bytes };
+  } catch (error) { return error?.code === "ENOENT" ? null : { sha256: null, bytes: null }; }
+};
+
+// The requests an import left without a check, for `export postman --suite`.
+// The todo file holds each one as the collection wrote it; the manifest says
+// which are complete and in what order the collection had them. Both are
+// read like any managed file, never through a link and never past a bound.
+// An entry is written only when the manifest lists it as complete and its
+// digest is still the one the import recorded; every other entry is counted
+// and named, with the file's name, so nothing is left out without a word.
+const TODO_FILE_BYTES = 16 * 1024 * 1024, NAMED_IN_LOSS = 40;
+async function uncheckedForExport(root, suiteName, stepIds = new Set()) {
+  const { SUITE_DIR } = await import("../lib/suites.mjs");
+  const { stableStringify } = await import("../lib/import.mjs");
+  const file = `${suiteName}.todo.json`, found = fileDigest(join(root, SUITE_DIR, file), TODO_FILE_BYTES);
+  const manifestFound = fileDigest(join(root, SUITE_DIR, `${suiteName}.provenance.json`), TODO_FILE_BYTES);
+  let manifest = null;
+  try { const parsed = manifestFound?.bytes ? JSON.parse(manifestFound.bytes.toString("utf8")) : null; if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) manifest = parsed; } catch { manifest = null; }
+  const order = Array.isArray(manifest?.order) && manifest.order.every((id) => typeof id === "string") ? manifest.order : null;
+  const stack = typeof manifest?.stack === "string" && /^[a-z0-9][a-z0-9-]{0,62}$/.test(manifest.stack) ? manifest.stack : null;
+  if (!found) return { present: Boolean(manifest), entries: [], order, stack, losses: [] };
+  let todo = null;
+  try { const parsed = found.bytes ? JSON.parse(found.bytes.toString("utf8")) : null; if (Array.isArray(parsed)) todo = parsed; } catch { todo = null; }
+  if (!todo) return { present: true, entries: [], order, stack, losses: [{ what: `the requests in ${file}`, reason: "the file could not be read as the list an import writes, so none of its requests was written" }] };
+  const complete = Array.isArray(manifest?.complete) ? new Set(manifest.complete.filter((id) => typeof id === "string")) : null;
+  const digests = manifest?.items !== null && typeof manifest?.items === "object" ? manifest.items : {};
+  const entries = [], incomplete = [], changed = [];
+  for (const entry of todo) {
+    if (entry === null || typeof entry !== "object" || Array.isArray(entry) || typeof entry.id !== "string") { incomplete.push("(an entry with no id)"); continue; }
+    // Where an id is in both the suite and this file, the step is the request.
+    if (stepIds.has(entry.id)) continue;
+    if (!complete?.has(entry.id)) { incomplete.push(entry.id); continue; }
+    if (digests[entry.id] !== createHash("sha256").update(stableStringify(entry)).digest("hex")) { changed.push(entry.id); continue; }
+    const { todo: _reason, ...request } = entry;
+    entries.push(request);
+  }
+  const named = (ids) => `${ids.slice(0, NAMED_IN_LOSS).map((id) => String(id).replace(/[\x00-\x1f\x7f]/g, " ").slice(0, 120)).join(", ")}${ids.length > NAMED_IN_LOSS ? `, and ${ids.length - NAMED_IN_LOSS} more` : ""}`;
+  const losses = [];
+  if (incomplete.length) losses.push({ what: `${incomplete.length} request(s) in ${file}`, reason: complete
+    ? `the import found more wrong with them than a missing check or a variable with no value, so they are not written: ${named(incomplete)}`
+    : `the import that wrote the file recorded nothing about which of them are complete; import the collection again to export them: ${named(incomplete)}` });
+  if (changed.length) losses.push({ what: `${changed.length} request(s) in ${file}`, reason: `changed since the import that wrote them, so what it recorded about them no longer holds; they are not written: ${named(changed)}` });
+  return { present: true, entries, order, stack, losses };
+}
+
+async function cmdExport(argv) {
+  if (argv[1] !== "postman")
+    die("EXPORT_FORMAT_UNSUPPORTED", "Name the export format; postman (Collection v2.1) is the one supported.", EXPORT_USAGE);
+  const values = { "--suite": null, "--saved": null, "--out": null }, flags = new Set();
+  for (let i = 2; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (Object.hasOwn(values, arg)) {
+      const value = argv[i + 1];
+      if (value === undefined || value.startsWith("--") || values[arg] !== null)
+        die("EXPORT_ARGUMENT_INVALID", `${arg} takes one value and may be given once.`, EXPORT_USAGE);
+      values[arg] = value; i += 1;
+    } else if (["--overwrite", "--allow-outside-project", "--dry-run", "--json"].includes(arg)) flags.add(arg);
+    else die("UNKNOWN_FLAG", /^--[a-z-]+$/.test(arg) ? `Unknown export flag '${arg}'.` : "Unexpected export argument; its value is not displayed.", EXPORT_USAGE);
+  }
+  const dryRun = flags.has("--dry-run"), root = repoRoot();
+  if ((values["--suite"] === null) === (values["--saved"] === null))
+    die("EXPORT_SOURCE_REQUIRED", "Name exactly one source: --suite <name> for a saved suite, or --saved <stack> for that stack's saved requests.", EXPORT_USAGE);
+  if (values["--saved"] !== null && !/^[a-z0-9][a-z0-9-]{0,62}$/.test(values["--saved"]))
+    die("EXPORT_ARGUMENT_INVALID", "--saved takes a stack name.", EXPORT_USAGE);
+  if (values["--out"] === null && !dryRun) die("EXPORT_OUT_REQUIRED", "Name the file to write with --out <file>, or preview with --dry-run.", EXPORT_USAGE);
+
+  // The destination is settled before anything is read, so a refused path
+  // costs nothing and says only what was wrong with the path.
+  let target = null;
+  if (!dryRun) {
+    try { target = resolveOutputPath(root, resolve(values["--out"]), { allowOutside: flags.has("--allow-outside-project") }); }
+    catch (error) { die(error.code ?? "OUTPUT_UNSAFE_PATH", error.message, error.next ?? "Choose a regular file path with no symbolic link in it or above it."); }
+    const managed = resolve(root, LAYOUT.directory);
+    if (target === managed || target.startsWith(`${managed}${sep}`))
+      die("EXPORT_DESTINATION_RESERVED", `${values["--out"]} is inside ${LAYOUT.directory}/, which holds this project's managed files.`, "Write the collection somewhere else in the project.");
+    if (existsSync(target) && !flags.has("--overwrite"))
+      die("EXPORT_FILE_EXISTS", `${values["--out"]} already exists.`, "Choose another file, or pass --overwrite to replace it.");
+  }
+
+  const { exportSuiteToPostman, exportSavedRequestsToPostman, stackAuthResolver, stackBaseUrlResolver, serializePostmanCollection, renderPostmanExportReport } = await import("../lib/export-postman.mjs");
+  let suite, saved, unchecked = null, suiteless = false;
+  if (values["--saved"] !== null) {
+    // Listing and reading validate each document and send nothing. A file
+    // that cannot be read as a saved request is counted, never guessed at.
+    const { listSavedRequests, showSavedRequest } = await import("../lib/saved-requests.mjs");
+    const listing = listSavedRequests(root, { stack: values["--saved"], limit: 500 });
+    saved = { documents: [], unreadable: { ...listing, issues: [...listing.issues] } };
+    for (const { ref } of listing.requests) {
+      try { saved.documents.push(showSavedRequest(root, ref).document); }
+      catch (error) { saved.unreadable.issues.push({ code: error.code ?? "SAVED_REQUEST_UNREADABLE" }); }
+    }
+  } else try { suite = loadSuite(root, values["--suite"]).suite; }
+  catch (error) {
+    // An import of a collection with no check leaves no suite file; its
+    // manifest and todo file are then the whole of it.
+    unchecked = error.code === "SUITE_NOT_FOUND" ? await uncheckedForExport(root, values["--suite"]) : null;
+    if (!unchecked?.present) die(error.code ?? "SUITE_CORRUPT", error.message, error.code === "SUITE_NOT_FOUND"
+      ? (error.available.length ? `Saved suites: ${error.available.join(", ")}.` : "No suites saved yet.")
+      : /^SUITE_NAME_/.test(error.code ?? "") ? "Use the name shown by suite list." : "Fix or re-save the file.");
+    suite = { requests: [], ...(unchecked.stack ? { stack: unchecked.stack } : {}) };
+    suiteless = true;
+  }
+  let out;
+  // stackCatalog reads committed stack.json documents and nothing else: the
+  // credential REFERENCE comes from there, never a value, an environment file
+  // or a process variable. The base URL variable's NAME comes from the record
+  // an import left beside the suite, when there is one. Its VALUE is the
+  // stack environment's base URL from stack.json, and only when that record
+  // says the imported collection itself held it and the digest still matches.
+  try {
+    if (saved) out = exportSavedRequestsToPostman(saved.documents, { stack: values["--saved"], unreadable: saved.unreadable });
+    else {
+      const { SUITE_DIR } = await import("../lib/suites.mjs");
+      const { ENVIRONMENT_FACTS_SUFFIX } = await import("../lib/import-environments.mjs");
+      unchecked ??= await uncheckedForExport(root, values["--suite"], new Set(suite.requests.map((step) => step?.id).filter((id) => typeof id === "string")));
+      const catalog = stackCatalog(root);
+      out = exportSuiteToPostman({ ...suite, name: values["--suite"] }, { authFor: stackAuthResolver(catalog), baseUrlFor: stackBaseUrlResolver(catalog), suiteless,
+        baseVariable: recordedBaseVariable(join(root, SUITE_DIR, `${values["--suite"]}${ENVIRONMENT_FACTS_SUFFIX}`), values["--suite"]), unchecked });
+    }
+  }
+  catch (error) {
+    if (error.code !== "EXPORT_SECRET_REFUSED") throw error;
+    console.error(JSON.stringify({ refused: error.code, reason: error.message, next: "Remove the credential from the suite and reference it by environment variable name." }, null, 1));
+    process.exit(2);
+  }
+  const { report } = out, empty = report.counts.written === 0;
+  if (!empty && !dryRun) {
+    const bytes = serializePostmanCollection(out.collection);
+    try {
+      // Without --overwrite the name must not exist at the moment of the write,
+      // not merely at the check above: an exclusive create refuses a file or a
+      // link that appeared in between.
+      if (flags.has("--overwrite")) (await import("../lib/output-path.mjs")).writeOutputFileAtomic(target, bytes);
+      else writeFileSync(target, bytes, { flag: "wx" });
+    } catch (error) {
+      if (error.code === "EEXIST") die("EXPORT_FILE_EXISTS", `${values["--out"]} already exists.`, "Choose another file, or pass --overwrite to replace it.");
+      if (error.code === "ENOENT") die("EXPORT_DIRECTORY_MISSING", `The directory for ${values["--out"]} does not exist.`, "Create the directory first; export writes one file and nothing else.");
+      die(error.code === "OUTPUT_UNSAFE_PATH" ? error.code : "EXPORT_WRITE_FAILED", "The collection could not be written to that destination.", "Choose a regular file path with no symbolic link in it or above it.");
+    }
+  }
+  const wrote = !empty && !dryRun ? target : null;
+  const summary = empty ? "nothing written: no item could be exported"
+    : `${dryRun ? "dry run, nothing written" : `wrote ${wrote}`}: ${report.counts.written} of ${report.counts.items} items written, ${report.counts.left_out} left out`;
+  if (flags.has("--json")) console.log(JSON.stringify({ wrote, dry_run: dryRun, report }, null, 2));
+  else console.log(`${renderPostmanExportReport(report)}\n\n${summary}`);
+  if (empty) {
+    console.error(report.counts.items ? "EXPORT_EMPTY: every item was left out, so no collection was written. The report names each reason."
+      : "EXPORT_EMPTY: there is nothing to export from that source, so no collection was written.");
+    process.exitCode = 1;
+  }
 }
 
 // --- Postman capture -------------------------------------------------------
@@ -4491,7 +5855,10 @@ async function cmdVerify(argv) {
 
   // Lazy for the same reason as cmdSuiteRun: only the commands that execute
   // requests should pay for (or surface problems from) client-side config.
-  const { runEnvelope, transportError } = await import("../lib/client.mjs");
+  const { runEnvelope, transportError, missingCredentialWarnings } = await import("../lib/client.mjs");
+  // One line per variable for the whole command, not one per suite, printed
+  // after every suite ran: "sent" if any step without it got a response.
+  const credentialNotices = [];
 
   const reports = [];
   for (const name of names) {
@@ -4528,12 +5895,14 @@ async function cmdVerify(argv) {
           attempted: e.requestAttempts ?? (retained.length ? 1 : 0),
           error: transportError(e) };
       }
+      credentialNotices.push(result, ...(result.results ?? []), ...(result.finally ?? []));
       report = suiteReport({ ...suite, requests: retained, finally: cleanup }, result);
     }
     if (skipped.length) report.skipped = skipped;
     reports.push({ file: file.slice(root.length + 1), ...report });
   }
 
+  for (const line of missingCredentialWarnings({ results: credentialNotices })) console.error(line);
   const drift = driftFrom(reports);
   const allOk = reports.every((r) => r.ok);
   const requestAttempts = reports.reduce((sum, report) => sum + report.request_attempts, 0);
@@ -5434,6 +6803,38 @@ async function cmdDoctor(argv, { collect = false } = {}) {
   if (["malformed", "unusable"].includes(noteContext.state))
     add("note-history", "FAIL", "The knowledge file is unreadable or has an unusable shape.", "Preserve the file and repair its JSON/operations structure; doctor does not rewrite history.");
   else if (noteContext.state === "healthy") {
+    const operationContext = loadContext(root);
+    const observations = inspectOperationContext(operationContext);
+    const recorded = recordedRepairs(operationContext);
+    // The whole latest apply (one record per action), labels only in the
+    // shape the product writes (recordedRepairs refuses any other), UTC time.
+    const latestApply = latestRepairApply(recorded.repairs);
+    const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+    const repairNote = latestApply.length ? (() => {
+      const sum = key => latestApply.reduce((n, item) => n + item[key], 0);
+      const quarantines = latestApply.filter(item => item.action === 'quarantine').length, trims = latestApply.length - quarantines;
+      const labels = [...new Set(latestApply.map(item => item.operation).filter(Boolean))];
+      const unnamed = latestApply.filter(item => !item.operation).length;
+      const others = latestApply.filter(item => item.failed_entry === 'other').length;
+      const actions = [quarantines ? `removed ${plural(quarantines, 'damaged entry', 'damaged entries')}` : null, trims ? `trimmed ${plural(trims, 'history', 'histories')}` : null].filter(Boolean).join(' and ');
+      const names = [...labels.slice(0, 5), ...(labels.length > 5 ? [`${labels.length - 5} more`] : []), ...(unnamed ? [`${plural(unnamed, 'entry', 'entries')} with no printable operation`] : [])].join(', ');
+      return ` ${plural(recorded.repairs.length, 'repair record')} kept; the latest apply, at ${latestApply[0].at.slice(0, 16).replace('T', ' ')} UTC, ${actions} (${names}), `
+        + `removing ${plural(sum('observations_removed'), 'observation')} and dropping ${plural(sum('claims_dropped'), 'claim')}`
+        + `${others ? `; ${others === 1 ? 'one removed entry was' : `${others} removed entries were`} another entry claiming an operation, not the operation's own entry` : ''}`
+        + `${latestApply.length >= 20 ? '; the file keeps the newest 20 records, so an apply with more actions is counted here only in part' : ''}.`;
+    })() : '';
+    if (!observations.issues.length) add('operation-context', 'PASS', `${observations.valid_entries} operation histories have valid structure.${repairNote}`);
+    if (recorded.state === 'damaged') add('operation-context', 'WARN', 'The list of recorded context repairs is damaged; reads and requests are not affected.',
+      `The next ${CLI_NAME} context repair --apply keeps the records that still validate. The backups named by earlier repairs are unchanged.`);
+    const declaredEnvironments = Object.keys(currentStackScope()?.document?.environments ?? {});
+    for (const raw of observations.issues) {
+      const issue = presentRepairIssue(raw, { environments: declaredEnvironments });
+      const named = [issue.operation, issue.environment ? `in ${issue.environment}` : null].filter(Boolean).join(' ');
+      add('operation-context', 'FAIL',
+      `${issue.failed_entry === 'other' ? `${issue.stray_entry}, an entry claiming operation ${issue.operation_id}${named ? ` (${named})` : ''}`
+        : `${issue.operation_id ?? 'store'}${named ? ` (${named})` : ''}`}: ${issue.code}; ${issue.message}`,
+      `Preview recovery with ${CLI_NAME} context repair${currentStackScope()?.stack ? ` --stack ${currentStackScope().stack}` : ''}; apply only after reviewing its backup and actions.`);
+    }
     const histories = noteEntries(loadContext(root)).map(({ key, entry }) => ({ ...inspectNoteHistory(entry, noteKeyLabel(key)), key }));
     const problematic = histories.filter(history => history.issues.length);
     if (!problematic.length) add("note-history", "PASS", `${histories.length} note histories have valid structure and recorded or empty baselines.`);
@@ -5702,6 +7103,8 @@ const HELP = {
              example: `${CLI_NAME} verdict "POST /refunds" --verdict rejected --reason "no idempotency key" --class structural` },
   import:  { blurb: "Postman v2/v3, Insomnia v4, or Bruno → runnable suite + honest loss report (secrets omitted by design, every item classified)",
              example: `${CLI_NAME} import collection.json --values postman-env.json` },
+  export:  { blurb: "write a saved suite, or a stack's saved requests, as a Postman Collection v2.1 file with a report of what the format could not carry; sends nothing",
+             example: `${CLI_NAME} export postman --suite smoke --out smoke.postman_collection.json` },
   postman: { blurb: "capture a scrubbed Postman estate into the sibling corpus (GET-only, budgeted, values never written)",
              example: `${CLI_NAME} postman capture --out ../postman-corpus` },
   request: { blurb: "execute one HTTP request with bounded evidence and named failures",
@@ -5710,6 +7113,8 @@ const HELP = {
              example: `${CLI_NAME} protocol request.json --env local` },
   context: { blurb: "capture or retrieve scoped API observations, or explicitly bind legacy operation context",
              example: `${CLI_NAME} context query query.json` },
+  reference: { blurb: "register, list or remove local reference files the topic lookup searches (paths and titles only; never their text)",
+             example: `${CLI_NAME} reference add docs/runbook.md --title "Partner runbook"` },
   suite:   { blurb: "save and run named, re-runnable request suites",
              example: `${CLI_NAME} suite run smoke` },
   verify:  { blurb: "run saved suites as conformance probes; report what no longer holds as drift",
@@ -5769,11 +7174,11 @@ function printCommandHelp(name) {
     : name === "doctor"
     ? `\n\nOptions:\n  --offline                check local setup and MCP initialize without API requests\n  --probe <url>            override the target with one announced unauthenticated GET\n  --repair                 repair recognized Node and npm-cache launches in otherwise matching generated MCP wiring; preserve conflicts\n  --json                   machine-readable PASS/WARN/FAIL rows\n\nWithout --offline, the API client announces GET https://api.github.com/zen on a fresh install, or an unauthenticated HEAD to the configured base URL (one announced GET only if HEAD transport fails). --probe overrides either target with one GET. No redirects, retries or OAuth grants. Status, latency and safe rate-limit headers are retained locally as onboarding evidence, outside repository API contract knowledge. Read them with context query --onboarding (add --human for a terminal summary). HTTP reachability does not verify API assertions or authentication. MCP initialize proves a new process can start; an existing agent session still needs restart/reload.`
     : name === "request"
-    ? `\n\nUsage:\n  ${CLI_NAME} request <METHOD> <path> [body-json|-] [fields|-] [idempotency-key]\n  ${CLI_NAME} request <METHOD> <path> --body <json>\n\nOptions:\n  --body <json>            send one JSON body (also --body=<json>); choose this or a positional body, never both\n  --expect-status <100-599>  assert one HTTP response status (also --expect-status=200)\n\nNo assertion is assumed without this option. For richer assertions, use request envelope with an explicit v2 expect array; envelopes declare their own body.\nOn a fresh project with no API configuration, GET https://api.github.com/zen is the built-in onboarding example. It announces the request, sends no credentials, follows no redirects and makes no retries. Its local evidence is separate from shared repository API context. Other URLs require a configured provider.`
+    ? `\n\nUsage:\n  ${CLI_NAME} request <METHOD> <path> [body-json|-] [fields|-] [idempotency-key]\n  ${CLI_NAME} request <METHOD> <path> --body <json>\n\nOptions:\n  --body <json>            send one JSON body (also --body=<json>); choose this or a positional body, never both\n  --expect-status <100-599>  assert one HTTP response status (also --expect-status=200)\n  --notes-digest <digest>  for a write to an operation with saved notes: the digest a WRITE_HELD_FOR_NOTES refusal or show returned, after reading the notes\n\nNo assertion is assumed without this option. For richer assertions, use request envelope with an explicit v2 expect array; envelopes declare their own body.\nOn a fresh project with no API configuration, GET https://api.github.com/zen is the built-in onboarding example. It announces the request, sends no credentials, follows no redirects and makes no retries. Its local evidence is separate from shared repository API context. Other URLs require a configured provider.`
     : name === "protocol"
-    ? `\n\nUsage:\n  ${CLI_NAME} protocol <request.json> [--env <name>]\n\nThe input is one request, or an envelope whose requests each name a protocol.\nProtocols: http, graphql, jsonrpc, grpc, websocket. GraphQL subscriptions select graphql-transport-ws automatically.\nOutput is JSON; failures, partial results and incomplete captures exit nonzero. Requests use configured targets and authentication.\nDocs: docs/protocols.md`
+    ? `\n\nUsage:\n  ${CLI_NAME} protocol <request.json> [--env <name>]\n\nThe input is one request, or an envelope whose requests each name a protocol.\nProtocols: http, graphql, jsonrpc, grpc, websocket. GraphQL subscriptions select graphql-transport-ws automatically.\nA write (an HTTP write, a mutation or a non-read effect) to an operation with saved notes is held until the request names their digest in notes_digest.\nOutput is JSON; failures, partial results and incomplete captures exit nonzero. Requests use configured targets and authentication.\nDocs: docs/protocols.md`
     : name === "context"
-    ? `\n\nRead saved onboarding evidence without requests:\n  ${CLI_NAME} context query --onboarding [--human]\nThe default is JSON; --human prints a historical terminal summary, not a new doctor run.\nSubcommands:\n  ${CLI_NAME} context capture <input.json>    record an external observation or author claim\n  ${CLI_NAME} context query <query.json>      read matching local and granted-provider context\n  ${CLI_NAME} context migrate <input.json>    explicitly bind legacy HTTP operation identities\n  ${CLI_NAME} context keys [--dry-run] [--json]  link path and query keys to the earlier response fields that supplied them, from local evidence (names only)\n\nThese commands execute no API requests. Capture retains bounded structure, evidence identities and provenance. External claims do not become client verification.\nDocs: docs/protocols.md`
+    ? `\n\nRead saved onboarding evidence without requests:\n  ${CLI_NAME} context query --onboarding [--human]\nThe default is JSON; --human prints a historical terminal summary, not a new doctor run.\nSubcommands:\n  ${CLI_NAME} context repair [--dry-run] [--json]  preview invalid observation entries\n  ${CLI_NAME} context repair --apply --if-digest <digest> [--accept-claims] [--backup <file>]  save a private backup, bound overfull histories, quarantine other invalid entries\n  ${CLI_NAME} context capture <input.json>    record an external observation or author claim\n  ${CLI_NAME} context query <query.json>      read matching local and granted-provider context\n  ${CLI_NAME} context search "<text>" [--stack <name>] [--limit <n>]  look up saved notes, stack facts, lessons and registered references by topic\n  ${CLI_NAME} context migrate <input.json>    explicitly bind legacy HTTP operation identities\n  ${CLI_NAME} context keys [--dry-run] [--json]  link path and query keys to the earlier response fields that supplied them, from local evidence (names only)\n\nBefore it removes anything, the repair checks each lesson and each saved-note contradiction in what it would remove against what it keeps. When they say the same, the apply goes ahead. When they do not, the preview lists the claims at risk and the apply is refused with CONTEXT_REPAIR_CLAIMS_AT_RISK, changing no file, unless --accept-claims is given. Run the operation again or save the lesson as a note, then preview again. Each apply leaves a record in the knowledge file (api_context.repairs, the newest 20) that doctor names.\n\nThese commands execute no API requests. Capture retains bounded structure, evidence identities and provenance. External claims do not become client verification.\nDocs: docs/protocols.md`
     : name === "show"
     ? `\n\nStack discovery:\n  ${CLI_NAME} show --stack <name> [--human] [--history]\nLists the selected stack's saved inventory, active notes and bounded scoped observations; omissions are named. JSON is the default. Observed responses remain separate from execution verification. Add an operation for full detail: ${CLI_NAME} show --stack <name> "GET /path". This command sends no API requests.`
     : name === "graph"
@@ -5790,25 +7195,34 @@ function printCommandHelp(name) {
       ? `\n\nCI options:\n  --ci                 diff findings against the reviewed baseline; exit 1 on new drift\n  --report-only        with --ci, print the same drift and exit 0 for findings\n  --summary <path>     with --ci, append a safe GitHub-flavored markdown summary\n  --no-execute         static audit and freshness only; send no API requests\n  --baseline           locally regenerate the accepted state for review`
     : name === "connect"
       ? `\n\nFirst API stack (only when the repository has none):\n  an OpenAPI contract, when found, becomes the first stack, as before\n  --base-url <url>     otherwise create it for this API; same checks as stack add (no credentials, query or fragment)\n  --stack <name>       name it (default: derived from the contract title or the host, api.stripe.com -> stripe)\n  --auth <scheme:VAR>  a credential reference by environment-variable name; never a value\n  --env <name>         its environment name (default: default)\n  with no flag, the one public API the code calls is chosen (source detected-in-code); several or none create\n  nothing and print stack add commands. Loopback and private hosts are listed, never chosen.\n  Until a stack exists, nothing your agent calls is kept. A second connect never adds a stack.\n\nOptional alpha feedback, interception and CI:\n  --alpha              compatibility alias; the feedback skill is installed by default\n  --claude-hook        explicitly merge a Claude Code PreToolUse hook that blocks curl/wget to configured repo APIs\n  --ci                 explicitly write .github/workflows/${CI_WORKFLOW_BASENAME}\n  --install <mode>     vendored: offline ${LAYOUT.ciTarball}; registry: exact generating CLI version\n  --switch-install     explicitly change an intact owned CI install to the selected mode\n  --dry-run            name optional hook/CI artifacts without writing them\n\nCodex hook: unsupported (no reliable project PreToolUse surface); MCP, skills, and pointer guidance remain.`
+    : name === "reference"
+      ? `\n\nUsage:\n  ${CLI_NAME} reference add <path> --title "<title>" [--stack <name>]\n  ${CLI_NAME} reference list\n  ${CLI_NAME} reference remove <path>\n\nThe registry is ${REFERENCES_FILE}: path, title and stack, never file text. A path must be repository-relative and resolve, after links, to a UTF-8 text file of at most ${MAX_REFERENCE_BYTES} bytes inside the repository and outside the private evidence folder. A file holding a credential-shaped value is refused (exit 2). context search reads registered files only and prints no text from them: it returns each file's path and matching line numbers. Registering or removing refreshes existing managed blocks. No request is sent.\nDocs: docs/stacks.md`
     : name === "unwire"
       ? `\n\nOptional CI cleanup:\n  removes an exact generated workflow and its digest-bound tarball when present; edited, foreign, linked, or ambiguous artifacts stay`
     : name === "learn"
       ? "\n\nOutput details:\n  --limit=N             cap safe reads (equals form only)\n  withheld_fields counts fields whose observed values were withheld at the promotion boundary; field names and cardinality remain available."
+      : name === "export"
+        ? `\n\nUsage:\n  ${EXPORT_USAGE}\n\nOptions:\n  --suite <name>           the saved suite to export, with the complete requests an import left in its todo file because they have no check\n  --saved <stack>          every saved request of one stack, instead of a suite\n  --out <file>             the one file to write; its directory must exist\n  --overwrite              replace an existing file (refused without it)\n  --allow-outside-project  allow a destination outside the project\n  --dry-run                build and report, write nothing\n  --json                   print the report as JSON\n\nNo request is sent. Evidence, an environment's private file and input files are never opened, and no credential value or environment value is written. Base URLs and placeholders become collection variables with no value; a suite's base URL variable keeps the name an import with environment files recorded, else baseUrl. A credential reference (the step's own, else its stack environment's from committed stack.json) becomes a variable name inside an auth block: the stack environment's on the collection, and on a request only where it differs. Assertions are written only in forms the importer reads back; everything else is named in the report with a reason. A destination inside ${LAYOUT.directory}/, through a symbolic link or outside the project is refused by name. Saved requests export each typed input as a variable; no input value is read.\nDocs: docs/imports.md`
       : name === "postman"
         ? `\n\nCapture: ${CLI_NAME} postman capture [--out ../postman-corpus] [--budget N] — requires POSTMAN_API_KEY from .env; only GET calls are emitted.`
       : "";
   if (new Set(["learn", "audit", "map", "doctor", "request", "protocol", "suite", "verify", "feedback"]).has(name))
     detail += `\n\nRequest environment:\n  --env <name>          select a named config environment (also --env=<name>); outranks API_ENV/default\n  API_BASE_URL          legacy layout only: overrides the selected environment's URL; output labels the override\n  Explicit stacks       use their configured environment URLs; API_BASE_URL does not override them`;
   if (["stack", "stacks", "init", "note", "show", "learn", "context", "request"].includes(name)) detail += `\n\nStack selection:\n  --stack <name>        choose one API stack; --env selects an environment within it\n  See docs/stacks.md for routing, isolation and legacy compatibility.`;
-  if (name === "note") detail += `\n\nStack facts:\n  ${CLI_NAME} note --stack <name> --scope stack "<lesson>" [--operations "GET /path" "POST /path"] [--evidence run-<id>]\nThe same relationship flags and history apply. Without --operations the fact applies throughout that stack. Five facts precede operation notes; omitted facts name show --stack <name>.`;
+  if (name === "note") detail += `\n\nConfirm a saved note:\n  ${CLI_NAME} note "<METHOD /path>" --confirms <note-id> [--evidence run-<id>]\nSaving the exact text of an active note again, or naming it with --confirms, adds no note: it records when the note was last confirmed and how many times. The note's id, text, evidence and review label do not change; a superseded note is refused with NOTE_CONFIRM_SUPERSEDED and its replacement.`;
+  if (name === "note") detail += `\n\nStack facts:\n  ${CLI_NAME} note --stack <name> --scope stack "<lesson>" [--operations "GET /path" "POST /path"] [--evidence run-<id>]\nThe same relationship flags and history apply. Without --operations the fact applies throughout that stack. Every applicable fact precedes operation notes on a request; there is no count limit. show --stack <name> prints them all.`;
   if (name === "note") detail += `\n\nDraft acceptance:\n  ${CLI_NAME} note --stack <name> [--env <name>] --accept-draft <id> ["<edited wording>"] [--alongside | --supersedes <note-id>]\nDrafts are local suggestions bound to their original stack, environment, contract and evidence. They never write knowledge automatically; acceptance uses the normal secret, history and relationship rules.`;
   if (name === "note") detail += `\n\nAccount facts:\n  ${CLI_NAME} note --stack <name> --env <name> --scope account "<fact>" [--evidence run-<id>] [--shared]\nPrivate and local by default, scoped to the configured credential reference. --shared explicitly saves the fact and reference in committed knowledge. Credential fingerprints stay private. Rotation marks existing facts as changed until you explicitly repeat or correct each fact; reads never confirm them. Existing history and relationship flags apply. This records an authored claim, not an API verification.`;
   if (name === "show") detail += `\n\nAccount facts:\n  ${CLI_NAME} show --stack <name> --env <name> --scope account [--human] [--history]\nReads only facts for that environment's current credential reference. Changed, missing and unconfirmed credentials are named. No requests are sent; private account facts are excluded from ordinary shared views.`;
   if (name === "review") detail += `\n\nStack history: review --stack <name> --scope stack --accept-notes --if-notes <digest from show --stack <name>>`;
   if (name === 'review') detail += `\n\nPer-note decisions:\n  ${CLI_NAME} review "METHOD /path" --note sha256:<full-note-digest> --decision trusted|disputed|run-requested --by NAME --actor person|agent [--limits TEXT] [--reason TEXT] [--evidence run-ID] [--stack NAME] --json\nRepeat --note for an explicit batch, and --evidence for multiple run IDs. Disputes and run requests require a reason. Batch trust holds back authored-replaced notes and names their replacements. Latest decision wins; history is retained and exact retries are idempotent. Overturning trusted guidance takes a run for both people and agents. Agent self-trust needs new locally available covering evidence. Actor/by are caller-selected attribution, not authenticated identity. Text is data, never execution authority. A run request also writes one handoff with the verify prompt to the repository run-request inbox, for an agent to find with api_workbench status, read and ack; an exact retry adds none and nothing executes. If the inbox write fails, the decision stays saved and the receipt's handoff names the code. Show displays the latest review label, with a run request's status: open, acknowledged or run attached. Stable refusal codes and MCP equivalents: docs/note-history.md.`;
   if (name === 'note') detail += `\n\nBasis on new provenance:\n  --basis KIND [--source REF]\nKinds: ${NOTE_BASIS_KINDS.join(', ')}. Source is a run ID, repository-relative contract/source file and optional digest, or documentation URL without query values. Sources are data and are never fetched. Existing provenance is immutable; duplicate retries report the original basis. Legacy opening-word inference appears only on reads, explicitly marked inferred. --actor imported attributes import/summary tools separately from people and agents.\n` ;
-  if (name === 'note') detail += `\n\nRetirement:\n  ${CLI_NAME} note "METHOD /path" "REASON TEXT" --retires sha256:<full-note-digest> --reason false|removed|replaced-by-version|no-longer-applies|other [--actor person|agent] [--by NAME] [--evidence run-ID] [--stack NAME] --json\nAppends a retirement note naming the original identity and a replacement link with a separate reason-class record. Original text and provenance remain in history. Trusted guidance requires an attached run, including ordinary supersession. Actor defaults to agent; by uses the local note author marker. Both are attribution, not authentication. Operation notes also accept --by and --actor when first authored. Never select notes by array position. Docs: docs/note-history.md.`;
-  if (name === "context") detail += `\n\nA query JSON may contain search (case-insensitive text) and operation to filter selected stack facts. Retrieval stays local and returns an omission count plus show command.`;
+  if (name === 'note') detail += `\n\nRetirement:\n  ${CLI_NAME} note "METHOD /path" "REASON TEXT" --retires sha256:<full-note-digest> --reason false|removed|replaced-by-version|no-longer-applies|other [--actor person|agent] [--by NAME] [--evidence run-ID] [--stack NAME] --json\nAppends a retirement note naming the original identity and a replacement link with a separate reason-class record. Original text and provenance remain in history. Trusted guidance requires an attached run, including ordinary supersession. Actor defaults to agent; by uses the local note author marker. Both are attribution, not authentication. Operation notes, stack facts and account facts also accept --by and --actor when first authored; without --actor no author kind is stored. Never select notes by array position. Docs: docs/note-history.md.`;
+  if (name === "import") detail += `\n\nAfter an import:\n  ${CLI_NAME} import conversions <collection.json|collection.yaml> [--suite <name>] [--values <postman-env.json>] [--json]\nLists every script the import quarantined, with its request, its reason and a pointer into the source file.\nReads only: nothing is written, no request is sent and no script text is printed. Postman collections only.`;
+  if (name === "import") detail += `\n\nPostman environments:\n  --environment-file <postman-environment.json>  one per environment or globals export (repeat the flag); each becomes a stack environment\n  --stack <name>                 the stack that receives them (default: the default or only stack, or a new one named from the collection)\n  --production <environment>     confirm an environment is production; --not-production <environment> says it is not\n  --replace-edited <environment> let the import overwrite the base URL, auth, envFile and production of an environment changed by hand\n  --copy-plain-values            copy values Postman types default, that neither read nor look like a credential, into the private file\nThe base URL and the credential reference go to stack.json. A variable Postman types default goes by name onto that environment's localVariables in stack.json and into ${LAYOUT.collection}/<stack>/local/<environment>.env, which Git ignores.\nA request reads a line of that file only when localVariables lists its name; the import never lists a variable typed secret.\nThe plan is printed before anything is written; --dry-run and --json write nothing.\n\n  ${CLI_NAME} import readiness [--suite <name>] [--stack <name>] [--env <name>] [--json]\nPer environment: which names are set on this machine, which are missing or not listed, and which requests that blocks. Reads only; prints no value.`;
+  if (name === "import") detail += `\n\nRequests with no test (Postman collections):\n  --environment-name <name>      name an environment when there is no export to pass (a collection that spells out its host); not combined with --environment-file\n  --requests-environment <name>  the environment the saved requests are bound to (default: the stack's default environment)\nA request with a test becomes a suite step. A complete request with no test stays in the todo file and is also written as a saved request under ${LAYOUT.requests}/<suite>/, with the values the collection gave it in ${LAYOUT.collection}/<stack>/local/requests/, which Git ignores. One printed command sends it; sending is an observation, not a test.\nThis needs an environment: --environment-file or --environment-name. With neither, the report says how many requests could be saved. A collection with no test at all then imports without a suite file.\nImporting again never overwrites a saved request a person changed and never rewrites a value in a values file.`;
+  if (name === "import") detail += `\n\nCapture (a check from what the API answered):\n  ${CAPTURE_USAGE}\nWith no item named it lists the requests that can be captured and those that cannot, with reasons, and sends nothing. Naming items sends each once and proposes a check: the status, and which fields of a JSON response were present and of what type (three levels, 25 clauses, no value). --reads sends every read; a write is sent only by its id, alone. A default environment marked production is used only when --env names it.\nOnly private files are written until --accept <observation>, which sends nothing and makes the request a suite step whose check is labelled observed. --discard drops a proposal.\nA step's capture field is something else: a response value stored for a later step.`;
+  if (name === "context") detail += `\n\nA query JSON may contain search (case-insensitive text) and operation to filter scoped observations and selected stack facts; it does not search operation notes. For a topic, use context search: it searches every kind of saved note and registered reference across stacks (or the named --stack), returns at most 10 matches by default (--limit up to 100) with an omission count, and sends no request.`;
   if (name === "stack") detail += `\n\nImport a stack from another repository:\n  ${CLI_NAME} stack import <source> [--stack <name>]... [--all] [--as <name>] [--ref <git-ref>] [--dry-run] [--json]\n\n  <source>         a local path (a repository, its stacks directory or one stack folder) or a Git URL (https or ssh)\n  --stack <name>   choose a stack when the source holds several; repeatable\n  --all            import every stack in the source\n  --as <name>      install one imported stack under another name\n  --ref <git-ref>  branch, tag or commit of a Git source (default: its HEAD)\n  --dry-run        print the receipt and write nothing\n  --json           the receipt as JSON\n\nThe source is validated as untrusted data and nothing in it is executed. Its contract and notes arrive marked with the source, its commit and the import date; envFile paths, account facts, evidence files and references, learned shapes and review decisions stay behind. Importing again from the same source is an update that never overwrites local notes. A name that exists and came from elsewhere refuses and names --as. The receipt lists each environment's request host, token host, credential variable names and production flag. No API request is sent; a Git source is fetched with your own git, named before it runs, into a temporary bare repository that is never checked out. A secret-shaped note exits 2, a note-history refusal exits 3.`;
   if (name === "stack") detail += `\n\nRe-file an operation without deleting its note history:\n  ${CLI_NAME} stack move --to <stack> "<METHOD /path>" [--from <stack>] [--json]`;
   if (name === 'feedback') detail += `\n\nOptional send:\n  --send                  prepare a scanned, anonymized payload and private receipt, then apply feedback.send\n  --confirm-send          attest the human said yes to this report in the current session\n  --agent-note <text>      optional plain-text feedback, at most 4,000 characters\n  --answers <json-file>    cry_wolf, new_to_you and first_ten_minutes answers\n  --score <1-10>          optional integer score\n  --host-agent <name>      claude-code, codex or other\n  --json                  return the safe client result for a send, or the local report without --send\n\nAsk is the default; explicit allow discloses before sending. The never setting refuses every send. Repository API environment selection applies to collection only, never the feedback destination. See docs/feedback.md.`;
@@ -5865,7 +7279,11 @@ function cmdTelemetry(argv) {
       if (value.still_off.length) parts.push(`These state directories were turned off themselves and stay off until telemetry on is run with them: ${value.still_off.join(", ")}.`);
       if (value.not_lifted.length) parts.push(`These state directories could not be lifted and stay off: ${value.not_lifted.join(", ")}.`);
       if (value.overridden_by) parts.push(`${value.overridden_by.variable ?? "This environment"} still turns it off for processes that have it.`);
-      print(value, [parts.filter(Boolean).join(" "), ...(value.notice ? [value.notice] : [])].join("\n"));
+      const human = [parts.filter(Boolean).join(" "), ...(value.notice ? [value.notice] : [])].join("\n");
+      // A directory never told gets the notice in this output; it is recorded
+      // as printed only once the output was written where it can be read.
+      if (value.notice) printOnNotice(json ? JSON.stringify(value, null, 1) : human);
+      else print(value, human);
     } else {
       const value = telemetryReset();
       print(value, value.changed ? "The install identifier is deleted; a new one is made at the next document. This adds no document to the day."
@@ -5950,7 +7368,7 @@ else if (command === 'survey') {
   process.stdout.write(result.output);
   process.exitCode = result.exitCode;
 }
-else if (command === "note") cmdNote(argv);
+else if (command === "note") await cmdNote(argv);
 else if (command === "verdict") cmdVerdict(argv);
 else if (command === "request" && argv.length === 2 && argv[1] === "--report") {
   // Static machine accounting has no request target or environment to select.
@@ -5959,7 +7377,7 @@ else if (command === "request" && argv.length === 2 && argv[1] === "--report") {
 }
 else if (command === "request") {
   const { args, environment } = requestArgs(argv.slice(1), "request", {
-    values: ["--body", "--expect-status", "--stack"], equals: ["--body", "--expect-status", "--stack"],
+    values: ["--body", "--expect-status", "--stack", "--notes-digest"], equals: ["--body", "--expect-status", "--stack", "--notes-digest"],
     dashValues: ["--body"], redactedUnknown: true,
   });
   if (!stackCatalog(repoRoot()).stacks.length && !isBuiltinStack(optionValue(args, '--stack')) && !isBuiltinFeedbackTarget(args[1])) selectRequestConfig(repoRoot(), environment);
@@ -5969,9 +7387,11 @@ else if (command === "request") {
 }
 else if (command === "protocol") await cmdProtocol(argv);
 else if (command === "context") cmdContext(argv);
+else if (command === "reference" || command === "references") cmdReference(argv);
 else if (command === "graph") await cmdGraph(argv);
 else if (command === "suite") await cmdSuite(argv);
 else if (command === "import") await cmdImport(argv);
+else if (command === "export") await cmdExport(argv);
 else if (command === "postman") await cmdPostman(argv);
 else if (command === "verify") await cmdVerify(argv);
 else if (command === "receipt") await cmdReceipt(argv);
@@ -5997,8 +7417,10 @@ try {
     const stack = optionValue(argv, '--stack'), environment = optionValue(argv, '--env');
     // Doctor diagnoses the complete catalog when no stack was selected.
     const repoOnboarding = command === 'context' && argv[1] === 'query' && argv[2] === '--onboarding' && !stack;
-    if (!repoOnboarding && (command !== 'doctor' || stack) && (command !== 'connect' || stack || stackCatalog(repoRoot()).stacks.length === 1 || stackCatalog(repoRoot()).defaults.default_stack)) scope = stackScope(repoRoot(), { stack, environment });
-    for (let i = argv.length - 1; i >= 0; i--) {
+    // A topic lookup reads every stack unless one is named; it parses --stack itself.
+    const topicSearch = command === 'context' && argv[1] === 'search';
+    if (!repoOnboarding && !topicSearch && (command !== 'doctor' || stack) && (command !== 'connect' || stack || stackCatalog(repoRoot()).stacks.length === 1 || stackCatalog(repoRoot()).defaults.default_stack)) scope = stackScope(repoRoot(), { stack, environment });
+    if (!topicSearch) for (let i = argv.length - 1; i >= 0; i--) {
       if (argv[i].startsWith('--stack=')) argv.splice(i, 1);
       else if (argv[i] === '--stack') argv.splice(i, 2);
     }
