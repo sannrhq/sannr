@@ -104,6 +104,12 @@ if ((process.argv[1] ?? '').endsWith('telemetry-send.mjs')) {
   let ms = 0; try { ms = Number(readFileSync(${JSON.stringify(join(parent, 'stall.txt'))}, 'utf8')); } catch {}
   if (ms > 0) await new Promise(resolve => setTimeout(resolve, ms));
 }
+// CHECK ONLY, not for merge: a pause of the harness in a \`telemetry off\`
+// process, before the CLI loads, where a test has written pause-off.txt.
+if (process.argv.includes('off')) {
+  let ms = 0; try { ms = Number(readFileSync(${JSON.stringify(join(parent, 'pause-off.txt'))}, 'utf8')); } catch {}
+  if (ms > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
 const actual = globalThis.fetch;
 globalThis.fetch = async (url, init = {}) => {
   const href = String(url instanceof Request ? url.url : url);
@@ -946,6 +952,10 @@ test('A5g: off is a marker written at once: it never waits for a sender, and a s
       if (m) await m.settle(); // the sender of a reading over the bound ends before the next is taken
       // The second case runs in the home's own default directory.
       m = machine(t, { stateInHome: kind === 'hanging request' });
+      // CHECK ONLY, not for merge: the harness pauses `off` for 1,200 ms in
+      // the first two readings of the first case and the first of the second,
+      // so the hosted Windows lanes take a second and a third reading.
+      if (readings.length < (kind === 'stalled before its check' ? 2 : 1)) writeFileSync(join(m.parent, 'pause-off.txt'), '1200');
       const first = await m.run(['--version']);
       m.advance(25);
       if (kind === 'stalled before its check') m.stallSender(1500); else m.setMode('hang');
