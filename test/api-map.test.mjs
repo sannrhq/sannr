@@ -409,21 +409,26 @@ function countStoreReads(store, fn) {
   try { return { value: fn(), reads }; } finally { fs.readFileSync = original; syncBuiltinESMExports(); }
 }
 
-test("MAP-1A a 2,000-operation store meets its CPU budget (Node 22: 3s; newer Node: 2s) with one store read", t => {
+test("MAP-1A a 2,000-operation store meets its CPU budget of four seconds with one store read", t => {
   const root = project(t, "api-map-large-");
   const { operations, store } = seedLargeStore(root);
   assert.equal(operations, 2000);
   const env = envFor(root);
-  // 2026-10-07 Node 22 / ubuntu-latest evidence (CPU milliseconds):
-  // same tree: PR 40 view 1305, merged main 2025 three minutes later;
-  // subsequent main/PR runs: 2017–2131; isolated run 37665074144:
-  // API map 1702, view 2138 (wall 1464/1674). Node 24 passed that run.
-  // Isolation stays, but did not remove Node 22's hosted-runner variance.
-  // Use 3000 only on Node 22: 50% over the original ceiling, about 40% over
-  // the observed isolated maximum. A 2500 ceiling leaves only 17% above it.
-  // Newer Node retains 2000. This is a regression guard, not a speed claim;
+  // Hosted ubuntu-latest evidence for the view, the larger of the two numbers
+  // (CPU milliseconds, this file run alone):
+  //   Node 22: 2138 (2026-10-07); 1364, 2347, 2268 (2026-11-05);
+  //            2632, 2265, 1990 (2026-12-05).
+  //   Node 24: 1507, 1542, 1486 (2026-11-05); 1649, 1340, 2248, 2126
+  //            (2026-12-05).
+  // The spread is the runner's: the same map and view code read 1340, then
+  // 2248 and 2126, on Node 24.22.3 within two hours, and a laptop reads about
+  // 700. The ceiling was 2000, then 3000 on Node 22 alone (2026-10-07, when
+  // Node 24 had not yet read above 2000). The 2248 and the 2126 failed two
+  // runs of the release gates on Node 24, and 2632 is within 14% of Node 22's
+  // 3000. One ceiling now, on every Node version: 4000, about 50% over the
+  // highest reading on either. This is a regression guard, not a speed claim;
   // report raw CPU/wall time and keep the exact one-store-read requirement.
-  const cpuBudgetMs = Number(process.versions.node.split(".")[0]) === 22 ? 3000 : 2000;
+  const cpuBudgetMs = 4000;
   const timed = (label, fn) => {
     const cpu = process.cpuUsage(), started = performance.now();
     const { value, reads } = countStoreReads(store, fn);
