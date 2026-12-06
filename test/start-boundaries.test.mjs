@@ -64,28 +64,6 @@ test("AH-2 start refuses a near-capacity context before writing any agent wiring
   assert.equal(report.setup.wiring.state, "blocked");
 });
 
-test("AH-2 static inventory hashes the live contract once for all operation confidence rows", t => {
-  const f = fixture(t), path = join(f.root, "openapi.json");
-  writeFileSync(path, contract(3));
-  const ctx = emptyContext({ name: "Bound fixture", contractPath: "openapi.json" });
-  for (let i = 0; i < 3; i++) ctx.operations[`GET /inventory/collection/items/category/${i}`] = { verified_at: null };
-  saveContext(f.root, ctx);
-  const script = `import fs from 'node:fs';
-    import { syncBuiltinESMExports } from 'node:module';
-    const read = fs.readFileSync; let reads = 0;
-    fs.readFileSync = function (...args) {
-      if (new Error().stack.includes('liveContractDigest')) reads += 1;
-      return read.apply(this, args);
-    };
-    syncBuiltinESMExports();
-    const { buildMapModel } = await import(${JSON.stringify(pathToFileURL(join(ROOT, "lib/map.mjs")).href)});
-    await buildMapModel(${JSON.stringify(f.root)}, { execute: false });
-    console.log(reads);`;
-  const count = execFileSync(process.execPath, ["--input-type=module", "--eval", script],
-    { cwd: f.root, env: f.env, encoding: "utf8" }).trim();
-  assert.equal(Number(count), 1);
-});
-
 // A count, not a clock: a preload wraps createHash and counts the hashes asked
 // for from inside inspectNoteHistory. A start inspects every operation's note
 // history about eleven times, and an operation with no notes has the same
@@ -125,6 +103,28 @@ test("AH-2 one start hashes no note history for operations that have no notes", 
   assert.equal(Object.keys(ctx.operations).length, 2_000);
   const empty = `sha256:${createHash("sha256").update('{"note_replacements":[],"notes":[],"notes_provenance":[],"notes_superseded":[],"v":1}').digest("hex")}`;
   for (const entry of Object.values(ctx.operations)) assert.equal(entry.note_integrity.digest, empty);
+});
+
+test("AH-2 static inventory hashes the live contract once for all operation confidence rows", t => {
+  const f = fixture(t), path = join(f.root, "openapi.json");
+  writeFileSync(path, contract(3));
+  const ctx = emptyContext({ name: "Bound fixture", contractPath: "openapi.json" });
+  for (let i = 0; i < 3; i++) ctx.operations[`GET /inventory/collection/items/category/${i}`] = { verified_at: null };
+  saveContext(f.root, ctx);
+  const script = `import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    const read = fs.readFileSync; let reads = 0;
+    fs.readFileSync = function (...args) {
+      if (new Error().stack.includes('liveContractDigest')) reads += 1;
+      return read.apply(this, args);
+    };
+    syncBuiltinESMExports();
+    const { buildMapModel } = await import(${JSON.stringify(pathToFileURL(join(ROOT, "lib/map.mjs")).href)});
+    await buildMapModel(${JSON.stringify(f.root)}, { execute: false });
+    console.log(reads);`;
+  const count = execFileSync(process.execPath, ["--input-type=module", "--eval", script],
+    { cwd: f.root, env: f.env, encoding: "utf8" }).trim();
+  assert.equal(Number(count), 1);
 });
 
 test("AH-2 start bounds 70000 operation context and completes within 30 seconds", t => {
