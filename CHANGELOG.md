@@ -12,6 +12,23 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
 
 ## [0.1.0-beta.2] - 2026-12-06
 
+- A collection import saves its test claims in the knowledge file of the stack
+  that reads them. In a repository with stacks they went to
+  `.sannr/stacks/sannr.json` whatever stack the import named, so the import
+  printed `imported test knowledge: recorded` while a request through the stack
+  showed no `known.from_tests` and `suite run` left every claim `unverified`.
+  They now go to `.sannr/stacks/<stack>/sannr.json`: the stack the import's
+  environments go to, else the one `--stack` names (the flag was ignored
+  without an environment flag), else the default or only stack. The import's
+  line names the file. With several stacks and no default, an import of a
+  Postman or Bruno collection that names none is refused `STACK_REQUIRED`
+  before anything is written, and `--stack` with a name no stack has is refused
+  `STACK_NOT_FOUND`. A stack that has no knowledge file gets none: the import
+  says the claims were not saved. Importing a collection again takes the claims
+  an earlier import left in `.sannr/stacks/sannr.json` and removes that file
+  when nothing else is in it, so `migrate` no longer offers to make a stack of
+  it. A repository with no stack is unchanged.
+
 - The optional GraphQL adapter now pins `graphql` 17.1.0, and the optional
   WebSocket adapter, used for GraphQL subscriptions, pins `ws` 8.23.1, with the
   hash catalog regenerated so both adapters still load. `graphql` 17.1.0 parses
