@@ -129,7 +129,10 @@ test("only the publish job can mint provenance and use the npm token", () => {
   const setup = action(job, "actions/setup-node");
   assert.equal(setup.with["registry-url"], "https://registry.npmjs.org");
   const step = job.steps.find((step) => step.run?.includes("npm publish"));
-  assert.equal(step.run, 'npm publish --provenance --access public --tag "$NPM_DIST_TAG" release-artifacts/*.tgz');
+  // The path starts with ./ because npm reads "release-artifacts/<name>.tgz" as
+  // a GitHub owner/repository shorthand: the first publish of 0.1.0-beta.2
+  // stopped there, on git ls-remote, before it reached the registry.
+  assert.equal(step.run, 'npm publish --provenance --access public --tag "$NPM_DIST_TAG" ./release-artifacts/*.tgz');
   assert.deepEqual(step.env, { NODE_AUTH_TOKEN: "${{ secrets.NPM_TOKEN }}", NPM_DIST_TAG: "${{ steps.metadata.outputs.dist_tag }}" });
   const commands = runs(job).join("\n");
   assert.doesNotMatch(commands, /npm pack/);

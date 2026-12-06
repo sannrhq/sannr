@@ -196,7 +196,10 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           NPM_DIST_TAG: ${{ steps.metadata.outputs.dist_tag }}
-        run: npm publish --provenance --access public --tag "$NPM_DIST_TAG" release-artifacts/*.tgz
+        # The leading ./ is needed. npm reads "release-artifacts/<name>.tgz" as the
+        # GitHub shorthand owner/repository and tries to clone it; a path that
+        # starts with ./ is read as the file.
+        run: npm publish --provenance --access public --tag "$NPM_DIST_TAG" ./release-artifacts/*.tgz
       - name: Promote the published version to latest (default release policy)
         if: ${{ inputs.promote_latest }}
         env:
