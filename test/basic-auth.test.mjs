@@ -40,19 +40,33 @@ async function fixture(t, configure = {}, handler) {
   return { root, seen, baseUrl, config };
 }
 
+// The deadline a child's request gets. No test here waits for it: it only ends
+// a child whose request is never answered, before the 15 seconds after which
+// the child is stopped. It was 3,000 ms until December 5, 2026, when a hosted
+// Windows runner stopped for about three seconds (run 47602183826: tests in
+// three files each lost 3.1 to 3.4 seconds at once) and the in-flight test's
+// child, held with a request not yet sent, ended on REQUEST_TIMEOUT. In the 195
+// Windows safety jobs of November 6 to December 6, 2026 a short test lost
+// 3,000 ms or more in seven, 6.8 seconds at most. Where nothing stops, the
+// second request has used 148 to 334 ms of its deadline when it is answered
+// (3,000 hosted Windows readings on December 5, 2026, run 47619276386).
+const CHILD_DEADLINE_MS = 10_000;
 async function child(f, code, env = CREDS, cliArgs) {
+  const started = Date.now();
   const p = spawn(process.execPath, cliArgs ? [join(ROOT, 'bin/cli.mjs'), ...cliArgs] : ['--input-type=module', '-e',
     `import { apiRequest, runEnvelope } from ${JSON.stringify(CLIENT)};\n${code}`], {
     cwd: f.root, timeout: 15_000,
     env: { PATH: process.env.PATH, HOME: f.root, API_CONFIG: f.config, API_CONTEXT_OFF: '1',
       API_CONTEXT_DIR: f.root, API_USAGE_LOG: join(f.root, 'usage.jsonl'), API_EVIDENCE: join(f.root, 'evidence'),
-      API_FRICTION_OFF: '1', API_TIMEOUT_MS: '3000', ...env },
+      API_FRICTION_OFF: '1', API_TIMEOUT_MS: String(CHILD_DEADLINE_MS), ...env },
   });
   let stdout = '', stderr = '';
   p.stdout.on('data', chunk => stdout += chunk);
   p.stderr.on('data', chunk => stderr += chunk);
   const exit = await new Promise((resolve, reject) => { p.once('error', reject); p.once('close', resolve); });
-  if (!cliArgs) assert.equal(exit, 0, `Child exit ${exit}; stderr bytes ${stderr.length}`);
+  // A failed child says why: its error output is printed (every credential in
+  // this file is synthetic), with how long it ran and what the server saw.
+  if (!cliArgs) assert.equal(exit, 0, `Child exit ${exit} after ${Date.now() - started} ms; the server saw ${f.seen.length} request(s); stderr bytes ${stderr.length}:\n${stderr.slice(0, 4000)}`);
   return { result: JSON.parse(stdout), stdout, stderr, exit };
 }
 // R7: only the tests that promote observations use a real stack. Auth-only
