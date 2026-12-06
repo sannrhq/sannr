@@ -38,7 +38,8 @@ const start = (f, ...args) => startWithin(f, 30_000, ...args);
 // against a hang, not a statement about speed.
 const HANG_GUARD_MS = 120_000;
 // Loaded into a measured start before the CLI: at exit the process writes the
-// CPU time it used (user and system, every thread) to the file the test names.
+// CPU time it used (user and system, every thread, and none of its child
+// processes) to the file the test names.
 const CPU_AT_EXIT = `data:text/javascript,${encodeURIComponent(`import { writeFileSync } from "node:fs";
 process.on("exit", () => { const used = process.cpuUsage(); writeFileSync(process.env.TEST_START_CPU_FILE, String(used.user + used.system)); });`)}`;
 // One start over a contract of `operations` paths in a project of its own:
@@ -128,20 +129,36 @@ test("AH-2 static inventory hashes the live contract once for all operation conf
 //   Node 22: 7.92 and 7.53; 7.56 and 7.64; 7.71 and 7.56
 //   Node 24: 7.45 and 8.09; 7.95 and 8.12; 9.07 and 8.51
 // while the large start itself took 12.5 to 24.6 seconds of wall clock on those
-// lanes. A laptop (macOS arm64, Node 26) reads 7.4 to 8.5. The bound is twice
-// the highest reading.
+// lanes. A laptop (macOS arm64, Node 26) reads 7.4 to 8.5.
+//
+// Why 18. A cost that is the same for every operation, however large, cannot
+// make the large start use more than 14 times what the small one uses (70,000
+// over 5,000; 7.3 for work done only on the 36,734 operations the storage
+// limit keeps). So no slower machine, slower Node or costlier operation reads
+// over 14 by itself, and the bound must stay above 14. 18 is also about twice
+// the highest of the twelve readings above (9.07).
 //
 // What it notices: a step whose cost grows with the square of the operations.
 // On a laptop one such step that made the large start 22 seconds long, which
-// the 30-second bound passed there, read 20.9. A milder one (19 seconds) read
-// 17.4 and passed. What it does not notice: every operation costing the same
-// factor more at every size. A start made five times slower that way read
-// 11.8; only the hang guard bounds that. The storage bound and the inventory
-// assertions are exact, as before.
+// the 30-second bound passed there, read 20.9. A milder one (17 to 19 seconds)
+// is at the line: two runs read 17.4 and 18.9.
 //
-// Why 5,000 operations. A smaller comparison start is mostly process start-up
-// and file writes, which machines slow differently from the per-operation work
-// (against 2,000 the wall-clock ratio read 11 on a laptop and 14 to 18 hosted).
+// What it does not notice short of the hang guard, all of which the 30 seconds
+// bounded:
+// - every operation costing the same factor more at every size (a start made
+//   five times slower that way read 11.8);
+// - growth between linear and square (a step that grows as the kept
+//   operations to the power 1.5 can read at most 19.9, so it is noticed only
+//   when it is nearly the whole start);
+// - anything the start waits for and does not compute itself: a child
+//   process, a sleep, a lock, slow storage. The reading is the CPU time of
+//   this one process.
+// The storage bound and the inventory assertions are exact, as before.
+//
+// Why 5,000 operations. Against a smaller comparison start the bound would
+// have to sit higher: against 2,000 a plain slowdown can read up to 35, and so
+// small a start is in good part start-up (hosted, that ratio read 13.4 to
+// 16.0).
 // A larger one hides the growth: the storage limit keeps 36,734 of the 70,000
 // operations, and against 10,000 a squared step that made the large start use
 // eighteen times the CPU time moved the ratio only from about 5 to about 14.
