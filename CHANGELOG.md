@@ -23,12 +23,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
   line names the file. With several stacks and no default, an import of a
   Postman or Bruno collection that names none is refused `STACK_REQUIRED`
   before anything is written, and `--stack` with a name no stack has is refused
-  `STACK_NOT_FOUND`. A stack that has no knowledge file gets none: the import
-  says the claims were not saved. Importing a collection again takes the claims
-  an earlier import left in `.sannr/stacks/sannr.json` and removes that file
-  when nothing else is in it, so `migrate` no longer offers to make a stack of
-  it. A repository with no stack is unchanged, except that `--stack` on such
-  an import is refused `STACK_NOT_FOUND` there as well, where it was ignored.
+  `STACK_NOT_FOUND`; an import makes a stack only from an environment flag. A
+  stack that has no knowledge file gets none: the import says the claims were
+  not saved. Importing a collection again takes the claims an earlier import
+  left in `.sannr/stacks/sannr.json` and removes that file when nothing else
+  is in it, so `migrate` no longer offers to make a stack of it. In a
+  repository with no stack, an import that makes none is unchanged, with one
+  exception: `--stack` without an environment flag on a Postman or Bruno
+  collection, ignored there before, is refused `STACK_NOT_FOUND` there as
+  well.
 
 - The optional GraphQL adapter now pins `graphql` 17.1.0, and the optional
   WebSocket adapter, used for GraphQL subscriptions, pins `ws` 8.23.1, with the
