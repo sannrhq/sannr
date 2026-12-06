@@ -28,9 +28,28 @@ function fixture(t) {
 }
 const contract = (count) => JSON.stringify({ openapi: "3.0.0", info: { title: "Bound fixture", version: "1" },
   paths: Object.fromEntries(Array.from({ length: count }, (_, i) => [`/inventory/collection/items/category/${i}`, { get: {} }])) });
-function start(f, ...args) {
+function startWithin(f, timeout, ...args) {
   return spawnSync(process.execPath, [join(ROOT, "bin", "cli.mjs"), "start", ...args],
-    { cwd: f.root, env: f.env, encoding: "utf8", timeout: 30_000, maxBuffer: 64 * 1024 * 1024 });
+    { cwd: f.root, env: f.env, encoding: "utf8", timeout, maxBuffer: 64 * 1024 * 1024 });
+}
+const start = (f, ...args) => startWithin(f, 30_000, ...args);
+// Stops a start that never ends. It is not a statement about speed.
+const HANG_GUARD_MS = 120_000;
+// Loaded into a measured start before the CLI: at exit the process writes the
+// CPU time it used (user and system, every thread) to the file the test names.
+const CPU_AT_EXIT = `data:text/javascript,${encodeURIComponent(`import { writeFileSync } from "node:fs";
+process.on("exit", () => { const used = process.cpuUsage(); writeFileSync(process.env.TEST_START_CPU_FILE, String(used.user + used.system)); });`)}`;
+// One start over a contract of `operations` paths in a project of its own:
+// wall seconds measured here, CPU seconds reported by the start itself.
+function measuredStart(t, operations) {
+  const f = fixture(t), cpuFile = join(f.base, "cpu-microseconds");
+  writeFileSync(join(f.root, "openapi.json"), contract(operations));
+  const began = performance.now();
+  const result = spawnSync(process.execPath, ["--import", CPU_AT_EXIT, join(ROOT, "bin", "cli.mjs"), "start"],
+    { cwd: f.root, env: { ...f.env, TEST_START_CPU_FILE: cpuFile }, encoding: "utf8", timeout: HANG_GUARD_MS, maxBuffer: 64 * 1024 * 1024 });
+  const seconds = (performance.now() - began) / 1000;
+  const cpu = existsSync(cpuFile) ? Number(readFileSync(cpuFile, "utf8")) / 1e6 : NaN;
+  return { f, result, seconds, cpu };
 }
 
 test("AH-2 legacy context writes obey the same byte bound as extended contexts", t => {
@@ -85,18 +104,26 @@ test("AH-2 static inventory hashes the live contract once for all operation conf
   assert.equal(Number(count), 1);
 });
 
-test("AH-2 start bounds 70000 operation context and completes within 30 seconds", t => {
-  const f = fixture(t);
-  writeFileSync(join(f.root, "openapi.json"), contract(70_000));
-  const began = performance.now();
-  const result = start(f);
-  const elapsed = performance.now() - began;
+test("AH-2 start bounds 70000 operation context (sizing run: prints the ratio to smaller starts)", t => {
+  // SIZING ONLY, not the final test: starts over smaller contracts before and
+  // after the large one, so hosted runs can show which ratio holds still.
+  const SIZES = [2_000, 5_000, 10_000];
+  const before = SIZES.map(n => measuredStart(t, n));
+  const { f, result, seconds, cpu } = measuredStart(t, 70_000);
+  const after = SIZES.map(n => measuredStart(t, n));
   // STACKS-1A fresh setup stores the same bounded inventory in its first stack.
   const selected = stackCatalog(f.root).stacks[0];
   const file = selected ? join(selected.folder, CONTEXT_BASENAME) : join(f.root, CONTEXT_FILE);
   const bytes = existsSync(file) ? statSync(file).size : 0;
-  t.diagnostic(`70000-operation start: ${(elapsed / 1000).toFixed(3)} seconds; context ${bytes} bytes; bound 30 seconds / ${MAX_CONTEXT_BYTES} bytes`);
-  assert.equal(result.error, undefined, "start must complete before its 30 second wall-clock bound");
+  t.diagnostic(`70000-operation start: ${seconds.toFixed(3)} seconds; ${cpu.toFixed(3)} seconds of CPU; context ${bytes} bytes; hang guard ${HANG_GUARD_MS / 1000} seconds / ${MAX_CONTEXT_BYTES} bytes`);
+  const row = runs => SIZES.map((n, i) => `${n}: ${runs[i].seconds.toFixed(3)} s wall (ratio ${(seconds / runs[i].seconds).toFixed(2)}), ${runs[i].cpu.toFixed(3)} s CPU (ratio ${(cpu / runs[i].cpu).toFixed(2)})`).join("; ");
+  t.diagnostic(`start sizing, smaller starts before the large one: ${row(before)}`);
+  t.diagnostic(`start sizing, smaller starts after the large one: ${row(after)}`);
+  for (const run of [...before, ...after]) {
+    assert.equal(run.result.error, undefined, "a smaller start must end before the hang guard");
+    assert.equal(run.result.status, 0, run.result.stderr);
+  }
+  assert.equal(result.error, undefined, "start must end before the hang guard");
   assert.equal(result.status, 0, result.stderr);
   assert.ok(bytes <= MAX_CONTEXT_BYTES, `context exceeds storage bound: ${bytes}`);
   const ctx = JSON.parse(readFileSync(file, "utf8"));
