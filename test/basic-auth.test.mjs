@@ -9,7 +9,7 @@ import { mkdtempSync, readFileSync, readdirSync, existsSync, realpathSync, rmSyn
 import { writeFileSync } from './helpers/layout-fixture.mjs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { LAYOUT } from '../lib/layout.mjs';
 import { suiteSecretProblems, normalizeSuite } from '../lib/suites.mjs';
 import { operationId } from '../lib/operation-context.mjs';
@@ -178,20 +178,183 @@ test('Basic imported-step equivalence requires both reference names', async t =>
   assert.equal(f.seen.length, 1);
 });
 
-test('Basic requests independently resolve both credentials while the same read is in flight', async t => {
-  const f = await fixture(t, {}, async () => { await new Promise(resolve => setTimeout(resolve, 40)); return {}; });
-  const { result } = await child(f, `
+// ---------------------------------------------------------------------------
+// MEASUREMENT ONLY. Branch claude/basic-inflight-measure-not-for-merge.
+// The test below failed once on hosted Windows (run 47602183826: child exit 1,
+// 768 bytes of error output, 3,466 ms). Here it runs many times, with the same
+// child program, and prints for every reading what the original could not:
+// when the client armed each deadline, created, sent and got each request,
+// every synchronous process it started, every pause of its event loop, and
+// what the server saw and when. A second test prints the exact error output
+// of each way the child can fail, on this runner, to compare with 768.
+const DEADLINE_MS = 3000;
+const INFLIGHT_PROGRAM = `
     const first = apiRequest({ path:'/same' });
     process.env.FIXTURE_BASIC_USER = process.env.FIXTURE_NEXT_USER;
     process.env.FIXTURE_BASIC_PASS = process.env.FIXTURE_NEXT_PASS;
     const second = apiRequest({ path:'/same' });
-    console.log(JSON.stringify(await Promise.all([first, second])));`,
-  { ...CREDS, FIXTURE_NEXT_USER: 'rotated-user', FIXTURE_NEXT_PASS: 'rotated-password' });
-  assert.ok(result.every(item => item.ok));
-  assert.equal(f.seen.length, 2);
-  assert.deepEqual(new Set(f.seen.map(item => item.headers.authorization)), new Set([
-    header(), `Basic ${Buffer.from('rotated-user:rotated-password').toString('base64')}`,
-  ]));
+    console.log(JSON.stringify(await Promise.all([first, second])));`;
+const ROTATED = `Basic ${Buffer.from('rotated-user:rotated-password').toString('base64')}`;
+// Loaded with --import before the child's program. With INFLIGHT_EVENTS it
+// records and changes nothing; with INFLIGHT_FAULT it stops the process's one
+// thread for INFLIGHT_FAULT_MS at a named point and records nothing.
+const PRELOAD = `
+import cp from 'node:child_process';
+import fs from 'node:fs';
+import dc from 'node:diagnostics_channel';
+import { syncBuiltinESMExports } from 'node:module';
+const ev = [], out = process.env.INFLIGHT_EVENTS, fault = process.env.INFLIGHT_FAULT ?? '', faultMs = Number(process.env.INFLIGHT_FAULT_MS ?? 0);
+const mark = (k, x) => { if (out) ev.push({ t: Date.now(), k, ...x }); };
+let faulted = false;
+const hit = name => { if (fault === name && !faulted) { faulted = true; const until = Date.now() + faultMs; while (Date.now() < until); } };
+mark('preload', { boot: Math.round(performance.now()) });
+const deadline = Number(process.env.API_TIMEOUT_MS), timeout = globalThis.setTimeout;
+globalThis.setTimeout = function (fn, ms, ...rest) {
+  const timer = timeout.call(this, fn, ms, ...rest);
+  if (ms === deadline) { mark('armed'); hit('freeze-armed'); }
+  return timer;
+};
+for (const name of ['execFileSync', 'spawnSync', 'execSync']) {
+  const original = cp[name];
+  cp[name] = function (...a) {
+    const t = Date.now(), s = performance.now();
+    if (a[0] === 'git' && Array.isArray(a[1]) && a[1][0] === 'ls-files') hit('git-block');
+    try { return original.apply(this, a); }
+    finally { if (out) ev.push({ t, k: 'sync-process', what: [a[0], ...(Array.isArray(a[1]) ? a[1].slice(0, 1) : [])].join(' '), ms: Math.round(performance.now() - s) }); }
+  };
+}
+if (out) {
+  const wait = Atomics.wait;
+  Atomics.wait = function (...a) { const t = Date.now(), s = performance.now(); try { return wait.apply(this, a); } finally { ev.push({ t, k: 'sync-wait', ms: Math.round(performance.now() - s) }); } };
+  const rename = fs.renameSync;
+  fs.renameSync = function (...a) { try { return rename.apply(this, a); } catch (e) { mark('rename-failed', { code: e?.code }); throw e; } };
+}
+syncBuiltinESMExports();
+const ids = new WeakMap(); let count = 0;
+const id = r => { if (!ids.has(r)) ids.set(r, ++count); return ids.get(r); };
+const sub = (name, f) => { try { dc.subscribe(name, m => { try { f(m); } catch { /* never disturb the request */ } }); } catch { /* channel absent */ } };
+sub('undici:request:create', m => mark('create', { r: id(m.request) }));
+sub('undici:client:beforeConnect', () => mark('connecting'));
+sub('undici:client:connected', m => mark('connected', { port: m.socket?.localPort }));
+sub('undici:client:connectError', m => mark('connect-error', { code: m.error?.code }));
+sub('undici:client:sendHeaders', m => { const r = id(m.request); mark('sent', { r, port: m.socket?.localPort }); hit('freeze-send-' + r); });
+sub('undici:request:headers', m => mark('headers', { r: id(m.request), status: m.response?.statusCode }));
+sub('undici:request:trailers', m => mark('complete', { r: id(m.request) }));
+sub('undici:request:error', m => mark('error', { r: id(m.request), code: m.error?.code ?? m.error?.name }));
+if (out) {
+  let last = performance.now();
+  setInterval(() => { const n = performance.now(); if (n - last > 50) ev.push({ t: Date.now(), k: 'gap', ms: Math.round(n - last) }); last = n; }, 10).unref();
+  process.on('exit', code => { mark('exit', { code }); try { fs.writeFileSync(out, JSON.stringify(ev)); } catch { /* the reading says so */ } });
+}
+`;
+
+// One run of the child, set up as fixture() and child() set it up, with a
+// server that also says when each connection and request came and went.
+async function inflightRun(tools, { variant = '', fault = '', record = true } = {}) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'native-basic-')));
+  const seen = [], sv = [];
+  let n = 0;
+  const server = createServer(async (req, res) => {
+    const k = ++n;
+    sv.push({ t: Date.now(), k: 'request', n: k, port: req.socket.remotePort,
+      auth: req.headers.authorization === header() ? 'first' : req.headers.authorization === ROTATED ? 'rotated' : 'other' });
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    seen.push({ path: req.url, headers: req.headers, body: Buffer.concat(chunks).toString('utf8') });
+    if (variant === 'reset-first' && k === 1) { req.socket.destroy(); return; }
+    const hang = (variant === 'hang-first' && k === 1) || (variant === 'hang-second' && k === 2);
+    await new Promise(resolve => setTimeout(resolve, hang ? DEADLINE_MS + 1500 : 40));
+    if (res.destroyed) return;
+    sv.push({ t: Date.now(), k: 'reply', n: k });
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ok: true }), () => sv.push({ t: Date.now(), k: 'flushed', n: k }));
+  });
+  server.on('connection', socket => {
+    const port = socket.remotePort;
+    sv.push({ t: Date.now(), k: 'connection', port });
+    socket.once('close', () => sv.push({ t: Date.now(), k: 'closed', port }));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const config = join(root, LAYOUT.environments);
+  writeFileSync(config, JSON.stringify({ v: 1, default: 'fixture', environments: { fixture: { baseUrl: `http://127.0.0.1:${server.address().port}`, auth: AUTH } } }));
+  const events = join(tools.dir, `events-${++tools.count}.json`);
+  const preload = record || fault ? ['--import', pathToFileURL(tools.preload).href] : [];
+  const gaps = [];
+  let last = performance.now();
+  const watch = setInterval(() => { const now = performance.now(); if (now - last > 50) gaps.push({ t: Date.now(), ms: Math.round(now - last) }); last = now; }, 10);
+  const spawned = Date.now();
+  const p = spawn(process.execPath, [...preload, '--input-type=module', '-e',
+    `import { apiRequest, runEnvelope } from ${JSON.stringify(CLIENT)};\n${INFLIGHT_PROGRAM}`], {
+    cwd: root, timeout: 15_000,
+    env: { PATH: process.env.PATH, HOME: root, API_CONFIG: config, API_CONTEXT_OFF: '1',
+      API_CONTEXT_DIR: root, API_USAGE_LOG: join(root, 'usage.jsonl'), API_EVIDENCE: join(root, 'evidence'),
+      API_FRICTION_OFF: '1', API_TIMEOUT_MS: String(DEADLINE_MS), ...CREDS, FIXTURE_NEXT_USER: 'rotated-user', FIXTURE_NEXT_PASS: 'rotated-password',
+      ...(record ? { INFLIGHT_EVENTS: events } : {}), ...(fault ? { INFLIGHT_FAULT: fault, INFLIGHT_FAULT_MS: String(DEADLINE_MS + 300) } : {}) },
+  });
+  let stdout = '', stderr = '';
+  p.stdout.on('data', chunk => stdout += chunk);
+  p.stderr.on('data', chunk => stderr += chunk);
+  const exit = await new Promise((resolve, reject) => { p.once('error', reject); p.once('close', resolve); });
+  const closed = Date.now();
+  clearInterval(watch);
+  let child = null, result = null;
+  try { child = JSON.parse(readFileSync(events, 'utf8')); } catch { /* no record: said below */ }
+  try { result = JSON.parse(stdout); } catch { /* the child printed no result */ }
+  server.closeAllConnections();
+  await new Promise(resolve => server.close(resolve));
+  rmSync(root, { recursive: true, force: true });
+  rmSync(events, { force: true });
+  const rel = list => list.map(({ t, ...rest }) => ({ at: t - spawned, ...rest }));
+  const auths = seen.map(item => item.headers.authorization);
+  const ok = exit === 0 && Array.isArray(result) && result.length === 2 && result.every(item => item?.ok)
+    && seen.length === 2 && new Set(auths).size === 2 && auths.includes(header()) && auths.includes(ROTATED);
+  return { ok, exit, ms: closed - spawned, seen: seen.length, stderr, stdout, root,
+    child: child && rel(child), server: rel(sv), parent_gaps: rel(gaps) };
+}
+const inflightTools = t => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'inflight-tools-')));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const preload = join(dir, 'preload.mjs');
+  writeFileSync(preload, PRELOAD);
+  return { dir, preload, count: 0 };
+};
+
+test('Basic requests independently resolve both credentials while the same read is in flight', async t => {
+  const tools = inflightTools(t);
+  const readings = Number(process.env.INFLIGHT_READINGS ?? 20);
+  const round = process.env.INFLIGHT_ROUND ?? '0';
+  const failed = [], walls = [];
+  for (let i = 1; i <= readings; i++) {
+    const r = await inflightRun(tools);
+    walls.push(r.ms);
+    console.log(`INFLIGHT ${JSON.stringify({ round, i, ok: r.ok, exit: r.exit, ms: r.ms, seen: r.seen, stderr_bytes: r.stderr.length,
+      child: r.child, server: r.server, parent_gaps: r.parent_gaps })}`);
+    if (!r.ok) {
+      failed.push(i);
+      console.log(`INFLIGHT-FAILED ${JSON.stringify({ round, i, exit: r.exit, ms: r.ms, seen: r.seen, stderr_bytes: r.stderr.length, stderr: r.stderr, stdout: r.stdout.slice(0, 2000) })}`);
+    }
+  }
+  walls.sort((a, b) => a - b);
+  console.log(`INFLIGHT-SUMMARY ${JSON.stringify({ round, node: process.version, platform: process.platform, readings, failed,
+    ms: { min: walls[0], median: walls[Math.floor(walls.length / 2)], max: walls.at(-1) } })}`);
+  assert.deepEqual(failed, [], 'readings in which the child failed; each has an INFLIGHT-FAILED line above');
+});
+
+// Each way the child can fail, made to happen, with nothing recording: the
+// error output is the child's own, and its size is what the original test
+// printed. Runs only when asked (once a job).
+test('MEASUREMENT: the error output of each way the in-flight child can fail', { skip: process.env.INFLIGHT_CALIBRATE !== '1' }, async t => {
+  const tools = inflightTools(t);
+  console.log(`INFLIGHT-PLACE ${JSON.stringify({ node: process.version, platform: process.platform, tmpdir: tmpdir(), root: ROOT })}`);
+  for (const [name, options] of [
+    ['hang-first', { variant: 'hang-first' }], ['hang-second', { variant: 'hang-second' }], ['reset-first', { variant: 'reset-first' }],
+    ['git-block', { fault: 'git-block' }], ['freeze-armed', { fault: 'freeze-armed' }],
+    ['freeze-send-1', { fault: 'freeze-send-1' }], ['freeze-send-2', { fault: 'freeze-send-2' }],
+  ]) {
+    const r = await inflightRun(tools, { ...options, record: false });
+    console.log(`INFLIGHT-CALIBRATE ${JSON.stringify({ name, exit: r.exit, ms: r.ms, seen: r.seen, stderr_bytes: r.stderr.length,
+      temp_folder_chars: r.root.length, stderr: r.stderr, server: r.server })}`);
+  }
 });
 
 test('suite typed auth accepts two-var Basic only and keeps payload/prose secret guards strict', () => {

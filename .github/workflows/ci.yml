@@ -29,15 +29,17 @@ concurrency:
 
 jobs:
   windows:
-    name: Windows ${{ matrix.lane }} (Node ${{ matrix.node }})
+    # MEASUREMENT ONLY (branch claude/basic-inflight-measure-not-for-merge): the
+    # safety lane alone, on five fresh runners a Node version, five rounds each.
+    name: Windows ${{ matrix.lane }} (Node ${{ matrix.node }}) fresh runner ${{ matrix.rep }}
     runs-on: windows-latest
-    # One ceiling for the three lanes; safety and native-workbench end in a few minutes.
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         node: [22, 24]
-        lane: [safety, native-workbench, usage]
+        lane: [safety]
+        rep: [1, 2, 3, 4, 5]
     steps:
       - name: Check out the source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -51,21 +53,18 @@ jobs:
         shell: pwsh
         env:
           WINDOWS_TEST_LANE: ${{ matrix.lane }}
+          INFLIGHT_READINGS: '60'
         run: |
-          if ($env:WINDOWS_TEST_LANE -eq 'safety') {
-            npm test 2>&1 | Tee-Object -FilePath windows.log
-          } elseif ($env:WINDOWS_TEST_LANE -eq 'usage') {
-            # The usage counts tests start many short processes and need more
-            # than the full suite's 180 seconds a file on a hosted Windows runner.
-            # The stack import file needs more than the native lane's 60 seconds there.
-            node --test --test-timeout=900000 --test-reporter=tap test/telemetry.test.mjs test/workbench-usage.test.mjs test/stack-import.test.mjs 2>&1 | Tee-Object -FilePath windows.log
-          } else {
-            node --test --test-timeout=60000 --test-reporter=tap test/native-platform.test.mjs test/alpha4-durable-mcp.test.mjs test/workbench-control.test.mjs test/workbench-agent.test.mjs test/workbench-engine.test.mjs test/workbench-server.test.mjs test/workbench-session.test.mjs 2>&1 | Tee-Object -FilePath windows.log
+          $testExit = 0
+          foreach ($round in 1..5) {
+            "INFLIGHT-ROUND $round on fresh runner ${{ matrix.rep }} (Node ${{ matrix.node }})"
+            $env:INFLIGHT_ROUND = "$round"
+            $env:INFLIGHT_CALIBRATE = if ($round -eq 1) { '1' } else { '0' }
+            npm test 2>&1 | Tee-Object -FilePath windows.log -Append
+            if ($LASTEXITCODE -ne 0) { $testExit = $LASTEXITCODE }
           }
-          $testExit = $LASTEXITCODE
-          "### Windows $env:WINDOWS_TEST_LANE — Node ${{ matrix.node }}" >> $env:GITHUB_STEP_SUMMARY
-          "Scope: the named lane, not full product or release qualification." >> $env:GITHUB_STEP_SUMMARY
-          Select-String -Path windows.log -Pattern '^# (tests|pass|fail|cancelled|skipped|todo) ', '^not ok ', '# SKIP' | ForEach-Object { $_.Line } >> $env:GITHUB_STEP_SUMMARY
+          "### Windows safety, measurement only: Node ${{ matrix.node }}, fresh runner ${{ matrix.rep }}" >> $env:GITHUB_STEP_SUMMARY
+          Select-String -Path windows.log -Pattern '^\s*not ok ', 'INFLIGHT-SUMMARY', 'INFLIGHT-FAILED' | ForEach-Object { $_.Line } >> $env:GITHUB_STEP_SUMMARY
           exit $testExit
   windows-full:
     name: Windows full product suite (Node ${{ matrix.node }})
