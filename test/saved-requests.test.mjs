@@ -762,8 +762,8 @@ test('a short private input scrub stays fast on a path token ending in many clos
     const { withPrivateRequestInputs } = await import(${JSON.stringify(urls.inputs)});
     process.stdout.write(withPrivateRequestInputs(['7'], () => scrubForTest(${JSON.stringify(JSON.stringify(leaves))}, [], 'httpEvidence')));`;
   const child = spawnSync(process.execPath, ['--input-type=module'], { input: script, encoding: 'utf8', timeout: 5_000, maxBuffer: 8 * 1024 * 1024 });
-  assert.equal(child.error, undefined, `the child did not start: ${child.error?.code}`);
   assert.equal(child.signal, null, 'the scrub did not finish within five seconds');
+  assert.equal(child.error, undefined, `the child did not start: ${child.error?.code}`);
   assert.equal(child.status, 0, child.stderr);
   const out = JSON.parse(child.stdout);
   assert.equal(out.path, `/bot/${R}/getMe`);

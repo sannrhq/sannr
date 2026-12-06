@@ -76,13 +76,15 @@ export function unitTestPlan(root = ROOT, { safety = false, research = false } =
     .filter(phase => phase.files.length);
 }
 
-// One test may run for three minutes. Node 22 applies --test-timeout to the
-// file wrapper as well, so there the same number bounds a whole file, and two
-// files (notes before writes, usage counts) run longer than three minutes on a
-// hosted runner. On Node 22 a file gets fifteen minutes, the limit the hosted
-// Windows usage lane already gives the usage counts file.
+// From Node 24.0.0 --test-timeout bounds one test, and a test may run for
+// three minutes. Before that (Node 22 and 23) the file wrapper takes the
+// number and a test file's own process does not read the flag, so it bounds a
+// whole file and nothing finer, and two files (notes before writes, usage
+// counts) run longer than three minutes on a hosted runner. There a file gets
+// fifteen minutes, the limit the hosted Windows usage lane already gives the
+// usage counts file.
 export const testTimeoutMs = (nodeVersion = process.versions.node) =>
-  Number.parseInt(nodeVersion, 10) === 22 ? 900_000 : 180_000;
+  Number.parseInt(nodeVersion, 10) < 24 ? 900_000 : 180_000;
 
 export function executePhase(phase, { root, write }) {
   return new Promise(resolveResult => {
