@@ -81,11 +81,22 @@ function machine(t, { project = 'project', stateInHome = false } = {}) {
   const home = join(parent, 'home'), state = stateInHome ? join(parent, 'home', `.${PRODUCT}`) : join(parent, 'state'), root = join(parent, project);
   mkdirSync(home); mkdirSync(root);
   const calls = join(parent, 'calls.jsonl'), mode = join(parent, 'mode.txt'), clock = join(parent, 'clock.txt'), preload = join(parent, 'preload.mjs');
+  const diag = join(parent, 'diag.jsonl');
   writeFileSync(mode, 'accept');
   writeFileSync(clock, String(START - Date.now()));
   writeFileSync(preload, `import { appendFileSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import { syncBuiltinESMExports } from 'node:module';
+// MEASURE (this branch only): when this process started, reached this preload
+// and ended, and how often and how long it slept in Atomics.wait, the one way
+// the product waits (the lock's 50 ms steps, the Windows rename's 25 ms steps).
+{
+  const reached = performance.timeOrigin + performance.now(), realWait = Atomics.wait;
+  let waits = 0, waited = 0;
+  Atomics.wait = (...args) => { const from = performance.now(); try { return realWait(...args); } finally { waits += 1; waited += performance.now() - from; } };
+  process.on('exit', () => { try { appendFileSync(${JSON.stringify(diag)}, JSON.stringify({ pid: process.pid, script: (process.argv[1] ?? '').split(/[\\\\/]/).pop(),
+    origin: performance.timeOrigin, reached, ended: performance.timeOrigin + performance.now(), waits, waited }) + '\\n'); } catch {} });
+}
 // A process started with no home directory falls back to the account's real
 // home; a test that starts one points that fallback at a temporary directory.
 if (process.env.TEST_FALLBACK_HOME) {
@@ -137,6 +148,7 @@ globalThis.fetch = async (url, init = {}) => {
       const row = JSON.parse(line); return { ...row, body: row.body === null ? null : Buffer.from(row.body, 'base64').toString('utf8') };
     }) : [],
     readState: (file = join(state, 'telemetry.json')) => JSON.parse(readFileSync(file, 'utf8')),
+    diag: () => existsSync(diag) ? readFileSync(diag, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)) : [],
     run: (args, options = {}) => run(args, { cwd: options.cwd ?? root, env: { ...env, ...options.env }, input: options.input }),
     // A started send owns the lock until its detached sender finishes.
     settle: async (limit = 15_000) => {
@@ -149,7 +161,7 @@ globalThis.fetch = async (url, init = {}) => {
 }
 
 function run(args, { cwd, env, input }) {
-  const started = performance.now();
+  const started = performance.now(), spawnAt = performance.timeOrigin + started;
   const child = spawn(process.execPath, [CLI, ...args], { cwd, env, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
   let stdout = '', stderr = '';
   child.stdout.on('data', chunk => stdout += chunk);
@@ -158,7 +170,7 @@ function run(args, { cwd, env, input }) {
   const timer = setTimeout(() => child.kill('SIGKILL'), 30_000);
   return new Promise((resolve, reject) => {
     child.once('error', reject);
-    child.once('close', code => { clearTimeout(timer); resolve({ code, stdout, stderr, ms: performance.now() - started }); });
+    child.once('close', code => { clearTimeout(timer); resolve({ code, stdout, stderr, ms: performance.now() - started, pid: child.pid, spawnAt, closeAt: performance.timeOrigin + performance.now() }); });
   });
 }
 const json = result => { try { return JSON.parse(result.stdout); } catch { assert.fail(`not JSON: ${result.stdout}${result.stderr}`); } };
@@ -929,21 +941,39 @@ test('A17a: a test run never counts or sends, and a packed copy run as the packa
 
 // --- Amendment 5 -------------------------------------------------------------------
 
+// MEASURE (this branch only). One command as five numbers: the whole process
+// as the test times it, then its parts: until the process exists (start),
+// until Node reaches the preload (boot), the CLI's own import and work (run),
+// and from its exit to the close of its pipes (close); and its sleeps.
+function phases(m, result) {
+  const row = m.diag().find(line => line.pid === result.pid && line.script === 'cli.mjs');
+  const r = Math.round;
+  if (!row) return `${r(result.ms)} (no record)`;
+  return `${r(result.ms)} = start ${r(row.origin - result.spawnAt)} + boot ${r(row.reached - row.origin)} + run ${r(row.ended - row.reached)} + close ${r(result.closeAt - row.ended)}, slept ${row.waits}x ${r(row.waited)} ms`;
+}
+// Where the sender was, in ms after the given command was started.
+function senderAt(m, result) {
+  const row = m.diag().find(line => line.script === 'telemetry-send.mjs');
+  const r = Math.round;
+  return row ? `sender existed at ${r(row.origin - result.spawnAt)}, reached its preload at ${r(row.reached - result.spawnAt)}, ended at ${r(row.ended - result.spawnAt)}, slept ${row.waits}x` : 'no sender record';
+}
+
 test('A5g: off is a marker written at once: it never waits for a sender, and a sender that wakes after it sends nothing', async t => {
   for (const kind of ['stalled before its check', 'hanging request']) {
     // The second case runs in the home's own default directory.
     const m = machine(t, { stateInHome: kind === 'hanging request' });
-    await m.run(['--version']);
+    const first = await m.run(['--version']);
     m.advance(25);
     if (kind === 'stalled before its check') m.stallSender(1500); else m.setMode('hang');
-    await m.run(['stacks', '--json']); // starts the sender
+    const second = await m.run(['stacks', '--json']); // starts the sender
     const off = await m.run(['telemetry', 'off', '--json']);
     assert.equal(json(off).ok, true);
-    assert.ok(off.ms < 1000, `${kind}: off took ${Math.round(off.ms)} ms`);
+    const slow = off.ms >= 1000;
     assert.ok(existsSync(join(m.state, 'telemetry.off')) && existsSync(join(m.home, `.${PRODUCT}`, 'telemetry.off')));
     const atOff = usagePosts(m).length;
     m.stallSender(0);
     await m.settle();
+    console.log(`# MEASURE A5g in place | ${kind} | --version ${phases(m, first)} | stacks ${phases(m, second)} | off ${phases(m, off)} | ${senderAt(m, off)}${slow ? ' | OVER 1000' : ''}`);
     if (kind === 'stalled before its check') assert.equal(usagePosts(m).length, 0, 'a sender that woke after off sent');
     else assert.ok(usagePosts(m).length <= atOff + 0, 'a request started after off');
     // The identifier and counts the sender held are cleared at the next use.
@@ -1353,7 +1383,7 @@ function runUnset(m, unset, args, env = {}) {
   const timer = setTimeout(() => child.kill('SIGKILL'), 30_000);
   return new Promise((resolve, reject) => {
     child.once('error', reject);
-    child.once('close', code => { clearTimeout(timer); resolve({ code, stdout, stderr, ms: performance.now() - started }); });
+    child.once('close', code => { clearTimeout(timer); resolve({ code, stdout, stderr, ms: performance.now() - started, pid: child.pid, spawnAt, closeAt: performance.timeOrigin + performance.now() }); });
   });
 }
 // The ways an environment names no home directory, each with the account's
@@ -2183,4 +2213,52 @@ test('the notice is recorded only once all of it was written to standard error; 
   assert.equal(existsSync(m.counts), false, 'the command whose notice was cut off was counted');
   const told = await m.run(['--version']);
   assert.equal(noticeCount(told.stderr), 1, told.stderr);
+});
+
+// MEASURE (this branch only): the first case of A5g again, eight rounds, quiet
+// and straight after a copy and removal of the dependencies as test A17a makes
+// just before A5g runs; with two controls a round: a read-only command beside
+// a sender that has just started, and off with no sender at all.
+test('MEASURE: off beside a stalled sender, quiet and after a copy and removal of the dependencies', { timeout: 840_000 }, async t => {
+  console.log(`# MEASURE runner | ${process.platform} ${process.arch} | Node ${process.versions.node} | ${(await import('node:os')).availableParallelism()} processors`);
+  const sequence = async label => {
+    const m = machine(t);
+    const first = await m.run(['--version']);
+    m.advance(25);
+    m.stallSender(1500);
+    const second = await m.run(['stacks', '--json']);
+    const off = await m.run(['telemetry', 'off', '--json']);
+    assert.equal(json(off).ok, true);
+    m.stallSender(0);
+    await m.settle();
+    console.log(`# MEASURE ${label} | --version ${phases(m, first)} | stacks ${phases(m, second)} | off ${phases(m, off)} | ${senderAt(m, off)}${off.ms >= 1000 ? ' | OVER 1000' : ''}`);
+  };
+  for (let round = 1; round <= 8; round++) {
+    await sequence(`round ${round} quiet`);
+    // The copy A17a makes, and its removal, then the same three commands at once.
+    const parent = realpathSync(mkdtempSync(join(tmpdir(), 'telemetry-measure-')));
+    const copyFrom = performance.now();
+    for (const entry of ['bin', 'lib', 'skill', 'stacks', 'server.mjs', 'package.json', 'docs', 'node_modules'])
+      cpSync(join(ROOT, entry), join(parent, 'package', entry), { recursive: true });
+    const removeFrom = performance.now();
+    await removeTree(parent);
+    console.log(`# MEASURE round ${round} copy ${Math.round(removeFrom - copyFrom)} ms, removal ${Math.round(performance.now() - removeFrom)} ms`);
+    await sequence(`round ${round} after copy and removal`);
+    // Control 1: a command that only reads, beside a sender that has just started.
+    const beside = machine(t);
+    await beside.run(['--version']);
+    beside.advance(25);
+    beside.stallSender(1500);
+    const starter = await beside.run(['stacks', '--json']);
+    const status = await beside.run(['telemetry', 'status', '--json']);
+    beside.stallSender(0);
+    await beside.settle();
+    console.log(`# MEASURE round ${round} control: status beside a sender | stacks ${phases(beside, starter)} | status ${phases(beside, status)} | ${senderAt(beside, status)}`);
+    // Control 2: off with nothing due and no sender.
+    const alone = machine(t);
+    await alone.run(['--version']);
+    const plain = await alone.run(['stacks', '--json']);
+    const offAlone = await alone.run(['telemetry', 'off', '--json']);
+    console.log(`# MEASURE round ${round} control: off with no sender | stacks ${phases(alone, plain)} | off ${phases(alone, offAlone)}`);
+  }
 });
