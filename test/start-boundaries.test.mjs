@@ -4,6 +4,7 @@ import { LAYOUT } from "../lib/layout.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, } from "node:fs";
 import { writeFileSync } from "./helpers/layout-fixture.mjs";
 import { tmpdir } from "node:os";
@@ -83,6 +84,47 @@ test("AH-2 static inventory hashes the live contract once for all operation conf
   const count = execFileSync(process.execPath, ["--input-type=module", "--eval", script],
     { cwd: f.root, env: f.env, encoding: "utf8" }).trim();
   assert.equal(Number(count), 1);
+});
+
+// A count, not a clock: a preload wraps createHash and counts the hashes asked
+// for from inside inspectNoteHistory. A start inspects every operation's note
+// history about eleven times, and an operation with no notes has the same
+// empty history each time, whose two digests are computed once per process.
+test("AH-2 one start hashes no note history for operations that have no notes", t => {
+  const f = fixture(t), preload = join(f.base, "count-history-hashes.mjs"), counts = join(f.base, "history-hashes.json");
+  writeFileSync(join(f.root, "openapi.json"), contract(2_000));
+  writeFileSync(preload, `import crypto from 'node:crypto';
+    import { writeFileSync } from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    const create = crypto.createHash; let hashes = 0, inspecting = 0;
+    crypto.createHash = function (...args) {
+      hashes += 1;
+      if (new Error().stack.includes('inspectNoteHistory')) inspecting += 1;
+      return create.apply(this, args);
+    };
+    syncBuiltinESMExports();
+    process.on('exit', () => writeFileSync(${JSON.stringify(counts)}, JSON.stringify({ hashes, inspecting })));`);
+  const counted = (...args) => {
+    const result = spawnSync(process.execPath, ["--import", pathToFileURL(preload).href, ...args],
+      { cwd: f.root, env: f.env, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(readFileSync(counts, "utf8"));
+  };
+  // The counter sees a history that does need hashing, so a zero below is a
+  // measurement and not a counter that matches nothing.
+  const noted = counted("--input-type=module", "--eval",
+    `const { inspectNoteHistory } = await import(${JSON.stringify(pathToFileURL(join(ROOT, "lib/note-history.mjs")).href)});
+     inspectNoteHistory({ notes: ["A saved note."] });`);
+  assert.ok(noted.inspecting > 0, "a history with a note is hashed where the counter can see it");
+  const started = counted(join(ROOT, "bin", "cli.mjs"), "start");
+  t.diagnostic(`2000-operation start: ${started.inspecting} hashes inside note-history inspection, ${started.hashes} hashes in all`);
+  assert.equal(started.inspecting, 0);
+  // The digest every operation was saved with is still the empty history's.
+  const selected = stackCatalog(f.root).stacks[0];
+  const ctx = JSON.parse(readFileSync(join(selected.folder, CONTEXT_BASENAME), "utf8"));
+  assert.equal(Object.keys(ctx.operations).length, 2_000);
+  const empty = `sha256:${createHash("sha256").update('{"note_replacements":[],"notes":[],"notes_provenance":[],"notes_superseded":[],"v":1}').digest("hex")}`;
+  for (const entry of Object.values(ctx.operations)) assert.equal(entry.note_integrity.digest, empty);
 });
 
 test("AH-2 start bounds 70000 operation context and completes within 30 seconds", t => {
