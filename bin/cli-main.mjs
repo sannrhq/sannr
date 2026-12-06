@@ -86,8 +86,8 @@ import { emptyApiDiscoveryNext, emptyContractDiscoveryNext } from '../lib/discov
 import { captureOperationContext, queryOperationContext, migrateOperationContext, inspectOperationContext, latestRepairApply, presentRepairIssue, recordedRepairs, repairOperationContext } from "../lib/operation-context.mjs";
 import { contextCommandError } from "../lib/context-errors.mjs";
 import { backfillKeySources, renderKeySourceReport } from "../lib/key-source-evidence.mjs";
-import { importedClaimBindings, prepareImportedTestClaims, saveImportedTestClaims,
-  importedTestClaimCounts, inspectImportedTestClaims } from '../lib/imported-test-claims.mjs';
+import { importedClaimBindings, prepareImportedTestClaims, saveImportedTestClaims, carriesImportedTestClaims,
+  withdrawSingleStoreTestClaims, importedTestClaimCounts, inspectImportedTestClaims } from '../lib/imported-test-claims.mjs';
 import { resolveNoteEvidence } from '../lib/note-evidence.mjs';
 import { noteBasisStamp, NOTE_BASIS_KINDS } from '../lib/note-basis.mjs';
 import { noteDataText, noteCorrectionConflicts, NOTE_DATA_MEANING, decorateNoteRecord } from '../lib/note-projection.mjs';
@@ -5307,6 +5307,36 @@ async function cmdImportCapture(argv) {
   return finish(report.sent.every((entry) => entry.outcome === "proposed") ? 0 : 1);
 }
 
+// The stack whose knowledge file takes an import's test claims: a request
+// through a stack reads that stack's file and no other, so claims saved
+// anywhere else are never shown and never marked by a run. It is the stack the
+// import's environments go to; else the one --stack names, which must exist;
+// else the stack a request that names none would use. Decided with the rest of
+// the plan, before the first write. A repository with no stack has one
+// knowledge file, the single-store one, and `stack: null` says so.
+function importClaimsTarget(root, argv, environmentPlan) {
+  const catalog = stackCatalog(root);
+  const exists = (name) => catalog.stacks.some((row) => row.name === name);
+  if (environmentPlan) {
+    if (environmentPlan.usable || exists(environmentPlan.stack)) return { stack: environmentPlan.stack };
+    // The environments made no stack. With other stacks here, the claims have
+    // no file a request would read; with none, the single-store file is it.
+    return catalog.stacks.length ? { stack: null, unsaved: `this import did not create stack '${environmentPlan.stack}'` } : { stack: null };
+  }
+  if (catalog.problems.length) die(catalog.problems[0].code, catalog.problems[0].message, catalog.problems[0].next ?? "Repair the stack configuration, then import again.");
+  const named = flagValues(argv, "--stack")[0] ?? null;
+  if (named !== null) {
+    if (isBuiltinStack(named)) die("STACK_READ_ONLY", `Stack '${named}' is packaged read-only; an import's test claims cannot be saved in it.`, "Name a stack of this repository after --stack.");
+    if (!exists(named)) die("STACK_NOT_FOUND", `No stack named '${named}' is configured${catalog.stacks.length ? ` (${catalog.stacks.map((row) => row.name).join(", ")})` : ""}.`,
+      `Name a stack that exists, or create it: ${CLI_NAME} stack add ${named} --base-url <url>, or this import with --environment-name <name>.`);
+    return { stack: named };
+  }
+  if (!catalog.stacks.length) return { stack: null };
+  const stack = catalog.defaults.default_stack ?? (catalog.stacks.length === 1 ? catalog.stacks[0].name : null);
+  if (!stack) die("STACK_REQUIRED", `This repository has several stacks (${catalog.stacks.map((row) => row.name).join(", ")}); say which one's knowledge file receives this import's test claims.`, "Add --stack <name>.");
+  return { stack };
+}
+
 async function cmdImportInput(argv) {
   if (argv[1] === "conversions") return cmdImportConversions(argv);
   if (argv[1] === "readiness") return cmdImportReadiness(argv);
@@ -5509,6 +5539,9 @@ async function cmdImportInput(argv) {
     if (environmentPlan.usable) out.suite.stack = environmentPlan.stack;
   }
   if (savedPlan) out.report.saved_requests = savedPlan.report;
+  // Which knowledge file takes the test claims is part of the plan: a refusal
+  // here comes before the report and before the first write.
+  const claimsTarget = suiteless || !carriesImportedTestClaims(out) ? null : importClaimsTarget(root, argv, environmentPlan);
   // Decided here, before anything is printed or written, like the rest of the plan.
   const suiteFile = suiteless ? suiteFilePlan(root, out.name, provPath, out.todo) : null;
   if (suiteFile) { const { recorded: _digest, ...shown } = suiteFile; out.report.suite_file = shown; }
@@ -5558,8 +5591,17 @@ async function cmdImportInput(argv) {
   // files, and last the manifest that says what was written.
   const valuesFiles = (savedPlan?.writes ?? []).filter((write) => write.values_action === "create" || write.values_action === "update").map((write) => write.inputs_file);
   if (environmentPlan) { await prepareEnvironmentWrites(root, environmentPlan, valuesFiles); writeEnvironmentFiles(root, environmentPlan); }
-  // A collection with no check leaves no suite and no test knowledge.
-  const preparedClaims = suiteless ? null : prepareImportedTestClaims(out, { bindings: importedClaimBindings(resolveConfig(root)) });
+  // A collection with no check leaves no suite and no test knowledge. The
+  // claims are bound against the stack that takes them, and saved in its
+  // scope. A stack this import created has its knowledge file by now; one that
+  // already existed and has none keeps none, and the claims are not saved.
+  const claimsRow = claimsTarget?.stack ? stackCatalog(root).stacks.find((row) => row.name === claimsTarget.stack) : null;
+  const claimsScope = claimsRow ? stackScope(root, { stack: claimsRow.name, environment: claimsRow.document.default_environment }) : null;
+  if (claimsTarget?.stack && !claimsScope) claimsTarget.unsaved = `this import did not create stack '${claimsTarget.stack}'`;
+  else if (claimsScope && !existsSync(join(root, claimsScope.contextFile)))
+    claimsTarget.unsaved = `stack '${claimsScope.stack}' has no knowledge file. Restore ${claimsScope.contextFile} from version control, then import again`;
+  const preparedClaims = !claimsTarget || claimsTarget.unsaved ? null
+    : prepareImportedTestClaims(out, { bindings: importedClaimBindings(claimsScope ? resolveConfig(root, { stack: claimsScope.stack }) : resolveConfig(root)) });
   // The digest of the suite file as written goes into the manifest: it is how
   // a later import knows the file is its own before it ever removes it.
   let suiteDigest = null;
@@ -5581,9 +5623,20 @@ async function cmdImportInput(argv) {
     ...(out.requests && environmentPlan?.usable ? { stack: environmentPlan.stack } : {}),
     imported_at: unchangedSource ? previousProvenance.imported_at : new Date().toISOString().slice(0, 10) }) + "\n", { mkdir: true });
   if (savedWritten) console.log(`wrote ${savedWritten.documents} saved request(s) under ${LAYOUT.requests}/${out.name}/ and ${savedWritten.values} values file(s) under ${[LAYOUT.collection, environmentPlan.stack, "local", "requests"].join("/")}/ (ignored by Git)`);
-  const claimReceipt = saveImportedTestClaims(root, preparedClaims);
+  const claimReceipt = claimsScope ? withStackScope(claimsScope, () => saveImportedTestClaims(root, preparedClaims)) : saveImportedTestClaims(root, preparedClaims);
+  if (claimsTarget?.unsaved) console.log(`imported test knowledge: not saved; ${claimsTarget.unsaved}.`);
   if (preparedClaims) {
-    console.log(`imported test knowledge: ${claimReceipt.state}; ${claimReceipt.claims} source claims (import does not verify them)`);
+    console.log(`imported test knowledge: ${claimReceipt.state}; ${claimReceipt.claims} source claims (import does not verify them)${claimsScope ? ` in ${claimsScope.contextFile}` : ""}`);
+    // An earlier import of this source may have left its claims in the
+    // single-store file, where no stack reads them. They are in the stack now.
+    if (claimsScope) {
+      try {
+        const withdrawn = withdrawSingleStoreTestClaims(root, preparedClaims.key);
+        if (withdrawn) console.log(withdrawn.file_removed
+          ? `removed ${LAYOUT.context}: it held only the ${withdrawn.claims} claim(s) an earlier import of this source left there, which no stack reads`
+          : `took the ${withdrawn.claims} claim(s) an earlier import of this source left in ${LAYOUT.context}, which no stack reads; the rest of that file is unchanged`);
+      } catch (error) { console.log(`claims an earlier import of this source left in ${LAYOUT.context} were not removed (${error?.code ?? "unreadable"}); that file is unchanged`); }
+    }
     // Refresh only existing owned blocks. Import never installs an agent host.
     const plans = planPointers(root, loadContext(root), advertisementPlan(root), undefined, undefined, { existingOnly: true })
       .filter(p => existsSync(p.path) && readFileSync(p.path, 'utf8').includes(BEGIN));
@@ -7220,6 +7273,7 @@ function printCommandHelp(name) {
   if (name === 'note') detail += `\n\nRetirement:\n  ${CLI_NAME} note "METHOD /path" "REASON TEXT" --retires sha256:<full-note-digest> --reason false|removed|replaced-by-version|no-longer-applies|other [--actor person|agent] [--by NAME] [--evidence run-ID] [--stack NAME] --json\nAppends a retirement note naming the original identity and a replacement link with a separate reason-class record. Original text and provenance remain in history. Trusted guidance requires an attached run, including ordinary supersession. Actor defaults to agent; by uses the local note author marker. Both are attribution, not authentication. Operation notes, stack facts and account facts also accept --by and --actor when first authored; without --actor no author kind is stored. Never select notes by array position. Docs: docs/note-history.md.`;
   if (name === "import") detail += `\n\nAfter an import:\n  ${CLI_NAME} import conversions <collection.json|collection.yaml> [--suite <name>] [--values <postman-env.json>] [--json]\nLists every script the import quarantined, with its request, its reason and a pointer into the source file.\nReads only: nothing is written, no request is sent and no script text is printed. Postman collections only.`;
   if (name === "import") detail += `\n\nPostman environments:\n  --environment-file <postman-environment.json>  one per environment or globals export (repeat the flag); each becomes a stack environment\n  --stack <name>                 the stack that receives them (default: the default or only stack, or a new one named from the collection)\n  --production <environment>     confirm an environment is production; --not-production <environment> says it is not\n  --replace-edited <environment> let the import overwrite the base URL, auth, envFile and production of an environment changed by hand\n  --copy-plain-values            copy values Postman types default, that neither read nor look like a credential, into the private file\nThe base URL and the credential reference go to stack.json. A variable Postman types default goes by name onto that environment's localVariables in stack.json and into ${LAYOUT.collection}/<stack>/local/<environment>.env, which Git ignores.\nA request reads a line of that file only when localVariables lists its name; the import never lists a variable typed secret.\nThe plan is printed before anything is written; --dry-run and --json write nothing.\n\n  ${CLI_NAME} import readiness [--suite <name>] [--stack <name>] [--env <name>] [--json]\nPer environment: which names are set on this machine, which are missing or not listed, and which requests that blocks. Reads only; prints no value.`;
+  if (name === "import") detail += `\n\nTest claims (Postman and Bruno):\nThe checks a collection's authors wrote are saved as unverified claims in the knowledge file of one stack: the stack the environments go to, else --stack <name>, else the default or only stack. Several stacks and no default need --stack. With no stack in the repository they go to ${LAYOUT.context}.`;
   if (name === "import") detail += `\n\nRequests with no test (Postman collections):\n  --environment-name <name>      name an environment when there is no export to pass (a collection that spells out its host); not combined with --environment-file\n  --requests-environment <name>  the environment the saved requests are bound to (default: the stack's default environment)\nA request with a test becomes a suite step. A complete request with no test stays in the todo file and is also written as a saved request under ${LAYOUT.requests}/<suite>/, with the values the collection gave it in ${LAYOUT.collection}/<stack>/local/requests/, which Git ignores. One printed command sends it; sending is an observation, not a test.\nThis needs an environment: --environment-file or --environment-name. With neither, the report says how many requests could be saved. A collection with no test at all then imports without a suite file.\nImporting again never overwrites a saved request a person changed and never rewrites a value in a values file.`;
   if (name === "import") detail += `\n\nCapture (a check from what the API answered):\n  ${CAPTURE_USAGE}\nWith no item named it lists the requests that can be captured and those that cannot, with reasons, and sends nothing. Naming items sends each once and proposes a check: the status, and which fields of a JSON response were present and of what type (three levels, 25 clauses, no value). --reads sends every read; a write is sent only by its id, alone. A default environment marked production is used only when --env names it.\nOnly private files are written until --accept <observation>, which sends nothing and makes the request a suite step whose check is labelled observed. --discard drops a proposal.\nA step's capture field is something else: a response value stored for a later step.`;
   if (name === "context") detail += `\n\nA query JSON may contain search (case-insensitive text) and operation to filter scoped observations and selected stack facts; it does not search operation notes. For a topic, use context search: it searches every kind of saved note and registered reference across stacks (or the named --stack), returns at most 10 matches by default (--limit up to 100) with an omission count, and sends no request.`;
