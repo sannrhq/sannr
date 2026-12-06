@@ -28,9 +28,30 @@ function fixture(t) {
 }
 const contract = (count) => JSON.stringify({ openapi: "3.0.0", info: { title: "Bound fixture", version: "1" },
   paths: Object.fromEntries(Array.from({ length: count }, (_, i) => [`/inventory/collection/items/category/${i}`, { get: {} }])) });
-function start(f, ...args) {
+function startWithin(f, timeout, ...args) {
   return spawnSync(process.execPath, [join(ROOT, "bin", "cli.mjs"), "start", ...args],
-    { cwd: f.root, env: f.env, encoding: "utf8", timeout: 30_000, maxBuffer: 64 * 1024 * 1024 });
+    { cwd: f.root, env: f.env, encoding: "utf8", timeout, maxBuffer: 64 * 1024 * 1024 });
+}
+const start = (f, ...args) => startWithin(f, 30_000, ...args);
+// Stops a measured start that never ends: more than four times the slowest
+// hosted reading of the 70,000-operation start (25.4 seconds). It is a guard
+// against a hang, not a statement about speed.
+const HANG_GUARD_MS = 120_000;
+// Loaded into a measured start before the CLI: at exit the process writes the
+// CPU time it used (user and system, every thread) to the file the test names.
+const CPU_AT_EXIT = `data:text/javascript,${encodeURIComponent(`import { writeFileSync } from "node:fs";
+process.on("exit", () => { const used = process.cpuUsage(); writeFileSync(process.env.TEST_START_CPU_FILE, String(used.user + used.system)); });`)}`;
+// One start over a contract of `operations` paths in a project of its own:
+// wall seconds measured here, CPU seconds reported by the start itself.
+function measuredStart(t, operations) {
+  const f = fixture(t), cpuFile = join(f.base, "cpu-microseconds");
+  writeFileSync(join(f.root, "openapi.json"), contract(operations));
+  const began = performance.now();
+  const result = spawnSync(process.execPath, ["--import", CPU_AT_EXIT, join(ROOT, "bin", "cli.mjs"), "start"],
+    { cwd: f.root, env: { ...f.env, TEST_START_CPU_FILE: cpuFile }, encoding: "utf8", timeout: HANG_GUARD_MS, maxBuffer: 64 * 1024 * 1024 });
+  const seconds = (performance.now() - began) / 1000;
+  const cpu = existsSync(cpuFile) ? Number(readFileSync(cpuFile, "utf8")) / 1e6 : NaN;
+  return { f, result, seconds, cpu };
 }
 
 test("AH-2 legacy context writes obey the same byte bound as extended contexts", t => {
@@ -85,19 +106,68 @@ test("AH-2 static inventory hashes the live contract once for all operation conf
   assert.equal(Number(count), 1);
 });
 
-test("AH-2 start bounds 70000 operation context and completes within 30 seconds", t => {
-  const f = fixture(t);
-  writeFileSync(join(f.root, "openapi.json"), contract(70_000));
-  const began = performance.now();
-  const result = start(f);
-  const elapsed = performance.now() - began;
+// What the 70,000-operation test bounds, and why it is a ratio and not a
+// number of seconds (December 5, 2026).
+//
+// The test gave that start 30 seconds of wall clock. On hosted ubuntu-latest
+// the same bytes read 13.9 to 25.4 seconds within one evening (15.5 to 25.4 on
+// Node 22, 13.9 to 22.7 on Node 24; 5 to 6 seconds on a laptop), because the
+// reading follows the pace of the runner the job happens to draw. A number of
+// seconds near enough to those readings to notice a change is near enough to
+// fail a release build on a slow runner.
+//
+// So the start is compared with itself: the CPU time of the 70,000-operation
+// start against the CPU time of a 5,000-operation start measured before it
+// and again after it, in the same test on the same machine. The slower of the
+// two comparison starts is the one used, so a machine that slowed down while
+// the large start ran does not read as a costlier start.
+//
+// Hosted ubuntu-latest readings of that ratio on December 5 (ci.yml with
+// `full`, runs 47614935203, 47616621018 and 47618097335), each lane's two
+// values, against the comparison start before and the one after:
+//   Node 22: 7.92 and 7.53; 7.56 and 7.64; 7.71 and 7.56
+//   Node 24: 7.45 and 8.09; 7.95 and 8.12; 9.07 and 8.51
+// while the large start itself took 12.5 to 24.6 seconds of wall clock on those
+// lanes. A laptop (macOS arm64, Node 26) reads 7.4 to 8.5. The bound is twice
+// the highest reading.
+//
+// What it notices: a step whose cost grows with the square of the operations.
+// On a laptop one such step that made the large start 22 seconds long, which
+// the 30-second bound passed there, read 20.9. A milder one (19 seconds) read
+// 17.4 and passed. What it does not notice: every operation costing the same
+// factor more at every size. A start made five times slower that way read
+// 11.8; only the hang guard bounds that. The storage bound and the inventory
+// assertions are exact, as before.
+//
+// Why 5,000 operations. A smaller comparison start is mostly process start-up
+// and file writes, which machines slow differently from the per-operation work
+// (against 2,000 the wall-clock ratio read 11 on a laptop and 14 to 18 hosted).
+// A larger one hides the growth: the storage limit keeps 36,734 of the 70,000
+// operations, and against 10,000 a squared step that made the large start use
+// eighteen times the CPU time moved the ratio only from about 5 to about 14.
+const COMPARISON_OPERATIONS = 5_000, MAX_CPU_RATIO = 18;
+
+test("AH-2 start bounds 70000 operation context, and its CPU time stays within a multiple of a 5000 operation start", t => {
+  const ended = (run, what) => {
+    assert.equal(run.result.error, undefined, `${what} must end before the ${HANG_GUARD_MS / 1000} second hang guard`);
+    assert.equal(run.result.status, 0, run.result.stderr);
+    assert.ok(run.cpu > 0, `${what} must report the CPU time it used`);
+  };
+  const before = measuredStart(t, COMPARISON_OPERATIONS);
+  ended(before, "the comparison start before the large one");
+  const { f, result, seconds, cpu } = measuredStart(t, 70_000);
   // STACKS-1A fresh setup stores the same bounded inventory in its first stack.
   const selected = stackCatalog(f.root).stacks[0];
   const file = selected ? join(selected.folder, CONTEXT_BASENAME) : join(f.root, CONTEXT_FILE);
   const bytes = existsSync(file) ? statSync(file).size : 0;
-  t.diagnostic(`70000-operation start: ${(elapsed / 1000).toFixed(3)} seconds; context ${bytes} bytes; bound 30 seconds / ${MAX_CONTEXT_BYTES} bytes`);
-  assert.equal(result.error, undefined, "start must complete before its 30 second wall-clock bound");
-  assert.equal(result.status, 0, result.stderr);
+  t.diagnostic(`70000-operation start: ${seconds.toFixed(3)} seconds; ${cpu.toFixed(3)} seconds of CPU; context ${bytes} bytes; bound ${MAX_CONTEXT_BYTES} bytes; hang guard ${HANG_GUARD_MS / 1000} seconds`);
+  ended({ result, cpu }, "the 70000-operation start");
+  const after = measuredStart(t, COMPARISON_OPERATIONS);
+  ended(after, "the comparison start after the large one");
+  // The slower of the two comparison starts: a machine that slowed down while
+  // the large start ran is still slow for the one after it.
+  const comparison = Math.max(before.cpu, after.cpu), ratio = cpu / comparison;
+  t.diagnostic(`${COMPARISON_OPERATIONS}-operation starts before and after: ${before.cpu.toFixed(3)} and ${after.cpu.toFixed(3)} seconds of CPU (${before.seconds.toFixed(3)} and ${after.seconds.toFixed(3)} seconds); CPU ratio ${ratio.toFixed(2)}; bound ${MAX_CPU_RATIO}`);
   assert.ok(bytes <= MAX_CONTEXT_BYTES, `context exceeds storage bound: ${bytes}`);
   const ctx = JSON.parse(readFileSync(file, "utf8"));
   for (const entry of Object.values(ctx.operations)) {
@@ -109,6 +179,7 @@ test("AH-2 start bounds 70000 operation context and completes within 30 seconds"
   assert.ok(ctx.inventory.omitted_operations > 0);
   assert.match(result.stdout, /70000 operations/);
   assert.match(result.stdout, /omitted.*storage limit/);
+  assert.ok(ratio <= MAX_CPU_RATIO, `the 70000-operation start used ${ratio.toFixed(2)} times the CPU time of a ${COMPARISON_OPERATIONS}-operation start (${cpu.toFixed(3)} against ${comparison.toFixed(3)} seconds); bound ${MAX_CPU_RATIO}`);
 });
 
 test("AH-2 start names an outside symlink contract while the static inventory still counts its operations", t => {
