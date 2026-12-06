@@ -177,3 +177,15 @@ test('unit gate preserves native failure and skip names and totals from real chi
   assert.ok(stdout.split('\n').filter(line => /# SKIP/.test(line))
     .some(line => line.includes('named synthetic unavailable prerequisite')));
 });
+
+// Before Node 24.0.0 --test-timeout bounds a whole test file; from 24.0.0 it
+// bounds one test. The suite gives a file room where the number bounds the
+// file and keeps one test at three minutes where it bounds the test.
+test('a test file gets fifteen minutes before Node 24, where the timeout bounds the whole file, and one test gets three minutes from Node 24 on', async () => {
+  const { testTimeoutMs } = await runner();
+  for (const version of ['22.0.0', '22.23.5', '23.0.0', '23.11.1']) assert.equal(testTimeoutMs(version), 900_000, version);
+  for (const version of ['24.0.0', '24.22.3', '26.13.0']) assert.equal(testTimeoutMs(version), 180_000, version);
+  // The child is started with that number and with no other.
+  const source = readFileSync(join(ROOT, 'scripts', 'test-unit.mjs'), 'utf8');
+  assert.deepEqual(source.match(/--test-timeout=[^'"`, ]+/g), ['--test-timeout=${testTimeoutMs()}']);
+});
