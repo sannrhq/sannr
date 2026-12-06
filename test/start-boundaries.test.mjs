@@ -68,7 +68,7 @@ test("AH-2 start refuses a near-capacity context before writing any agent wiring
 // for from inside inspectNoteHistory. A start inspects every operation's note
 // history about eleven times, and an operation with no notes has the same
 // empty history each time, whose two digests are computed once per process.
-test("AH-2 one start hashes no note history for operations that have no notes", t => {
+test("one start hashes no note history for operations that have no notes", t => {
   const f = fixture(t), preload = join(f.base, "count-history-hashes.mjs"), counts = join(f.base, "history-hashes.json");
   writeFileSync(join(f.root, "openapi.json"), contract(2_000));
   writeFileSync(preload, `import crypto from 'node:crypto';
@@ -97,6 +97,9 @@ test("AH-2 one start hashes no note history for operations that have no notes", 
   const started = counted(join(ROOT, "bin", "cli.mjs"), "start");
   t.diagnostic(`2000-operation start: ${started.inspecting} hashes inside note-history inspection, ${started.hashes} hashes in all`);
   assert.equal(started.inspecting, 0);
+  // The count above reads stack frames. This one does not: hashing a history for
+  // each operation took 22 hashes an operation, and the whole start asks for 60.
+  assert.ok(started.hashes < 2_000, `a start over 2000 operations asked for ${started.hashes} hashes in all`);
   // The digest every operation was saved with is still the empty history's.
   const selected = stackCatalog(f.root).stacks[0];
   const ctx = JSON.parse(readFileSync(join(selected.folder, CONTEXT_BASENAME), "utf8"));
