@@ -10,6 +10,18 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
 
 ## [Unreleased]
 
+- `audit` and `map` find an outbound call or binding that a formatter wrapped
+  onto the next line. A URL that opened its own line (`fetch(` with the URL
+  on the line below, or a `const API_BASE =` assignment continued below) was
+  judged without the line above it and dropped, so a project whose only API
+  calls were wrapped reported `NO_API_FOUND`. The line above is now read with
+  the URL's line when it ends in `=`, `??` or `||`, or when the URL opens its
+  own line directly after a call's `(` or an endpoint-style key such as
+  `baseUrl:`. `start` and `connect` read the same scan, so they now plan a
+  first stack for such a project. A URL that is a later argument on its own
+  line, or a branch of a wrapped conditional, is still not read;
+  [docs/discovery.md](docs/discovery.md) lists what counts and what does not.
+
 - Setup over a large contract spends less time reading note histories. Every
   read of an operation's note history worked out that history's two digests,
   and one `start` reads each operation's history about eleven times; for an
