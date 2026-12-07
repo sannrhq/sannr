@@ -931,15 +931,31 @@ test('A17a: a test run never counts or sends, and a packed copy run as the packa
 
 test('A5g: off is a marker written at once: it never waits for a sender, and a sender that wakes after it sends nothing', async t => {
   for (const kind of ['stalled before its check', 'hanging request']) {
-    // The second case runs in the home's own default directory.
-    const m = machine(t, { stateInHome: kind === 'hanging request' });
-    await m.run(['--version']);
-    m.advance(25);
-    if (kind === 'stalled before its check') m.stallSender(1500); else m.setMode('hang');
-    await m.run(['stacks', '--json']); // starts the sender
-    const off = await m.run(['telemetry', 'off', '--json']);
-    assert.equal(json(off).ok, true);
-    assert.ok(off.ms < 1000, `${kind}: off took ${Math.round(off.ms)} ms`);
+    // One whole `telemetry off` process, start to close, takes under a second
+    // while a sender is held for 1,500 ms or hangs. A wait for the sender would
+    // be in every reading; a pause of the runner is in one. On the hosted
+    // Windows lanes a command's own file work now and then takes most of a
+    // second longer in the moments after a tree of files is removed, which the
+    // test before this one does: `--version` and `stacks` as often as `off`,
+    // with no sleep in any of them. So a reading at or over the bound is taken
+    // again on a fresh machine, three at most; the test fails when all are
+    // over, and prints every reading either way.
+    let m, off;
+    const readings = [];
+    do {
+      if (m) await m.settle(); // the sender of a reading over the bound ends before the next is taken
+      // The second case runs in the home's own default directory.
+      m = machine(t, { stateInHome: kind === 'hanging request' });
+      const first = await m.run(['--version']);
+      m.advance(25);
+      if (kind === 'stalled before its check') m.stallSender(1500); else m.setMode('hang');
+      const second = await m.run(['stacks', '--json']); // starts the sender
+      off = await m.run(['telemetry', 'off', '--json']);
+      assert.equal(json(off).ok, true);
+      readings.push(`--version ${Math.round(first.ms)}, stacks ${Math.round(second.ms)}, off ${Math.round(off.ms)}`);
+    } while (off.ms >= 1000 && readings.length < 3);
+    t.diagnostic(`${kind}, each command start to close in ms: ${readings.join('; ')}`);
+    assert.ok(off.ms < 1000, `${kind}: off took a second or more in each of ${readings.length} readings: ${readings.join('; ')} ms`);
     assert.ok(existsSync(join(m.state, 'telemetry.off')) && existsSync(join(m.home, `.${PRODUCT}`, 'telemetry.off')));
     const atOff = usagePosts(m).length;
     m.stallSender(0);

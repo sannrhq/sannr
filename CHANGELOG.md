@@ -10,6 +10,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
 
 ## [Unreleased]
 
+## [0.1.0-beta.2] - 2026-12-06
+
 - A collection import saves its test claims in the knowledge file of the stack
   that reads them. In a repository with stacks they went to
   `.sannr/stacks/sannr.json` whatever stack the import named, so the import
@@ -21,11 +23,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
   line names the file. With several stacks and no default, an import of a
   Postman or Bruno collection that names none is refused `STACK_REQUIRED`
   before anything is written, and `--stack` with a name no stack has is refused
-  `STACK_NOT_FOUND`. A stack that has no knowledge file gets none: the import
-  says the claims were not saved. Importing a collection again takes the claims
-  an earlier import left in `.sannr/stacks/sannr.json` and removes that file
-  when nothing else is in it, so `migrate` no longer offers to make a stack of
-  it. A repository with no stack is unchanged.
+  `STACK_NOT_FOUND`; an import makes a stack only from an environment flag. A
+  stack that has no knowledge file gets none: the import says the claims were
+  not saved. Importing a collection again takes the claims an earlier import
+  left in `.sannr/stacks/sannr.json` and removes that file when nothing else
+  is in it, so `migrate` no longer offers to make a stack of it. In a
+  repository with no stack, an import that makes none is unchanged, with one
+  exception: `--stack` without an environment flag on a Postman or Bruno
+  collection, ignored there before, is refused `STACK_NOT_FOUND` there as
+  well.
 
 - The optional GraphQL adapter now pins `graphql` 17.1.0, and the optional
   WebSocket adapter, used for GraphQL subscriptions, pins `ws` 8.23.1, with the
@@ -350,13 +356,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
   before. A notice whose write to standard error fails is not recorded.
   Nothing is counted, sent or shown in a process started with
   `API_CONTEXT_PRODUCT_NAME` set (a test seam), and the sender's user agent
-  is a fixed name, not one read from the environment. The MCP server attaches none to a tool call made by `mcp inspect`,
-  and records none; one that reaches `mcp inspect` anyway (through a proxy
-  that renamed it, or in the output of a Sannr command given as its target)
-  is printed on its standard error. `sannr telemetry
-  off` (or telling the agent "opt out") writes an off marker that holds for
-  every Sannr process run with the same home directory until `telemetry on`,
-  marks at once every other state directory on that home's list (the CLI and
+  is a fixed name, not one read from the environment. The MCP server attaches
+  none to a tool call made by `mcp inspect`, and records none; one that
+  reaches `mcp inspect` anyway (through a proxy that renamed it, or in the
+  output of a Sannr command given as its target) is printed on its standard
+  error. `sannr telemetry off` (or telling the agent "opt out") writes an off
+  marker that holds for every Sannr process run with the same home directory
+  until `telemetry on`, marks at once every other state directory on that
+  home's list (the CLI and
   the MCP server record the directory they use; at most 256, only directories
   that exist), never waits
   for a send in progress, and sends nothing (a document being prepared or on
@@ -675,8 +682,6 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
   quarantined with a reason that names the form, and a refused assertion no
   longer stops the statements after it from translating. See "Postman
   assertion coverage" in `docs/imports.md`.
-
-## [0.1.0-beta.2] - 2026-11-06
 
 - Native Windows is supported from this version: Windows paths and `node.exe`
   are used directly for MCP registration, a package-manager MCP launch runs
