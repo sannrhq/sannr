@@ -68,6 +68,29 @@ tables, Django `urlpatterns`, aiohttp registration, Falcon resources, Litestar
 bare decorators and raw ASGI dispatch. A recognized literal outbound call may
 still produce a dependency footprint without discovering the server's routes.
 
+## Outbound dependencies in source
+
+A URL in source text is reported as an outbound dependency only when something
+calls it or binds it: a recognized HTTP client call, an assignment, an
+endpoint-style key such as `baseUrl:`, or a `--url`-style flag. A URL in a
+`.json`, `.yaml`, `.env` or `.toml` file is a configuration reference. A URL on
+a comment line, in a test file, in a lockfile or in a list of content links is
+not a dependency.
+
+The call or binding normally shares the URL's line. Three wrapped forms are
+also read, so that a formatter's line break does not hide a dependency:
+
+- the line above ends in `=`, `??` or `||`, and the URL's line continues it;
+- the line above ends in `(`, and the URL literal opens its own line as that
+  call's first argument;
+- the line above ends in an endpoint-style key and its colon (`baseUrl:`), and
+  the URL literal opens its own line as that key's value.
+
+The joined text must still show a client call or a binding. These wrapped
+forms are not read: a URL passed as a later argument on its own line, a branch
+of a wrapped conditional (`? "https://…"` and `: "https://…"` on their own
+lines), and an item in a multi-line list.
+
 ## Where an API lives in code
 
 `show`, `map` and `view` join the local source scan to each stack's contract

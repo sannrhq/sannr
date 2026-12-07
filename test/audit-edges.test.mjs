@@ -173,6 +173,51 @@ test("prose containing the word 'request' does not create a dependency", () => {
   assert.deepEqual(deriveEdges(s).external, []);
 });
 
+// A formatter wraps a long call or binding, and the URL then opens its own
+// line. Judging only that line dropped every one of these: a tool file whose
+// three `fetch(` calls were wrapped reported no API at all.
+test("a call or binding wrapped onto the next line is still a dependency", () => {
+  const wrapped = {
+    "fetch-string.ts": "const r = await fetch(\n  'https://wrap-a.example.com/x',\n  { headers },\n);",
+    "fetch-template.ts": "const r = await fetch(\n  `https://wrap-b.example.com/repos/${owner}/issues/${n}`,\n  { headers },\n);",
+    "client-method.ts": 'const r = await axios.get(\n  "https://wrap-c.example.com/x",\n);',
+    "comment-between.ts": "const r = await fetch(\n  // the status endpoint\n  'https://wrap-d.example.com/status',\n);",
+    "crlf.ts": "const r = await fetch(\r\n  'https://wrap-e.example.com/x',\r\n);",
+    "client.py": 'r = requests.get(\n    "https://wrap-f.example.com/x",\n    timeout=5,\n)',
+    "assignment.ts": "const API_BASE =\n  'https://wrap-g.example.com/v1';",
+    "env-default.ts": "const CATALOG_URL =\n  process.env.CATALOG_URL ?? 'https://wrap-h.example.com';",
+    "env-default-alone.ts": "const CATALOG_URL =\n  process.env.SOME_VERY_LONG_NAME ??\n  'https://wrap-i.example.com';",
+    "parenthesized.py": 'API_BASE = (\n    "https://wrap-j.example.com/v1"\n)',
+    "endpoint-key.ts": "export default {\n  baseUrl:\n    'https://wrap-m.example.com/api/v1',\n  timeout: 5000,\n};",
+    // Not a client this scan knows by name: the binding on the call's own line
+    // earns the claim, exactly as it does when the call fits on one line.
+    "bound-call.go": 'resp, err := http.Get(\n\t"https://wrap-k.example.com/x",\n)',
+    "bound-constructor.ts": "const db =\n  createClient(\n    'https://wrap-l.example.com',\n    key,\n  );",
+  };
+  for (const [file, source] of Object.entries(wrapped)) {
+    const s = surfaces({ consumer: { port: 9995, src: { [`src/${file}`]: source } } });
+    const hosts = deriveEdges(s).external.map((e) => new URL(e.url).hostname);
+    assert.equal(hosts.length, 1, `${file}: expected one dependency, got ${JSON.stringify(hosts)}`);
+    assert.match(hosts[0], /^wrap-[a-m]\.example\.com$/, file);
+  }
+});
+
+test("a URL that only opens a line is not a dependency without a call or binding above it", () => {
+  const notCalls = {
+    "link-array.js": "export const links = [\n  'https://list-a.example.org/help',\n  'https://list-b.example.org/more',\n];",
+    "other-call.ts": "renderLink(\n  'https://list-c.example.org/docs',\n);",
+    "later-argument.ts": "await fetch(target);\nregisterLinks(\n  first,\n  'https://list-d.example.org/a',\n);",
+    "prose.ts": "console.log(\n  'see https://list-e.example.org/docs for details',\n);",
+    "link-objects-in-call.js": "export default defineGuides(\n  { label: 'Crisis line', href: 'https://list-f.example.org/help' },\n  { label: 'More', href: 'https://list-g.example.org/more?ref=a' },\n);",
+    "returned-literal.ts": "function home() {\n  return (\n    'https://list-h.example.org/'\n  );\n}",
+    "link-key.js": "export const guides = [\n  {\n    label: 'Crisis line',\n    href:\n      'https://list-i.example.org/help',\n  },\n];",
+  };
+  for (const [file, source] of Object.entries(notCalls)) {
+    const s = surfaces({ site: { port: 9996, src: { [`src/data/${file}`]: source } } });
+    assert.deepEqual(deriveEdges(s).external, [], `${file}: a mention was reported as a dependency`);
+  }
+});
+
 test("a committed design-prototype bundle is not a runtime dependency", () => {
   const s = surfaces({
     site: { port: 9994, src: {
