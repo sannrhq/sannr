@@ -10,6 +10,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
 
 ## [Unreleased]
 
+- Setup over a large contract spends less time reading note histories. Every
+  read of an operation's note history worked out that history's two digests,
+  and one `start` reads each operation's history about eleven times; for an
+  operation with no notes it is the same empty history each time. The digests
+  of the empty history are now worked out once per process. On one development
+  machine a `start` over a contract of 70,000 operations used about a third
+  less processor time and saved the same knowledge file byte for byte. No
+  digest, integrity issue or history state changes for any entry.
+
 ## [0.1.0-beta.2] - 2026-12-06
 
 - A collection import saves its test claims in the knowledge file of the stack
@@ -41,15 +50,6 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
   Upstream in `ws`: automatic pongs are bounded, malformed window-bits and
   version values are refused, and a frame's first two bytes are read without a
   copy.
-
-- Setup over a large contract spends less time reading note histories. Every
-  read of an operation's note history worked out that history's two digests,
-  and one `start` reads each operation's history about eleven times; for an
-  operation with no notes it is the same empty history each time. The digests
-  of the empty history are now worked out once per process. On one development
-  machine a `start` over a contract of 70,000 operations used about a third
-  less processor time and saved the same knowledge file byte for byte. No
-  digest, integrity issue or history state changes for any entry.
 
 - A file is named as where an operation is defined or called only when the
   current source scan found it there. The file setup picks by name for each
