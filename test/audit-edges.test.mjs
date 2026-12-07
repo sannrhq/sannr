@@ -189,6 +189,10 @@ test("a call or binding wrapped onto the next line is still a dependency", () =>
     "env-default-alone.ts": "const CATALOG_URL =\n  process.env.SOME_VERY_LONG_NAME ??\n  'https://wrap-i.example.com';",
     "parenthesized.py": 'API_BASE = (\n    "https://wrap-j.example.com/v1"\n)',
     "endpoint-key.ts": "export default {\n  baseUrl:\n    'https://wrap-m.example.com/api/v1',\n  timeout: 5000,\n};",
+    "or-default.ts": "const CATALOG_URL = process.env.CATALOG_URL ||\n  'https://wrap-n.example.com';",
+    "f-string.py": 'r = requests.get(\n    f"https://wrap-o.example.com/users/{uid}",\n    timeout=5,\n)',
+    "assignment-crlf.ts": "const API_BASE =\r\n  'https://wrap-p.example.com/v1';\r\n",
+    "endpoint-key-crlf.ts": "export default {\r\n  baseUrl:\r\n    'https://wrap-q.example.com/api/v1',\r\n};\r\n",
     // Not a client this scan knows by name: the binding on the call's own line
     // earns the claim, exactly as it does when the call fits on one line.
     "bound-call.go": 'resp, err := http.Get(\n\t"https://wrap-k.example.com/x",\n)',
@@ -198,7 +202,7 @@ test("a call or binding wrapped onto the next line is still a dependency", () =>
     const s = surfaces({ consumer: { port: 9995, src: { [`src/${file}`]: source } } });
     const hosts = deriveEdges(s).external.map((e) => new URL(e.url).hostname);
     assert.equal(hosts.length, 1, `${file}: expected one dependency, got ${JSON.stringify(hosts)}`);
-    assert.match(hosts[0], /^wrap-[a-m]\.example\.com$/, file);
+    assert.match(hosts[0], /^wrap-[a-q]\.example\.com$/, file);
   }
 });
 
@@ -211,6 +215,11 @@ test("a URL that only opens a line is not a dependency without a call or binding
     "link-objects-in-call.js": "export default defineGuides(\n  { label: 'Crisis line', href: 'https://list-f.example.org/help' },\n  { label: 'More', href: 'https://list-g.example.org/more?ref=a' },\n);",
     "returned-literal.ts": "function home() {\n  return (\n    'https://list-h.example.org/'\n  );\n}",
     "link-key.js": "export const guides = [\n  {\n    label: 'Crisis line',\n    href:\n      'https://list-i.example.org/help',\n  },\n];",
+    // A heading ends in `=` and is not a binding: the link under it is a mention.
+    "heading-underline.py": '"""\nBilling helpers\n===============\n\nSee https://list-j.example.org/docs for the full guide.\n"""\n\ndef total(rows):\n    return sum(rows)\n',
+    "heading-ruled-twice.py": '"""\n=======\nBilling\n=======\n\nSee https://list-k.example.org/docs\n"""\n',
+    "heading-underline-crlf.py": '"""\r\nBilling\r\n=======\r\n\r\nSee https://list-l.example.org/docs\r\n"""\r\n',
+    "heading-in-usage-text.js": "const usage = `\n== Usage ==\n\nhttps://list-m.example.org/cli\n`;\nexport default usage;\n",
   };
   for (const [file, source] of Object.entries(notCalls)) {
     const s = surfaces({ site: { port: 9996, src: { [`src/data/${file}`]: source } } });
