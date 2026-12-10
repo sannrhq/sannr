@@ -36,7 +36,9 @@ function startWithin(f, timeout, ...args) {
 const start = (f, ...args) => startWithin(f, 30_000, ...args);
 // Stops a measured start that never ends: more than four times the slowest
 // hosted reading of the 70,000-operation start (25.4 seconds). It is a guard
-// against a hang, not a statement about speed.
+// against a hang, not a statement about speed. A start past its 30 seconds is
+// not stopped there: it runs on to this guard, so the test prints both of its
+// readings before it fails.
 const HANG_GUARD_MS = 120_000;
 // Loaded into a measured start before the CLI: at exit the process writes the
 // CPU time it used (user and system, every thread, and none of its child
@@ -152,21 +154,22 @@ test("AH-2 static inventory hashes the live contract once for all operation conf
   assert.equal(Number(count), 1);
 });
 
-// What the 70,000-operation test bounds, and why it is a ratio and not a
-// number of seconds (December 5, 2026).
+// What the 70,000-operation test bounds: a ratio of CPU time (December 5,
+// 2026) and, beside it again, 30 seconds of wall clock (December 9, 2026).
 //
-// The test gave that start 30 seconds of wall clock. On hosted ubuntu-latest
-// the same bytes read 13.9 to 25.4 seconds within one evening (15.5 to 25.4 on
-// Node 22, 13.9 to 22.7 on Node 24; 5 to 6 seconds on a laptop), because the
-// reading follows the pace of the runner the job happens to draw. A number of
-// seconds near enough to those readings to notice a change is near enough to
-// fail a release build on a slow runner.
+// The test first gave that start 30 seconds of wall clock and nothing else. On
+// hosted ubuntu-latest on December 5 the same bytes read 13.9 to 25.4 seconds
+// within one evening (15.5 to 25.4 on Node 22, 13.9 to 22.7 on Node 24; 5 to 6
+// seconds on a laptop then), because the reading follows the pace of the
+// runner the job happens to draw. A number of seconds near enough to those
+// readings to notice a change was near enough to fail a release build on a
+// slow runner, so that day the ratio took its place.
 //
-// So the start is compared with itself: the CPU time of the 70,000-operation
-// start against the CPU time of a 5,000-operation start measured before it
-// and again after it, in the same test on the same machine. The slower of the
-// two comparison starts is the one used, so a machine that slowed down while
-// the large start ran does not read as a costlier start.
+// The ratio compares the start with itself: the CPU time of the
+// 70,000-operation start against the CPU time of a 5,000-operation start
+// measured before it and again after it, in the same test on the same machine.
+// The slower of the two comparison starts is the one used, so a machine that
+// slowed down while the large start ran does not read as a costlier start.
 //
 // Hosted ubuntu-latest readings of that ratio on December 5 (ci.yml with
 // `full`, runs 47614935203, 47616621018 and 47618097335), each lane's two
@@ -176,29 +179,51 @@ test("AH-2 static inventory hashes the live contract once for all operation conf
 // while the large start itself took 12.5 to 24.6 seconds of wall clock on those
 // lanes. A laptop (macOS arm64, Node 26) reads 7.4 to 8.5.
 //
-// Why 18. A cost that is the same for every operation, however large, cannot
-// make the large start use more than 14 times what the small one uses (70,000
-// over 5,000; 7.3 for work done only on the 36,734 operations the storage
-// limit keeps). So no slower machine, slower Node or costlier operation reads
-// over 14 by itself, and the bound must stay above 14. 18 is also about twice
-// the highest of the twelve readings above (9.07).
+// Why 18. Work that is the same for every operation, however much of it, is
+// 14 times as much in the large start as in the small one (70,000 over 5,000;
+// 7.3 for work done only on the 36,734 operations the storage limit keeps).
+// So by that arithmetic no slower machine, slower Node or costlier operation
+// reads over 14 by itself, and the bound must stay above 14. Readings scatter
+// around the arithmetic: on a laptop on December 9, three runs of starts made
+// 13 to 14 times as long by extra work in every operation read 12.9, 13.0 and
+// 14.8. 18 is also about twice the highest of the twelve readings above
+// (9.07).
 //
-// What it notices: a step whose cost grows with the square of the operations.
-// On a laptop one such step that made the large start 22 seconds long, which
-// the 30-second bound passed there, read 20.9. A milder one (17 to 19 seconds)
-// is at the line: two runs read 17.4 and 18.9.
+// What the ratio notices: a step whose cost grows with the square of the
+// operations. On a laptop on December 5 one such step that made the large
+// start 22 seconds long, which the 30-second bound passed there, read 20.9,
+// and a milder one (17 to 19 seconds) was at the line: two runs read 17.4 and
+// 18.9. #41 then made the unchanged start cheaper (2.5 to 2.9 seconds on that
+// laptop). The same two steps now read 25.6 and 21.5 to 22.4, and the line is
+// a start of 9 to 10 seconds (two runs read 18.3 and 18.0). Before and after,
+// that is a start three to four times as long as the unchanged one.
 //
-// What it does not notice short of the hang guard, all of which the 30 seconds
-// bounded:
-// - every operation costing the same factor more at every size (a start made
-//   five times slower that way read 11.8);
+// What the ratio does not notice, all of which the 30 seconds bounds:
+// - every operation costing the same factor more at every size (on December 9
+//   a start made five times slower that way read 12.3 and passed; made 13 to
+//   14 times slower, 33 to 35 seconds on a laptop, it failed on the 30 seconds
+//   alone);
 // - growth between linear and square (a step that grows as the kept
 //   operations to the power 1.5 can read at most 19.9, so it is noticed only
 //   when it is nearly the whole start);
 // - anything the start waits for and does not compute itself: a child
-//   process, a sleep, a lock, slow storage. The reading is the CPU time of
-//   this one process.
+//   process, a sleep, a lock, slow storage. The ratio's reading is the CPU
+//   time of this one process (a start that slept its way to 73 seconds read
+//   6.7 and failed on the 30 seconds alone).
 // The storage bound and the inventory assertions are exact, as before.
+//
+// Why the 30 seconds is back. #41 (the empty note history hashed once per
+// process) made this start cheaper. Six hosted readings on trees with #41 are
+// 8.0 to 12.8 seconds (runs 47616005465, 47618433332 and 47774753116) where
+// December 5 read up to 25.4, so 30 seconds is 2.4 to 3.8 times a hosted
+// reading and no longer a near miss. It is still a number of seconds on a
+// runner nobody chooses. A run that fails on it alone has a start that costs
+// more in every operation (its ratio then reads above the usual 7 to 9,
+// toward 14), or one that waits, or a slow or busy machine. Where the two
+// lines the test prints do not say which, the same file run again on another
+// runner or a quiet machine does. It has failed that last way once, on a
+// laptop running three full suites at a time (November 19, 2026, when the
+// start alone took 6.3 to 8.5 seconds there).
 //
 // Why 5,000 operations. Against a smaller comparison start the bound would
 // have to sit higher: against 2,000 a plain slowdown can read up to 35, and so
@@ -207,9 +232,9 @@ test("AH-2 static inventory hashes the live contract once for all operation conf
 // A larger one hides the growth: the storage limit keeps 36,734 of the 70,000
 // operations, and against 10,000 a squared step that made the large start use
 // eighteen times the CPU time moved the ratio only from about 5 to about 14.
-const COMPARISON_OPERATIONS = 5_000, MAX_CPU_RATIO = 18;
+const COMPARISON_OPERATIONS = 5_000, MAX_CPU_RATIO = 18, MAX_WALL_SECONDS = 30;
 
-test("AH-2 start bounds 70000 operation context, and its CPU time stays within a multiple of a 5000 operation start", t => {
+test("AH-2 start bounds 70000 operation context, completes within 30 seconds, and its CPU time stays within a multiple of a 5000 operation start", t => {
   const ended = (run, what) => {
     assert.equal(run.result.error, undefined, `${what} must end before the ${HANG_GUARD_MS / 1000} second hang guard`);
     assert.equal(run.result.status, 0, run.result.stderr);
@@ -222,7 +247,7 @@ test("AH-2 start bounds 70000 operation context, and its CPU time stays within a
   const selected = stackCatalog(f.root).stacks[0];
   const file = selected ? join(selected.folder, CONTEXT_BASENAME) : join(f.root, CONTEXT_FILE);
   const bytes = existsSync(file) ? statSync(file).size : 0;
-  t.diagnostic(`70000-operation start: ${seconds.toFixed(3)} seconds; ${cpu.toFixed(3)} seconds of CPU; context ${bytes} bytes; bound ${MAX_CONTEXT_BYTES} bytes; hang guard ${HANG_GUARD_MS / 1000} seconds`);
+  t.diagnostic(`70000-operation start: ${seconds.toFixed(3)} seconds; ${cpu.toFixed(3)} seconds of CPU; context ${bytes} bytes; bound ${MAX_CONTEXT_BYTES} bytes; wall-clock bound ${MAX_WALL_SECONDS} seconds; hang guard ${HANG_GUARD_MS / 1000} seconds`);
   ended({ result, cpu }, "the 70000-operation start");
   const after = measuredStart(t, COMPARISON_OPERATIONS);
   ended(after, "the comparison start after the large one");
@@ -242,6 +267,9 @@ test("AH-2 start bounds 70000 operation context, and its CPU time stays within a
   assert.match(result.stdout, /70000 operations/);
   assert.match(result.stdout, /omitted.*storage limit/);
   assert.ok(ratio <= MAX_CPU_RATIO, `the 70000-operation start used ${ratio.toFixed(2)} times the CPU time of a ${COMPARISON_OPERATIONS}-operation start (${cpu.toFixed(3)} against ${comparison.toFixed(3)} seconds); bound ${MAX_CPU_RATIO}`);
+  // Last, so a start that is over both bounds is reported by its ratio, which
+  // says more about the cause; the lines above carry both readings either way.
+  assert.ok(seconds <= MAX_WALL_SECONDS, `the 70000-operation start took ${seconds.toFixed(3)} seconds of wall clock (${cpu.toFixed(3)} seconds of its own CPU time, CPU ratio ${ratio.toFixed(2)}); bound ${MAX_WALL_SECONDS} seconds`);
 });
 
 test("AH-2 start names an outside symlink contract while the static inventory still counts its operations", t => {
