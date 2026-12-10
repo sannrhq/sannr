@@ -37,8 +37,9 @@ const start = (f, ...args) => startWithin(f, 30_000, ...args);
 // Stops a measured start that never ends: more than four times the slowest
 // hosted reading of the 70,000-operation start (25.4 seconds). It is a guard
 // against a hang, not a statement about speed. A start past its 30 seconds is
-// not stopped there: it runs on to this guard, so the test prints both of its
-// readings before it fails.
+// not stopped there: it runs on, and one that ends before this guard prints
+// its seconds, its CPU seconds and the ratio before the test fails. One the
+// guard stops prints its seconds alone.
 const HANG_GUARD_MS = 120_000;
 // Loaded into a measured start before the CLI: at exit the process writes the
 // CPU time it used (user and system, every thread, and none of its child
@@ -183,11 +184,14 @@ test("AH-2 static inventory hashes the live contract once for all operation conf
 // 14 times as much in the large start as in the small one (70,000 over 5,000;
 // 7.3 for work done only on the 36,734 operations the storage limit keeps).
 // So by that arithmetic no slower machine, slower Node or costlier operation
-// reads over 14 by itself, and the bound must stay above 14. Readings scatter
-// around the arithmetic: on a laptop on December 9, three runs of starts made
-// 13 to 14 times as long by extra work in every operation read 12.9, 13.0 and
-// 14.8. 18 is also about twice the highest of the twelve readings above
-// (9.07).
+// reads over 14 by itself. CPU time reads a little over the arithmetic for
+// work that makes strings: on a laptop on December 9, extra serializations in
+// every operation cost 1.03 to 1.17 times as much CPU an operation in the
+// large start as in the small one (ten readings; extra arithmetic, 0.97 to
+// 1.02 in seven), and starts made 13 to 28 times as long that way read 13.0
+// to 14.8. So a costlier operation by itself reads up to about 15, and the
+// bound must stay well above that. 18 is also about twice the highest of the
+// twelve readings above (9.07).
 //
 // What the ratio notices: a step whose cost grows with the square of the
 // operations. On a laptop on December 5 one such step that made the large
@@ -213,17 +217,23 @@ test("AH-2 static inventory hashes the live contract once for all operation conf
 // The storage bound and the inventory assertions are exact, as before.
 //
 // Why the 30 seconds is back. #41 (the empty note history hashed once per
-// process) made this start cheaper. Six hosted readings on trees with #41 are
-// 8.0 to 12.8 seconds (runs 47616005465, 47618433332 and 47774753116) where
-// December 5 read up to 25.4, so 30 seconds is 2.4 to 3.8 times a hosted
-// reading and no longer a near miss. It is still a number of seconds on a
-// runner nobody chooses. A run that fails on it alone has a start that costs
-// more in every operation (its ratio then reads above the usual 7 to 9,
-// toward 14), or one that waits, or a slow or busy machine. Where the two
-// lines the test prints do not say which, the same file run again on another
-// runner or a quiet machine does. It has failed that last way once, on a
-// laptop running three full suites at a time (November 19, 2026, when the
-// start alone took 6.3 to 8.5 seconds there).
+// process) made this start cheaper. Ten hosted readings on trees with #41 are
+// 8.0 to 12.8 seconds (runs 47616005465, 47618433332, 47623531895,
+// 47774753116 and 48451894219) where December 5 read up to 25.4, so 30
+// seconds is 2.4 to 3.8 times a hosted reading and no longer a near miss. It
+// is still a number of seconds on a runner nobody chooses. A run that fails
+// on it alone has a start that costs more in its operations, or one whose
+// cost grows short of a square, or one that waits, or a slow or busy machine.
+// The two lines the test prints tell some of these apart. Wall-clock seconds
+// well over the CPU seconds are a wait, or a machine with more to run than it
+// has cores. A cost on every operation of the contract moves the ratio above
+// the usual 7 to 9, toward 15. A cost on the kept operations alone does not
+// (a start made twelve times as long that way read 7.3 and 7.4): like a slow
+// machine it shows as more CPU seconds in all three starts at an ordinary
+// ratio. Where the lines do not say which, the same file run again on another
+// runner or a quiet machine does. A busy machine has failed it once: a laptop
+// running three full suites at a time (November 19, 2026, when the start
+// alone took 6.3 to 8.5 seconds there).
 //
 // Why 5,000 operations. Against a smaller comparison start the bound would
 // have to sit higher: against 2,000 a plain slowdown can read up to 35, and so
