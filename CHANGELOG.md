@@ -10,6 +10,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings,
 
 ## [Unreleased]
 
+- The optional WebSocket adapter, also used for GraphQL subscriptions, now pins
+  `ws` 8.23.4, with the hash catalog regenerated so the adapter still loads.
+  8.23.2 and 8.23.4 fix four upstream security advisories rated high; among
+  them, a server that sent one frame in very many tiny pieces could stall the
+  client's event loop. One behavior changes with the pin: a server that sends
+  an informational response (such as `103 Early Hints`) before the WebSocket
+  upgrade was accepted, and is now refused `WEBSOCKET_TRANSPORT_ERROR`.
+
 - `audit` and `map` find an outbound call or binding that a formatter wrapped
   onto the next line. A URL that opened its own line (`fetch(` with the URL
   on the line below, or a `const API_BASE =` assignment continued below) was
